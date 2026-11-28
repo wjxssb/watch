@@ -373,22 +373,140 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
 
 // -------------------------------------------------------------------- rows
 
+/** One file a message carries, however OpenCode stored it: a path on the PC, or bytes inside the message. */
+class Attachment(
+    val name: String,
+    val mime: String,
+    val size: Long,
+    val image: Boolean,
+    val thumb: String?, // what to draw small
+    val zoom: String?, // what to open full size
+    val path: String?, // a file on the PC
+    val ref: String?, // query for /watch/attachment when the bytes live in the message
+)
+
+fun attachmentsOf(j: JsonObject): List<Attachment> = j["files"].arr.mapNotNull { it.obj }.map { f ->
+    val mime = f["mime"].text
+    val src = f.path("source", "uri").text.ifEmpty { f["uri"].text }
+    val path = when {
+        src.startsWith("file://") -> android.net.Uri.decode(src.removePrefix("file://"))
+        src.startsWith("/") -> src
+        else -> null
+    }
+    val data = f["data"].text
+    val ref = f["ocw"].obj?.let { "session=${it["session"].text}&message=${it["message"].text}&index=${it["index"].long}" }
+    val image = isImageUri(src, mime) || (path != null && isImageUri(path))
+    val inline = if (data.isNotEmpty() && image) "data:${mime.ifEmpty { "image/png" }};base64,$data" else null
+    Attachment(
+        name = f["name"].text.takeIf { it.isNotEmpty() && it != "clipboard" } ?: path?.substringAfterLast('/') ?: if (image) "图片" else "附件",
+        mime = mime,
+        size = f["size"].long,
+        image = image,
+        thumb = if (!image) null else path ?: ref?.let { "gw:/watch/attachment?$it&size=420" } ?: inline,
+        zoom = if (!image) null else path ?: ref?.let { "gw:/watch/attachment?$it&size=1200" } ?: inline,
+        path = path,
+        ref = ref,
+    )
+}
+
+/** A file in a tool's result, as an attachment: its bytes may have come along, or wait on the PC (`ocw`). */
+fun toolFile(e: JsonElement): Attachment {
+    val o = e as? JsonObject ?: JsonObject(emptyMap())
+    val uri = o["uri"].text
+    val mime = o["mime"].text
+    val ref = o["ocw"].obj?.let { "session=${it["session"].text}&message=${it["message"].text}&part=${it["part"].long}&item=${it["item"].long}" }
+    val path = when {
+        uri.startsWith("file://") -> android.net.Uri.decode(uri.removePrefix("file://"))
+        uri.startsWith("/") -> uri
+        else -> null
+    }
+    val image = mime.startsWith("image/") || isImageUri(uri)
+    val direct = uri.takeIf { it.isNotEmpty() }
+    return Attachment(
+        name = o["name"].text.ifEmpty { path?.substringAfterLast('/') ?: if (image) "图片" else "文件" },
+        mime = mime,
+        size = o["size"].long,
+        image = image,
+        thumb = if (!image) null else ref?.let { "gw:/watch/attachment?$it&size=420" } ?: direct,
+        zoom = if (!image) null else ref?.let { "gw:/watch/attachment?$it&size=1200" } ?: direct,
+        path = path,
+        ref = ref,
+    )
+}
+
+/** Opens a non-picture attachment the way a link to it would open: documents page by page, others as files. */
+fun openAttachment(app: App, nav: Nav, a: Attachment) {
+    when {
+        a.image && a.zoom != null -> nav.go("image", a.zoom)
+        a.path != null -> nav.go("open", OpenArgs(a.path))
+        a.ref != null -> app.store.act("打开附件") {
+            val q = a.ref.split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
+            val r = app.api.get("/watch/attachment", q + ("save" to "1"))
+            val p = r["path"].text
+            if (p.isEmpty()) app.store.toast("打不开这个附件") else nav.go("open", OpenArgs(p))
+        }
+        else -> app.store.toast("这个附件没有可打开的内容")
+    }
+}
+
+private fun attachmentIcon(a: Attachment): ImageVector = when {
+    a.mime.contains("pdf") || a.name.endsWith(".pdf", true) -> Ic.Book
+    a.mime.startsWith("text/") -> Ic.Text
+    a.mime.contains("sheet") || a.mime.contains("csv") -> Ic.Chart
+    else -> Ic.File
+}
+
+/** A file in a message: a tappable picture, or a chip that opens the document. */
+@Composable
+fun AttachmentView(a: Attachment, modifier: Modifier = Modifier, large: Boolean = false) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    if (a.image && a.thumb != null) {
+        RemoteImage(
+            a.thumb, modifier.fillMaxWidth().heightIn(max = if (large) 220.dp else 120.dp).clip(RoundedCornerShape(10.dp)),
+            size = if (large) 900 else 420, zoomUri = a.zoom,
+        )
+    } else Row(
+        modifier.clip(RoundedCornerShape(12.dp)).background(T.c.bg.copy(alpha = 0.35f)).clickable { Haptics.tick(ctx); openAttachment(app, nav, a) }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val pdf = attachmentIcon(a) == Ic.Book
+        Icon(attachmentIcon(a), null, Modifier.size(16.dp), tint = if (pdf) T.c.red else T.c.blue)
+        Spacer(Modifier.width(6.dp))
+        Column(Modifier.weight(1f, fill = false)) {
+            Text(a.name, style = T.t.small, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val meta = listOfNotNull(a.mime.substringAfterLast('/').uppercase().takeIf { it.isNotEmpty() && it.length <= 8 }, a.size.takeIf { it > 0 }?.let { compactBytes(it) })
+            if (meta.isNotEmpty()) Text(meta.joinToString(" · "), style = T.t.tiny, color = T.c.muted, maxLines = 1)
+        }
+    }
+}
+
+fun compactBytes(n: Long): String = when {
+    n >= 1 shl 20 -> String.format("%.1f MB", n / 1048576.0)
+    n >= 1 shl 10 -> String.format("%.0f KB", n / 1024.0)
+    else -> "$n B"
+}
+
 @Composable
 private fun UserBubble(msg: Msg, onClick: () -> Unit) {
     val j = msg.json
+    val links = LocalLinks.current
+    val colors = mdColors()
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(
             Modifier.widthIn(max = 168.dp).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp)).background(T.c.accentDim.copy(alpha = 0.7f))
                 .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
             // A long instruction is folded: the transcript is for reading the answer; tap to see all of it.
-            Text(j["text"].text, style = T.t.body, color = T.c.text, maxLines = 7, overflow = TextOverflow.Ellipsis)
-            val files = j["files"].arr
-            for (f in files) {
-                val uri = f["uri"].text
-                if (isImageUri(uri, f["mime"].text)) RemoteImage(uri, Modifier.padding(top = 4.dp).fillMaxWidth().heightIn(max = 110.dp).clip(RoundedCornerShape(8.dp)))
-                else Tag("@" + (f["name"].text.ifEmpty { uri.substringAfterLast('/') }), T.c.blue, Modifier.padding(top = 3.dp))
+            // Links and file paths in it open like links in the answer.
+            val text = j["text"].text
+            if (text.isNotBlank()) {
+                val styled = remember(text, colors) { linkifiedText(text, colors) { links(it) } }
+                Text(styled, style = T.t.body, color = T.c.text, maxLines = 7, overflow = TextOverflow.Ellipsis)
             }
+            for (a in remember(j) { attachmentsOf(j) }) AttachmentView(a, Modifier.padding(top = 4.dp))
             for (a in j["agents"].arr) Tag("@" + a["name"].text, T.c.purple, Modifier.padding(top = 3.dp))
             for (s in j["skills"].arr) Tag("/" + s["id"].text.ifEmpty { s["name"].text }, T.c.cyan, Modifier.padding(top = 3.dp))
         }
@@ -499,9 +617,9 @@ private fun ToolLine(p: Part, onClick: () -> Unit) {
             Text(look.detail.replace('\n', ' '), style = T.t.monoSmall, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (!p.done) { Spacer(Modifier.width(5.dp)); Dots() }
         }
-        val images = p.content.filter { it["type"].text == "file" && isImageUri(it["uri"].text, it["mime"].text) }
+        val images = p.content.filter { it["type"].text == "file" }.map { toolFile(it) }.filter { it.image && it.thumb != null }
         for (img in images.take(2)) {
-            RemoteImage(img["uri"].text, Modifier.padding(top = 5.dp).fillMaxWidth().heightIn(max = 120.dp).clip(RoundedCornerShape(8.dp)))
+            RemoteImage(img.thumb!!, Modifier.padding(top = 5.dp).fillMaxWidth().heightIn(max = 120.dp).clip(RoundedCornerShape(8.dp)), zoomUri = img.zoom)
         }
         if (p.status == "error" && p.error.isNotEmpty()) Text(p.error, style = T.t.tiny, color = T.c.red, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
     }

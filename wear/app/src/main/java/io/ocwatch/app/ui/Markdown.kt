@@ -212,6 +212,38 @@ val OPENABLE_EXT = setOf(
     "json", "yaml", "yml", "toml", "kt", "kts", "java", "py", "ts", "tsx", "js", "jsx", "go", "rs", "c", "h", "cpp", "sh", "html", "css", "xml", "log", "sql", "ipynb", "tex",
 )
 
+/** The same text with its URLs and absolute paths made tappable, keeping whatever colouring it already has. */
+fun AnnotatedString.withLinks(color: androidx.compose.ui.graphics.Color, onLink: (String) -> Unit): AnnotatedString {
+    val hits = (URL_RE.findAll(text) + PATH_RE.findAll(text)).sortedBy { it.range.first }.toList()
+    if (hits.isEmpty()) return this
+    val style = TextLinkStyles(SpanStyle(color = color, textDecoration = TextDecoration.Underline))
+    return AnnotatedString.Builder(this).apply {
+        var pos = 0
+        for (m in hits) {
+            if (m.range.first < pos) continue
+            val t = m.value.trimEnd('.', ',', ';', ':', '"', '\'', '。', '，', '）', ')')
+            if (t.isEmpty()) continue
+            addLink(LinkAnnotation.Clickable(t, style) { onLink(t) }, m.range.first, m.range.first + t.length)
+            pos = m.range.first + t.length
+        }
+    }.toAnnotatedString()
+}
+
+/** Plain text (a message the wearer typed) with its URLs and absolute paths made tappable; nothing else is interpreted. */
+fun linkifiedText(text: String, c: MdColors, onLink: (String) -> Unit): AnnotatedString = buildAnnotatedString {
+    val linkStyle = SpanStyle(color = c.link, textDecoration = TextDecoration.Underline)
+    var pos = 0
+    val hits = (URL_RE.findAll(text) + PATH_RE.findAll(text)).sortedBy { it.range.first }.toList()
+    for (m in hits) {
+        if (m.range.first < pos) continue
+        append(text, pos, m.range.first)
+        val t = m.value.trimEnd('.', ',', ';', ':', '。', '，', '）', ')')
+        withLink(LinkAnnotation.Clickable(t, TextLinkStyles(linkStyle)) { onLink(t) }) { append(t) }
+        pos = m.range.first + t.length
+    }
+    if (pos < text.length) append(text, pos, text.length)
+}
+
 fun inlineMarkdown(src: String, c: MdColors, onLink: ((String) -> Unit)? = null): AnnotatedString = buildAnnotatedString {
     val linkStyle = SpanStyle(color = c.link, textDecoration = TextDecoration.Underline)
     fun link(target: String, body: AnnotatedString.Builder.() -> Unit) {
@@ -458,8 +490,14 @@ fun TableScreen(rows: List<List<String>>) {
 fun CodeBlock(code: String, lang: String = "", modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE, piece: Int = 0) {
     val syntax = T.c.syntax
     val nav = LocalNav.current
+    val links = LocalLinks.current
+    val linkColor = T.c.mdLink
     val shown = if (maxLines == Int.MAX_VALUE) code else code.lineSequence().take(maxLines).joinToString("\n")
-    val styled = remember(shown, lang, syntax) { if (lang == "math" || lang == "参数") AnnotatedString(shown) else highlightCode(shown, lang, syntax) }
+    // Paths and URLs in code and command output open like any other link; the rest of the block opens it full size.
+    val styled = remember(shown, lang, syntax, links) {
+        if (lang == "math") AnnotatedString(shown)
+        else (if (lang == "参数") AnnotatedString(shown) else highlightCode(shown, lang, syntax)).withLinks(linkColor, links)
+    }
     val shape = when (piece) {
         1 -> RoundedCornerShape(10.dp, 10.dp, 0.dp, 0.dp)
         2 -> RoundedCornerShape(0.dp)
@@ -482,7 +520,9 @@ class CodeArgs(val code: String, val lang: String)
 @Composable
 fun CodeScreen(args: CodeArgs) {
     val syntax = T.c.syntax
-    val styled = remember(args) { highlightCode(args.code.lineSequence().take(600).joinToString("\n"), args.lang, syntax) }
+    val links = LocalLinks.current
+    val linkColor = T.c.mdLink
+    val styled = remember(args) { highlightCode(args.code.lineSequence().take(600).joinToString("\n"), args.lang, syntax).withLinks(linkColor, links) }
     var size by remember { mutableFloatStateOf(9.5f) }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }

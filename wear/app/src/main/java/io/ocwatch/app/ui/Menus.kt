@@ -230,9 +230,8 @@ fun ToolScreen(p: Part) {
         if (outputs.isNotEmpty()) item { Section("输出", morph(ctx.spec)) }
         for (o in outputs) {
             if (o["type"].text == "file") {
-                val uri = o["uri"].text
-                if (isImageUri(uri, o["mime"].text)) item { RemoteImage(uri, Modifier.fillMaxWidth()) }
-                else item { Item(o["name"].text.ifEmpty { uri.substringAfterLast('/') }, sub = o["mime"].text, icon = Ic.File, tint = T.c.blue) }
+                val a = toolFile(o)
+                item { AttachmentView(a, morph(ctx.spec).padding(horizontal = 4.dp), large = true) }
             } else {
                 val text = o["text"].text
                 val chunks = splitForList(if (text.length > 24000) text.take(12000) + "\n… 省略 ${text.length - 24000} 字 …\n" + text.takeLast(12000) else text, 700)
@@ -270,6 +269,8 @@ fun MessageScreen(args: MessageArgs) {
     ListScreen { ctx ->
         item { Heading("这条指令", sub = relativeTime(args.msg.created), modifier = morph(ctx.spec)) }
         markdownItems("m", markdownBlocks(text), ctx)
+        val files = attachmentsOf(args.msg.json)
+        items(files.size) { i -> AttachmentView(files[i], morph(ctx.spec).padding(horizontal = 6.dp), large = true) }
         item { Item("再发一次", sub = "可先修改", icon = Ic.Pencil, modifier = morph(ctx.spec)) { nav.back(); nav.go("compose", ComposeArgs(args.sessionId, initial = text)) } }
         item {
             Item("撤销到这里", sub = "这条指令及之后的改动全部还原", icon = Ic.Undo, tint = T.c.yellow, modifier = morph(ctx.spec)) {

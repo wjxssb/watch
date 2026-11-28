@@ -11,7 +11,7 @@
 //   injects the OpenCode service password, so the watch never holds it.
 // - /watch/* are small helpers shaped for a watch (host status, thumbnails).
 
-import { existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync, chmodSync } from "node:fs"
+import { existsSync, mkdirSync, openSync, readSync, closeSync, readdirSync, unlinkSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync, chmodSync } from "node:fs"
 import { homedir, hostname, loadavg, totalmem, freemem, uptime, cpus } from "node:os"
 import { join, extname } from "node:path"
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto"
@@ -53,7 +53,7 @@ function log(...parts: unknown[]) {
 
 // ---------------------------------------------------------------- state files
 
-function writePrivate(path: string, text: string) {
+function writePrivate(path: string, text: string | Uint8Array) {
   const tmp = `${path}.tmp-${process.pid}`
   writeFileSync(tmp, text, { mode: 0o600 })
   renameSync(tmp, path)
@@ -330,6 +330,25 @@ async function proxyHttp(req: Request, url: URL, server: Server, deviceId: strin
       out.set(key, value)
     })
     out.set("x-ocw-gateway", VERSION)
+    // Message pages without the large files pasted into them (fetched separately when looked at).
+    const listMatch = req.method === "GET" && res.ok ? url.pathname.match(MESSAGE_LIST) : null
+    if (listMatch && (res.headers.get("content-type") ?? "").includes("json")) {
+      const text = await res.text()
+      done()
+      let outText = text
+      try {
+        outText = JSON.stringify(slimMessages(JSON.parse(text), listMatch[1]))
+      } catch {}
+      out.delete("content-encoding")
+      out.delete("content-length")
+      // Mostly text (answers, reasoning): compressed it is a fraction of the size over a relayed tailnet path.
+      if (outText.length > 8192 && /\bgzip\b/.test(req.headers.get("accept-encoding") ?? "")) {
+        out.set("content-encoding", "gzip")
+        out.set("vary", "accept-encoding")
+        return new Response(Bun.gzipSync(Buffer.from(outText)), { status: res.status, statusText: res.statusText, headers: out })
+      }
+      return new Response(outText, { status: res.status, statusText: res.statusText, headers: out })
+    }
     // A terminal created through the gateway is the watch's own: only those are ever closed for idling.
     if (req.method === "POST" && url.pathname === "/api/pty" && res.ok) {
       const text = await res.text()
@@ -750,6 +769,135 @@ async function thumbnail(source: { path?: string; bytes?: Uint8Array }, size: nu
   return new Response(out, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=3600" } })
 }
 
+/** Whether a file starts like a picture (PNG, JPEG, GIF, WebP, BMP). */
+function looksLikeImage(file: string): boolean {
+  let fd: number | undefined
+  try {
+    fd = openSync(file, "r")
+    const b = Buffer.alloc(12)
+    const n = readSync(fd, b, 0, 12, 0)
+    if (n < 4) return false
+    return (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) || (b[0] === 0xff && b[1] === 0xd8) ||
+      b.subarray(0, 4).toString("latin1") === "GIF8" || (b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP") ||
+      (b[0] === 0x42 && b[1] === 0x4d)
+  } catch {
+    return false
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+// ---------------------------------------------------------------- attachments
+
+// Files pasted into a message travel inside it as base64: a screenshot is ~150 KB, a PDF can be 15 MB.
+// The watch must not download those with every page of the transcript, so the gateway replaces large ones
+// with a reference and hands them out on request, shrunk for a picture or saved as a file for a document.
+const INLINE_KEEP = 24 * 1024 // base64 characters left in place (small previews)
+const MESSAGE_LIST = /^\/api\/session\/(ses_[A-Za-z0-9]+)\/message(?:\/(msg_[A-Za-z0-9]+))?$/
+const ATTACH_DIR = join(process.env.XDG_CACHE_HOME || join(HOME, ".cache"), "opencode-watch", "attachments")
+
+function slimMessages(body: any, sessionId: string) {
+  const list = Array.isArray(body?.data) ? body.data : body?.data && typeof body.data === "object" ? [body.data] : []
+  for (const msg of list) {
+    // Tool results (a page rendered as a picture, a screenshot) carry files as data: URIs the same way.
+    if (msg?.type === "assistant" && Array.isArray(msg.content)) {
+      msg.content.forEach((p: any, part: number) => {
+        const items = p?.type === "tool" ? p.state?.content : undefined
+        if (!Array.isArray(items)) return
+        items.forEach((c: any, item: number) => {
+          if (c?.type !== "file" || typeof c.uri !== "string" || !c.uri.startsWith("data:") || c.uri.length <= INLINE_KEEP) return
+          c.size = Math.floor(((c.uri.length - c.uri.indexOf(",") - 1) * 3) / 4)
+          c.uri = ""
+          c.ocw = { session: sessionId, message: msg.id, part, item }
+        })
+      })
+      continue
+    }
+    if (!msg || msg.type !== "user" || !Array.isArray(msg.files)) continue
+    msg.files.forEach((f: any, index: number) => {
+      if (!f || typeof f.data !== "string") return
+      // Every embedded file gets a reference (to open it as a file); only large ones lose their bytes here.
+      f.ocw = { session: sessionId, message: msg.id, index }
+      f.size = Math.floor((f.data.length * 3) / 4)
+      if (f.data.length > INLINE_KEEP) delete f.data
+    })
+  }
+  return body
+}
+
+const EXT_BY_MIME: Record<string, string> = {
+  "application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp",
+  "text/plain": ".txt", "text/markdown": ".md", "text/csv": ".csv", "application/json": ".json",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+}
+
+/** Saved attachments are a cache: files not opened for a week are removed (checked at most hourly). */
+let attachmentsPrunedAt = 0
+function pruneAttachments() {
+  if (Date.now() - attachmentsPrunedAt < 3_600_000) return
+  attachmentsPrunedAt = Date.now()
+  try {
+    for (const name of readdirSync(ATTACH_DIR)) {
+      const p = join(ATTACH_DIR, name)
+      const st = statSync(p)
+      if (st.isFile() && Date.now() - Math.max(st.atimeMs, st.mtimeMs) > 7 * 86_400_000) unlinkSync(p)
+    }
+  } catch {}
+}
+
+async function attachment(url: URL): Promise<Response> {
+  const session = url.searchParams.get("session") ?? ""
+  const message = url.searchParams.get("message") ?? ""
+  const index = Number(url.searchParams.get("index") ?? "-1")
+  const part = Number(url.searchParams.get("part") ?? "-1")
+  const item = Number(url.searchParams.get("item") ?? "-1")
+  const tool = url.searchParams.has("part")
+  if (!/^ses_[A-Za-z0-9]+$/.test(session) || !/^msg_[A-Za-z0-9]+$/.test(message)) return json({ error: "invalid_request" }, 400)
+  if (tool ? !(Number.isInteger(part) && part >= 0 && Number.isInteger(item) && item >= 0) : !(Number.isInteger(index) && index >= 0)) return json({ error: "invalid_request" }, 400)
+  const u = getUpstream()
+  const res = await fetch(`http://127.0.0.1:${u.port}/api/session/${session}/message/${message}`, { headers: { authorization: upstreamAuth(u) }, signal: AbortSignal.timeout(20_000) })
+  if (!res.ok) return json({ error: "not_found" }, res.status === 404 ? 404 : 502)
+  const msg: any = ((await res.json()) as any)?.data
+  let f: any
+  if (tool) {
+    // A tool result's file: the same fields as a pasted one, with the bytes in a data: URI.
+    const c = msg?.content?.[part]?.state?.content?.[item]
+    if (c?.type === "file" && typeof c.uri === "string") {
+      const m = c.uri.match(/^data:([^;,]*)(;base64)?,/)
+      f = m ? { name: c.name, mime: c.mime || m[1], data: m[2] ? c.uri.slice(m[0].length) : Buffer.from(decodeURIComponent(c.uri.slice(m[0].length))).toString("base64") }
+        : c.uri.startsWith("file://") ? { name: c.name, mime: c.mime, source: { type: "uri", uri: c.uri } } : undefined
+    }
+  } else f = Array.isArray(msg?.files) ? msg.files[index] : undefined
+  if (!f) return json({ error: "not_found" }, 404)
+  const mime = String(f.mime ?? "application/octet-stream")
+  const sourcePath = f.source?.type === "uri" && typeof f.source.uri === "string" && f.source.uri.startsWith("file://") ? decodeURIComponent(f.source.uri.slice(7)) : undefined
+  const bytes = typeof f.data === "string" && f.data.length > 0 ? new Uint8Array(Buffer.from(f.data, "base64")) : undefined
+  const size = Number(url.searchParams.get("size") ?? "0")
+  if (size > 0 && mime.startsWith("image/")) {
+    const px = Math.min(1600, Math.max(64, size))
+    if (sourcePath && existsSync(sourcePath)) return thumbnail({ path: sourcePath }, px)
+    if (bytes) return thumbnail({ bytes }, px)
+    return json({ error: "not_found" }, 404)
+  }
+  if (url.searchParams.get("save") === "1") {
+    // A document is opened by path on the watch (pages rendered by the workbench), so give it one.
+    if (sourcePath && existsSync(sourcePath)) return json({ path: sourcePath, name: f.name, mime })
+    if (!bytes) return json({ error: "not_found" }, 404)
+    const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 24)
+    const base = String(f.name ?? "").replace(/[^\p{L}\p{N}._-]+/gu, "_").replace(/^\.+/, "").slice(0, 60)
+    const ext = extname(base) || EXT_BY_MIME[mime] || ""
+    mkdirSync(ATTACH_DIR, { recursive: true, mode: 0o700 })
+    const file = join(ATTACH_DIR, `${digest}-${(base || "attachment").replace(/\.[^.]*$/, "")}${ext}`)
+    if (!existsSync(file)) writePrivate(file, bytes)
+    pruneAttachments()
+    return json({ path: file, name: f.name, mime })
+  }
+  if (!bytes) return json({ error: "not_found" }, 404)
+  return new Response(bytes, { headers: { "content-type": mime, "cache-control": "private, max-age=3600" } })
+}
+
 // --------------------------------------------------------------------- routes
 
 async function handle(req: Request, server: Server): Promise<Response | undefined> {
@@ -925,11 +1073,14 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     return json({ model, status, healthy })
   }
 
+  if (path === "/watch/attachment" && req.method === "GET") return attachment(url)
+
   // Thumbnail of a file on this machine (images that sessions reference by path).
   if (path === "/watch/thumb" && req.method === "GET") {
     const file = url.searchParams.get("path") ?? ""
-    const size = Math.min(1024, Math.max(64, Number(url.searchParams.get("size") ?? 480) || 480))
-    if (!file.startsWith("/") || !IMAGE_TYPES[extname(file).toLowerCase()]) return json({ error: "unsupported" }, 400)
+    const size = Math.min(1600, Math.max(64, Number(url.searchParams.get("size") ?? 480) || 480))
+    // Content-addressed stores keep pictures without an extension: look at the first bytes instead.
+    if (!file.startsWith("/") || (!IMAGE_TYPES[extname(file).toLowerCase()] && !looksLikeImage(file))) return json({ error: "unsupported" }, 400)
     try {
       const st = statSync(file)
       if (!st.isFile() || st.size > config.thumbMaxBytes) return json({ error: "unsupported" }, 400)
