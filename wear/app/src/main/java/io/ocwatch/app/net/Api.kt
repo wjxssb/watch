@@ -105,7 +105,8 @@ class Api(private val link: Link) {
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    cont.resume(response)
+                    // Cancelled while the response was on its way: nobody will read it, so close it here.
+                    cont.resume(response) { _, value, _ -> value.close() }
                 }
             })
         }

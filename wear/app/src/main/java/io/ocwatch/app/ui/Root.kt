@@ -23,7 +23,7 @@ import io.ocwatch.app.App
 import io.ocwatch.app.data.Store
 
 /** Navigation with in-memory arguments: detail screens receive live objects, not strings. */
-class Nav(private val controller: NavHostController) {
+class Nav(private val controller: NavHostController, private val saved: HashMap<String, String>) {
     private val args = HashMap<String, Any?>()
     private var seq = 0
     // Keys are unique to this process: a back stack restored after Android killed the app names keys this
@@ -33,6 +33,9 @@ class Nav(private val controller: NavHostController) {
     fun go(route: String, arg: Any? = null) {
         val key = "a$run-${seq++}"
         args[key] = arg
+        // Plain text arguments (session ids, paths, URLs) also go into saved state, so these screens come back
+        // after Android has killed the app; live objects (drafts, callbacks) cannot, and those screens go home.
+        if (arg is String) saved[key] = arg
         controller.navigate("$route/$key") { launchSingleTop = false }
     }
 
@@ -45,13 +48,16 @@ class Nav(private val controller: NavHostController) {
         while (controller.previousBackStackEntry != null && guard++ < 50) controller.popBackStack()
     }
 
-    fun raw(key: String?): Any? = args[key]
+    fun raw(key: String?): Any? = if (args.containsKey(key)) args[key] else saved[key]
 
-    fun has(key: String?): Boolean = key == null || key == "root" || args.containsKey(key)
+    fun has(key: String?): Boolean = key == null || key == "root" || args.containsKey(key) || saved.containsKey(key)
 
     /** A screen left the back stack for good: its argument (and whatever it holds) can go. */
     fun release(key: String?) {
-        if (key != null) args.remove(key)
+        if (key != null) {
+            args.remove(key)
+            saved.remove(key)
+        }
     }
 
     /** The argument for a screen, or null when it is missing or of another type. */
@@ -82,7 +88,8 @@ fun Root(app: App) {
 private fun Main(app: App) {
     val store = app.store
     val controller = rememberSwipeDismissableNavController()
-    val nav = remember(controller) { Nav(controller) }
+    val savedArgs = androidx.compose.runtime.saveable.rememberSaveable { HashMap<String, String>() }
+    val nav = remember(controller) { Nav(controller, savedArgs) }
     val ctx = LocalContext.current
 
     DisposableEffect(Unit) {

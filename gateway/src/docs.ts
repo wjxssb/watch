@@ -9,7 +9,8 @@
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
-import { connect } from "node:net"
+import { connect, isIP } from "node:net"
+import { lookup } from "node:dns/promises"
 
 const HOME = homedir()
 
@@ -235,6 +236,53 @@ async function readLimited(res: Response, max: number): Promise<Uint8Array | und
   return out
 }
 
+/**
+ * Addresses a page fetched for the watch may not reach: this machine, the home network, the tailnet and
+ * other non-public ranges. A link in a chat must not make the PC call its own or the LAN's services.
+ */
+function privateAddress(ip: string): boolean {
+  const v = ip.toLowerCase().startsWith("::ffff:") && isIP(ip.slice(7)) === 4 ? ip.slice(7) : ip
+  if (isIP(v) === 4) {
+    const [a, b] = v.split(".").map(Number)
+    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19))
+  }
+  const x = v.toLowerCase()
+  return x === "::" || x === "::1" || x.startsWith("fc") || x.startsWith("fd") || x.startsWith("fe8") || x.startsWith("fe9") ||
+    x.startsWith("fea") || x.startsWith("feb") || x.startsWith("ff") || x.startsWith("64:ff9b:") || x.startsWith("2001:db8:")
+}
+
+async function publicHost(u: URL): Promise<boolean> {
+  const host = u.hostname.replace(/^\[|\]$/g, "")
+  if (isIP(host)) return !privateAddress(host)
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".ts.net")) return false
+  try {
+    const all = await lookup(host, { all: true, verbatim: true })
+    return all.length > 0 && all.every((a) => !privateAddress(a.address))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Fetches a public page for the watch, following redirects by hand so every hop is checked the same way.
+ * (The address is checked when the name is resolved; a name that changes its address between that check
+ * and the connection is not caught. Only the paired watch can ask, and only for links it was shown.)
+ */
+async function fetchPublic(start: URL, init: RequestInit): Promise<{ res: Response; url: string } | { refused: string }> {
+  let url = start
+  for (let hop = 0; hop < 6; hop++) {
+    if (url.protocol !== "http:" && url.protocol !== "https:") return { refused: "bad_url" }
+    if (!(await publicHost(url))) return { refused: "private_address" }
+    const res = await fetch(url, { ...init, redirect: "manual" })
+    const next = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null
+    if (!next) return { res, url: url.toString() }
+    await res.body?.cancel().catch(() => {})
+    url = new URL(next, url)
+  }
+  return { refused: "too_many_redirects" }
+}
+
 function publicUrl(raw: string): URL | undefined {
   try {
     const u = new URL(raw)
@@ -306,7 +354,9 @@ export async function handleDocs(req: Request, url: URL, upstream: () => Upstrea
     if (!target) return json({ error: "bad_url" }, 400)
     const size = Math.min(1600, Math.max(64, Number(q.get("size") ?? 660) || 660))
     try {
-      const res = await fetch(target, { redirect: "follow", signal: AbortSignal.timeout(20_000), headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36", accept: "image/*,*/*;q=0.5" } })
+      const got = await fetchPublic(target, { signal: AbortSignal.timeout(20_000), headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36", accept: "image/*,*/*;q=0.5" } })
+      if ("refused" in got) return json({ error: got.refused }, 403)
+      const res = got.res
       if (!res.ok) return json({ error: "http_" + res.status }, 502)
       const bytes = await readLimited(res, 40 * 1024 * 1024)
       if (!bytes || bytes.byteLength === 0) return json({ error: "unsupported" }, 422)
@@ -322,28 +372,30 @@ export async function handleDocs(req: Request, url: URL, upstream: () => Upstrea
     const target = publicUrl(q.get("url") ?? "")
     if (!target) return json({ error: "bad_url" }, 400)
     try {
-      const res = await fetch(target, {
-        redirect: "follow",
+      const got = await fetchPublic(target, {
         signal: AbortSignal.timeout(20_000),
         headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36", accept: "text/html,application/xhtml+xml,text/plain;q=0.8,*/*;q=0.5", "accept-language": "zh-CN,zh;q=0.9,en;q=0.8" },
       })
+      if ("refused" in got) return json({ error: got.refused, detail: "这个地址指向电脑本机或内网，阅读模式不会去取它" }, 403)
+      const res = got.res
+      const finalUrl = got.url
       const type = res.headers.get("content-type") ?? ""
-      if (!res.ok) return json({ error: "http_" + res.status, url: res.url }, 502)
+      if (!res.ok) return json({ error: "http_" + res.status, url: finalUrl }, 502)
       if (type.startsWith("image/")) {
         await res.body?.cancel().catch(() => {})
-        return json({ url: res.url, kind: "image" })
+        return json({ url: finalUrl, kind: "image" })
       }
       if (type.includes("pdf")) {
         await res.body?.cancel().catch(() => {})
-        return json({ url: res.url, kind: "pdf" })
+        return json({ url: finalUrl, kind: "pdf" })
       }
       // Pages over 3 MB are not read on the gateway; the watch offers to open them on the PC instead.
       const raw = await readLimited(res, 3_000_000)
       const body = raw ? new TextDecoder().decode(raw) : "（页面太大，只能在电脑上打开）"
-      if (!raw) return json({ url: res.url, kind: "text", title: res.url, markdown: body })
-      if (!type.includes("html")) return json({ url: res.url, kind: "text", title: res.url, markdown: type.includes("json") ? "```json\n" + body.slice(0, 100_000) + "\n```" : body.slice(0, 200_000) })
-      const { title, markdown } = await readerMarkdown(body, res.url)
-      return json({ url: res.url, kind: "html", title, markdown: markdown.slice(0, 300_000) })
+      if (!raw) return json({ url: finalUrl, kind: "text", title: finalUrl, markdown: body })
+      if (!type.includes("html")) return json({ url: finalUrl, kind: "text", title: finalUrl, markdown: type.includes("json") ? "```json\n" + body.slice(0, 100_000) + "\n```" : body.slice(0, 200_000) })
+      const { title, markdown } = await readerMarkdown(body, finalUrl)
+      return json({ url: finalUrl, kind: "html", title, markdown: markdown.slice(0, 300_000) })
     } catch (err) {
       return json({ error: "fetch_failed", detail: String(err).slice(0, 200) }, 502)
     }

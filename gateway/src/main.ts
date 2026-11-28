@@ -11,7 +11,7 @@
 //   injects the OpenCode service password, so the watch never holds it.
 // - /watch/* are small helpers shaped for a watch (host status, thumbnails).
 
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, chmodSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync, chmodSync } from "node:fs"
 import { homedir, hostname, loadavg, totalmem, freemem, uptime, cpus } from "node:os"
 import { join, extname } from "node:path"
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto"
@@ -301,13 +301,19 @@ async function proxyHttp(req: Request, url: URL, server: Server, deviceId: strin
   server.timeout(req, 0)
   // Revoking the device aborts this request, including an event stream that would otherwise run on.
   const abort = new AbortController()
-  const onClientAbort = () => abort.abort()
-  req.signal.addEventListener("abort", onClientAbort)
-  const untrack = trackLive(deviceId, () => abort.abort())
+  let finished = false
   const done = () => {
+    if (finished) return
+    finished = true
     untrack()
     req.signal.removeEventListener("abort", onClientAbort)
   }
+  const onClientAbort = () => {
+    abort.abort()
+    done()
+  }
+  req.signal.addEventListener("abort", onClientAbort)
+  const untrack = trackLive(deviceId, () => abort.abort())
   try {
     const res = await fetch(target, {
       method: req.method,
@@ -339,7 +345,26 @@ async function proxyHttp(req: Request, url: URL, server: Server, deviceId: strin
       done()
       return new Response(null, { status: res.status, statusText: res.statusText, headers: out })
     }
-    const body = res.body.pipeThrough(new TransformStream({ flush: done }))
+    // Released however the stream ends: completed, failed, or cancelled by the client.
+    const reader = res.body.getReader()
+    const body = new ReadableStream<Uint8Array>({
+      async pull(c) {
+        try {
+          const { done: end, value } = await reader.read()
+          if (end) {
+            done()
+            c.close()
+          } else c.enqueue(value)
+        } catch (err) {
+          done()
+          c.error(err)
+        }
+      },
+      cancel(reason) {
+        done()
+        return reader.cancel(reason).catch(() => {})
+      },
+    })
     return new Response(body, { status: res.status, statusText: res.statusText, headers: out })
   } catch (err) {
     done()
@@ -434,7 +459,32 @@ async function deletePty(pty: any) {
   ptysDirty = true
 }
 
-/** Closes the watch's terminals that have exited, and the ones it created that sit idle with nobody connected. */
+/**
+ * When anyone last used the terminal: its shell's terminal device records every read and write, whichever
+ * client caused it (the watch, the desktop, a script), which is how `w` tells a terminal's idle time.
+ * Undefined when that cannot be read; the caller then leaves the terminal alone.
+ */
+function ptyLastUse(pty: any): number | undefined {
+  if (!Number.isInteger(pty.pid) || pty.pid <= 1) return undefined
+  try {
+    const dev = readlinkSync(`/proc/${pty.pid}/fd/0`)
+    if (!dev.startsWith("/dev/pts/")) return undefined
+    const st = statSync(dev)
+    return Math.max(st.atimeMs, st.mtimeMs)
+  } catch {
+    return undefined
+  }
+}
+
+/** Terminals being closed right now: a connection to one of them is refused until it is gone. */
+const reaping = new Set<string>()
+
+/**
+ * Closes the watch's terminals that have exited, and the ones the watch created that nobody has used for
+ * the configured time. "Used" is measured on the terminal itself, so a desktop that types into a shell the
+ * watch opened keeps it alive. A terminal open but untouched by everyone for that long is closed: that is
+ * the point of the setting (`terminalIdleMinutes`, 0 turns it off).
+ */
 async function reapPtys() {
   if (ptySeen.size === 0) return
   let ptys: any[]
@@ -449,14 +499,27 @@ async function reapPtys() {
   for (const p of ptys) {
     const s = ptySeen.get(p.id)
     if (!s || s.attached > 0) continue
+    const idle = () => {
+      const used = ptyLastUse(p)
+      return used !== undefined && Date.now() - Math.max(s.lastActive, used) > limit
+    }
     try {
       if (p.status !== "running") {
         await deletePty(p)
         log("terminal removed (exited)", { id: p.id, title: p.title })
-      } else if (s.created && limit > 0 && Date.now() - s.lastActive > limit && (await ptyBusy(p)) === false) {
-        await deletePty(p)
-        log("terminal closed (idle)", { id: p.id, title: p.title, idleMinutes: Math.round((Date.now() - s.lastActive) / 60_000) })
+        continue
       }
+      if (!s.created || limit <= 0 || Date.now() - s.lastActive <= limit || !idle()) continue
+      if ((await ptyBusy(p)) !== false) continue
+      // Decide again with nothing awaited in between, and hold off new connections while it closes.
+      if (s.attached > 0 || !idle()) continue
+      reaping.add(p.id)
+      try {
+        await deletePty(p)
+      } finally {
+        reaping.delete(p.id)
+      }
+      log("terminal closed (idle)", { id: p.id, title: p.title, idleMinutes: Math.round((Date.now() - s.lastActive) / 60_000) })
     } catch (err) {
       log("terminal cleanup failed; will retry", { id: p.id, error: String(err) })
     }
@@ -491,6 +554,8 @@ function closeDeviceConnections(deviceId: string) {
 // ------------------------------------------------------------------ websocket
 
 const WS_QUEUE_MAX_BYTES = 1024 * 1024
+/** Data allowed to pile up in either direction before a connection is judged stuck and closed. */
+const WS_BUFFER_MAX_BYTES = 8 * 1024 * 1024
 const WS_CONNECT_TIMEOUT_MS = 15_000
 
 type WsData = {
@@ -543,7 +608,9 @@ const websocket = {
       data.queued = 0
     }
     up.onmessage = (ev) => {
-      if (!data.closed) ws.send(ev.data as any)
+      if (data.closed) return
+      // A watch that stopped reading (wrist down, link gone) must not make output pile up here.
+      if (ws.send(ev.data as any) === 0 || ws.getBufferedAmount() > WS_BUFFER_MAX_BYTES) closeBoth(ws, 1013, "client not reading")
     }
     up.onclose = (ev) => {
       if (!data.closed) closeBoth(ws, ev.code >= 1000 && ev.code < 5000 && ev.code !== 1005 && ev.code !== 1006 ? ev.code : 1011, ev.reason)
@@ -559,6 +626,10 @@ const websocket = {
     if (data.pty && Date.now() - (data.lastTouch ?? 0) > 10_000) { data.lastTouch = Date.now(); touchPty(data.pty) }
     const payload = typeof message === "string" ? message : new Uint8Array(message)
     if (data.up && data.up.readyState === WebSocket.OPEN) {
+      if (data.up.bufferedAmount > WS_BUFFER_MAX_BYTES) {
+        closeBoth(ws, 1013, "upstream not reading")
+        return
+      }
       data.up.send(payload as any)
       return
     }
@@ -887,13 +958,15 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
       } catch {
         return json({ error: "opencode_service_config_unreadable" }, 502)
       }
+      const ptyId = path.match(/^\/api\/pty\/(pty_[^/]+)\/connect$/)?.[1]
+      if (ptyId && reaping.has(ptyId)) return json({ error: "terminal_closing" }, 409)
       const data: WsData = {
         target: `ws://127.0.0.1:${u.port}${path}${url.search}`,
         auth: upstreamAuth(u),
         device: device.id,
         queue: [],
         queued: 0,
-        pty: path.match(/^\/api\/pty\/(pty_[^/]+)\/connect$/)?.[1],
+        pty: ptyId,
         ptyDir: url.searchParams.get("location[directory]") ?? undefined,
       }
       if (server.upgrade(req, { data })) return undefined

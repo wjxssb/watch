@@ -150,7 +150,8 @@ fun OpenScreen(args: OpenArgs) {
                 if (cached == null) info = d
                 delay(700)
             }
-            if (cached == null || d == null || d["digest"].text != cached["digest"].text || d["bytes"].long != cached["bytes"].long) info = d
+            // Any change in what the PC says about the file (size, time, digest, pages) replaces the old view.
+            if (cached == null || d == null || d != cached) info = d
             if (d != null && d["pending"].bool != true) { ScreenCache.put(cacheKey, d); ScreenCache.put("open:${args.baseDir}:$wanted", d) }
         } catch (e: Exception) {
             if (cached != null) return@LaunchedEffect // offline: what was shown stays
@@ -406,7 +407,7 @@ private fun WbTextScreen(d: JsonObject) {
     val path = d["path"].text
     val markdown = d["kind"].text == "markdown"
     // Keyed by the file's version as well: an edited file is read afresh, an unchanged one keeps its place.
-    val version = d["digest"].text.ifEmpty { d["modified"].text } + ":" + d["bytes"].long
+    val version = d.toString().hashCode().toString(16)
     val kept = remember(path, version) { ScreenCache.get<Triple<String, Int, Int>>("text:$path:$version") }
     var text by remember(path, version) { mutableStateOf(kept?.first ?: "") }
     var total by remember(path, version) { mutableIntStateOf(kept?.second ?: 0) }

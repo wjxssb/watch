@@ -143,7 +143,7 @@ class Store(val api: Api, val link: Link) {
             is ApiException -> when (e.status) {
                 0 -> "未连接到电脑"
                 401 -> "这块手表还没有在电脑上批准"
-                403 -> "电脑拒绝了这个连接"
+                403 -> if (e.code == "private_address") e.message ?: "这个地址指向电脑本机或内网" else "电脑拒绝了这个连接"
                 502 -> if (e.code == "tailnet_unreachable") "连不上电脑（Tailscale 路径不通）" else "电脑上的 OpenCode 没有响应"
                 else -> e.message ?: "请求失败 (${e.status})"
             }
