@@ -123,6 +123,11 @@ function approvePending(id: string): Pending | undefined {
   const p = pending.get(id)
   if (!p) return undefined
   pending.delete(id)
+  // A prompt answered after the request lapsed (dialog left open, machine suspended) approves nothing.
+  if (p.expiresAt < Date.now()) {
+    log("approval ignored: request expired", { id: p.id, name: p.name })
+    return undefined
+  }
   devices[p.id] = { id: p.id, name: p.name, model: p.model, secretHash: p.secretHash, createdAt: p.createdAt, approvedAt: Date.now() }
   saveDevices()
   log("device approved", { id: p.id, name: p.name })
@@ -180,16 +185,17 @@ function prunePending() {
 
 // ------------------------------------------------------------------ tailscale
 
-async function run(cmd: string[], timeoutMs = 4000): Promise<{ ok: boolean; out: string }> {
+async function run(cmd: string[], timeoutMs = 4000): Promise<{ ok: boolean; out: string; code: number; timedOut?: boolean }> {
   try {
     const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", stdin: "ignore" })
-    const timer = setTimeout(() => proc.kill(), timeoutMs)
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; proc.kill() }, timeoutMs)
     const out = await new Response(proc.stdout).text()
     const code = await proc.exited
     clearTimeout(timer)
-    return { ok: code === 0, out }
+    return { ok: code === 0 && !timedOut, out, code, timedOut }
   } catch {
-    return { ok: false, out: "" }
+    return { ok: false, out: "", code: -1 }
   }
 }
 
@@ -277,7 +283,7 @@ const HOP_HEADERS = new Set([
   "accept-encoding",
 ])
 
-async function proxyHttp(req: Request, url: URL, server: Server): Promise<Response> {
+async function proxyHttp(req: Request, url: URL, server: Server, deviceId: string): Promise<Response> {
   let u: Upstream
   try {
     u = getUpstream()
@@ -293,13 +299,22 @@ async function proxyHttp(req: Request, url: URL, server: Server): Promise<Respon
   const hasBody = !["GET", "HEAD"].includes(req.method)
   // Streams (SSE, long polls) must not be cut by the idle timer.
   server.timeout(req, 0)
+  // Revoking the device aborts this request, including an event stream that would otherwise run on.
+  const abort = new AbortController()
+  const onClientAbort = () => abort.abort()
+  req.signal.addEventListener("abort", onClientAbort)
+  const untrack = trackLive(deviceId, () => abort.abort())
+  const done = () => {
+    untrack()
+    req.signal.removeEventListener("abort", onClientAbort)
+  }
   try {
     const res = await fetch(target, {
       method: req.method,
       headers,
       body: hasBody ? await req.arrayBuffer() : undefined,
       redirect: "manual",
-      signal: req.signal,
+      signal: abort.signal,
       decompress: false,
     } as RequestInit)
     const out = new Headers()
@@ -309,9 +324,26 @@ async function proxyHttp(req: Request, url: URL, server: Server): Promise<Respon
       out.set(key, value)
     })
     out.set("x-ocw-gateway", VERSION)
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers: out })
+    // A terminal created through the gateway is the watch's own: only those are ever closed for idling.
+    if (req.method === "POST" && url.pathname === "/api/pty" && res.ok) {
+      const text = await res.text()
+      done()
+      try {
+        const id = JSON.parse(text)?.data?.id
+        if (typeof id === "string") touchPty(id, 0, { created: true, directory: url.searchParams.get("location[directory]") ?? undefined })
+      } catch {}
+      out.delete("content-encoding")
+      return new Response(text, { status: res.status, statusText: res.statusText, headers: out })
+    }
+    if (!res.body) {
+      done()
+      return new Response(null, { status: res.status, statusText: res.statusText, headers: out })
+    }
+    const body = res.body.pipeThrough(new TransformStream({ flush: done }))
+    return new Response(body, { status: res.status, statusText: res.statusText, headers: out })
   } catch (err) {
-    if (req.signal.aborted) return new Response(null, { status: 499 })
+    done()
+    if (req.signal.aborted || abort.signal.aborted) return new Response(null, { status: 499 })
     return json({ error: "opencode_unreachable", detail: String(err) }, 502)
   }
 }
@@ -319,70 +351,97 @@ async function proxyHttp(req: Request, url: URL, server: Server): Promise<Respon
 // ------------------------------------------------------------------ terminals
 
 // Terminals opened from a watch are easy to forget: the wearer lowers the wrist and the shell stays.
-// The gateway sees every terminal connection the watch makes, so it knows which terminals the watch
-// used and when they were last touched, and can close the ones that are doing nothing.
-type PtySeen = { lastActive: number; attached: number }
+// The gateway sees every terminal the watch creates and every connection it makes, so it knows which
+// terminals are the watch's own and when they were last touched, and can close the ones doing nothing.
+//
+// Only terminals the watch itself created are ever closed for being idle. A terminal that was opened
+// elsewhere (the desktop) and merely looked at from the watch is never closed automatically: OpenCode
+// does not tell us who else is attached to it, so its owner decides.
+type PtySeen = { lastActive: number; attached: number; created: boolean; directory?: string }
 const PTYS_PATH = join(STATE_DIR, "ptys.json")
 const ptySeen = new Map<string, PtySeen>()
 try {
-  for (const [id, at] of Object.entries(JSON.parse(readFileSync(PTYS_PATH, "utf8")) as Record<string, number>)) ptySeen.set(id, { lastActive: at, attached: 0 })
+  for (const [id, v] of Object.entries(JSON.parse(readFileSync(PTYS_PATH, "utf8")) as Record<string, any>)) {
+    // Older files stored only a timestamp: those terminals are treated as not created by the watch.
+    if (typeof v === "number") ptySeen.set(id, { lastActive: v, attached: 0, created: false })
+    else if (v && typeof v.lastActive === "number") ptySeen.set(id, { lastActive: v.lastActive, attached: 0, created: v.created === true, directory: typeof v.directory === "string" ? v.directory : undefined })
+  }
 } catch {}
 let ptysDirty = false
-function touchPty(id: string, attach = 0) {
-  const p = ptySeen.get(id) ?? { lastActive: 0, attached: 0 }
+function touchPty(id: string, attach = 0, extra?: { created?: boolean; directory?: string }) {
+  const p = ptySeen.get(id) ?? { lastActive: 0, attached: 0, created: false }
   p.lastActive = Date.now()
   p.attached = Math.max(0, p.attached + attach)
+  if (extra?.created) p.created = true
+  if (extra?.directory) p.directory = extra.directory
   ptySeen.set(id, p)
   ptysDirty = true
 }
 setInterval(() => {
   if (!ptysDirty) return
   ptysDirty = false
-  writePrivate(PTYS_PATH, JSON.stringify(Object.fromEntries([...ptySeen].map(([id, p]) => [id, p.lastActive]))))
+  writePrivate(PTYS_PATH, JSON.stringify(Object.fromEntries([...ptySeen].map(([id, p]) => [id, { lastActive: p.lastActive, created: p.created, directory: p.directory }]))))
 }, 30_000).unref()
 
 const SHELLS = /(^|\/)(ba|z|fi|da)?sh$/
 
-/** True when something is running in the terminal: a shell with a child process, or any program that is not a shell. */
-async function ptyBusy(pty: any): Promise<boolean> {
+/**
+ * Whether something is running in the terminal: a shell with a child process, or any program that is
+ * not a shell. Undefined when that cannot be established (pgrep missing, timed out, failed): callers
+ * must then leave the terminal alone.
+ */
+async function ptyBusy(pty: any): Promise<boolean | undefined> {
   if (pty.status !== "running") return false
   const args: string[] = pty.args ?? []
   const plainShell = SHELLS.test(String(pty.command ?? "")) && !args.includes("-c") && !args.includes("-lc")
   if (!plainShell) return true
+  if (!Number.isInteger(pty.pid) || pty.pid <= 1) return undefined
   const res = await run(["pgrep", "-P", String(pty.pid)], 2000)
-  return res.ok && res.out.trim().length > 0
+  if (res.timedOut) return undefined
+  if (res.code === 0) return res.out.trim().length > 0
+  if (res.code === 1) return false // pgrep: no process matched
+  return undefined
 }
 
-async function listPtys(dirs: string[]): Promise<any[]> {
+/**
+ * Terminals of the default location and of the given directories. With `strict`, any listing that
+ * fails makes the whole call fail, so a caller never mistakes an outage for "no terminals".
+ */
+async function listPtys(dirs: string[], strict = false): Promise<any[]> {
   const u = getUpstream()
   const seen = new Map<string, any>()
-  for (const dir of [undefined, ...dirs]) {
+  for (const dir of [undefined, ...new Set(dirs)]) {
     try {
       const res = await fetch(`http://127.0.0.1:${u.port}/api/pty${dir ? `?location[directory]=${encodeURIComponent(dir)}` : ""}`, { headers: { authorization: upstreamAuth(u) }, signal: AbortSignal.timeout(5000) })
-      if (!res.ok) continue
+      if (!res.ok) throw new Error(`pty list HTTP ${res.status}`)
       const body: any = await res.json()
-      for (const p of body.data ?? []) if (!seen.has(p.id)) seen.set(p.id, { ...p, directory: body.location?.directory })
-    } catch {}
+      if (!Array.isArray(body?.data)) throw new Error("pty list: unexpected reply")
+      for (const p of body.data) if (!seen.has(p.id)) seen.set(p.id, { ...p, directory: body.location?.directory ?? dir })
+    } catch (err) {
+      if (strict) throw err
+    }
   }
   return [...seen.values()]
 }
 
+/** Closes a terminal. Throws when OpenCode did not confirm it, and keeps tracking it so it is retried. */
 async function deletePty(pty: any) {
   const u = getUpstream()
   const q = pty.directory ? `?location[directory]=${encodeURIComponent(pty.directory)}` : ""
-  await fetch(`http://127.0.0.1:${u.port}/api/pty/${pty.id}${q}`, { method: "DELETE", headers: { authorization: upstreamAuth(u) }, signal: AbortSignal.timeout(5000) }).catch(() => {})
+  const res = await fetch(`http://127.0.0.1:${u.port}/api/pty/${encodeURIComponent(pty.id)}${q}`, { method: "DELETE", headers: { authorization: upstreamAuth(u) }, signal: AbortSignal.timeout(5000) })
+  if (!res.ok && res.status !== 404) throw new Error(`pty delete HTTP ${res.status}`)
   ptySeen.delete(pty.id)
   ptysDirty = true
 }
 
-/** Closes watch-used terminals that have exited, or that sit idle with nobody connected. */
+/** Closes the watch's terminals that have exited, and the ones it created that sit idle with nobody connected. */
 async function reapPtys() {
   if (ptySeen.size === 0) return
   let ptys: any[]
   try {
-    ptys = await listPtys([])
+    ptys = await listPtys([...ptySeen.values()].map((p) => p.directory).filter((d): d is string => !!d), true)
   } catch {
-    return
+    return // OpenCode unreachable: change nothing, try again next round
   }
   const live = new Set(ptys.map((p) => p.id))
   for (const id of [...ptySeen.keys()]) if (!live.has(id) && Date.now() - ptySeen.get(id)!.lastActive > 60_000) { ptySeen.delete(id); ptysDirty = true }
@@ -390,66 +449,137 @@ async function reapPtys() {
   for (const p of ptys) {
     const s = ptySeen.get(p.id)
     if (!s || s.attached > 0) continue
-    if (p.status !== "running") {
-      await deletePty(p)
-      log("terminal removed (exited)", { id: p.id, title: p.title })
-    } else if (limit > 0 && Date.now() - s.lastActive > limit && !(await ptyBusy(p))) {
-      await deletePty(p)
-      log("terminal closed (idle)", { id: p.id, title: p.title, idleMinutes: Math.round((Date.now() - s.lastActive) / 60_000) })
+    try {
+      if (p.status !== "running") {
+        await deletePty(p)
+        log("terminal removed (exited)", { id: p.id, title: p.title })
+      } else if (s.created && limit > 0 && Date.now() - s.lastActive > limit && (await ptyBusy(p)) === false) {
+        await deletePty(p)
+        log("terminal closed (idle)", { id: p.id, title: p.title, idleMinutes: Math.round((Date.now() - s.lastActive) / 60_000) })
+      }
+    } catch (err) {
+      log("terminal cleanup failed; will retry", { id: p.id, error: String(err) })
     }
   }
 }
 
+// ------------------------------------------------------------- live connections
+
+// Every long-lived connection (event streams, terminals) belongs to a device, so revoking the device
+// can cut them at once instead of leaving them authorised until they happen to close.
+const liveByDevice = new Map<string, Set<() => void>>()
+function trackLive(deviceId: string, close: () => void): () => void {
+  let set = liveByDevice.get(deviceId)
+  if (!set) liveByDevice.set(deviceId, (set = new Set()))
+  set.add(close)
+  return () => {
+    set!.delete(close)
+    if (set!.size === 0 && liveByDevice.get(deviceId) === set) liveByDevice.delete(deviceId)
+  }
+}
+function closeDeviceConnections(deviceId: string) {
+  const set = liveByDevice.get(deviceId)
+  liveByDevice.delete(deviceId)
+  for (const close of set ?? []) {
+    try {
+      close()
+    } catch {}
+  }
+  return set?.size ?? 0
+}
+
 // ------------------------------------------------------------------ websocket
 
-type WsData = { target: string; auth: string; up?: WebSocket; queue: (string | ArrayBuffer | Uint8Array)[]; closed?: boolean; pty?: string; lastTouch?: number }
+const WS_QUEUE_MAX_BYTES = 1024 * 1024
+const WS_CONNECT_TIMEOUT_MS = 15_000
+
+type WsData = {
+  target: string
+  auth: string
+  device: string
+  up?: WebSocket
+  queue: (string | Uint8Array)[]
+  queued: number
+  closed?: boolean
+  pty?: string
+  ptyDir?: string
+  lastTouch?: number
+  untrack?: () => void
+  connectTimer?: ReturnType<typeof setTimeout>
+}
+
+function closeBoth(ws: ServerWebSocket<WsData>, code: number, reason: string) {
+  const data = ws.data
+  if (data.closed) return
+  data.closed = true
+  if (data.connectTimer) clearTimeout(data.connectTimer)
+  data.queue.length = 0
+  data.queued = 0
+  try {
+    ws.close(code, reason)
+  } catch {}
+  try {
+    data.up?.close()
+  } catch {}
+}
 
 const websocket = {
   idleTimeout: 0,
   maxPayloadLength: 16 * 1024 * 1024,
   open(ws: ServerWebSocket<WsData>) {
     const data = ws.data
-    if (data.pty) touchPty(data.pty, +1)
+    if (data.pty) touchPty(data.pty, +1, { directory: data.ptyDir })
+    data.untrack = trackLive(data.device, () => closeBoth(ws, 4401, "device revoked"))
     const up = new WebSocket(data.target, { headers: { authorization: data.auth } } as any)
     up.binaryType = "arraybuffer"
     data.up = up
+    // An upstream that never answers must not hold the client (and its queued input) forever.
+    data.connectTimer = setTimeout(() => closeBoth(ws, 1011, "upstream connect timeout"), WS_CONNECT_TIMEOUT_MS)
     up.onopen = () => {
+      if (data.connectTimer) clearTimeout(data.connectTimer)
+      if (data.closed) return
       for (const m of data.queue) up.send(m as any)
       data.queue.length = 0
+      data.queued = 0
     }
     up.onmessage = (ev) => {
       if (!data.closed) ws.send(ev.data as any)
     }
     up.onclose = (ev) => {
-      if (!data.closed) {
-        data.closed = true
-        try {
-          ws.close(ev.code >= 1000 && ev.code < 5000 && ev.code !== 1005 && ev.code !== 1006 ? ev.code : 1011, ev.reason)
-        } catch {}
-      }
+      if (!data.closed) closeBoth(ws, ev.code >= 1000 && ev.code < 5000 && ev.code !== 1005 && ev.code !== 1006 ? ev.code : 1011, ev.reason)
     }
     up.onerror = () => {
-      if (!data.closed) {
-        data.closed = true
-        try {
-          ws.close(1011, "upstream error")
-        } catch {}
-      }
+      if (!data.closed) closeBoth(ws, 1011, "upstream error")
     }
   },
   message(ws: ServerWebSocket<WsData>, message: string | Buffer) {
     const data = ws.data
+    if (data.closed) return
     // What the wearer types counts as activity (at most one note per 10 s).
     if (data.pty && Date.now() - (data.lastTouch ?? 0) > 10_000) { data.lastTouch = Date.now(); touchPty(data.pty) }
     const payload = typeof message === "string" ? message : new Uint8Array(message)
-    if (data.up && data.up.readyState === WebSocket.OPEN) data.up.send(payload as any)
-    else data.queue.push(payload)
+    if (data.up && data.up.readyState === WebSocket.OPEN) {
+      data.up.send(payload as any)
+      return
+    }
+    // Still connecting upstream: hold a bounded amount, then give up rather than buffer without limit.
+    const size = typeof payload === "string" ? Buffer.byteLength(payload) : payload.byteLength
+    if (data.queued + size > WS_QUEUE_MAX_BYTES) {
+      closeBoth(ws, 1013, "upstream not ready")
+      return
+    }
+    data.queue.push(payload)
+    data.queued += size
   },
   close(ws: ServerWebSocket<WsData>) {
-    if (ws.data.pty) touchPty(ws.data.pty, -1)
-    ws.data.closed = true
+    const data = ws.data
+    if (data.pty) touchPty(data.pty, -1)
+    data.untrack?.()
+    if (data.connectTimer) clearTimeout(data.connectTimer)
+    data.closed = true
+    data.queue.length = 0
     try {
-      ws.data.up?.close()
+      data.up?.close()
     } catch {}
   },
 }
@@ -664,8 +794,14 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     for (const p of ptys) {
       const s = ptySeen.get(p.id)
       // Exited terminals hold nothing worth keeping: drop the ones the watch used right away.
-      if (p.status !== "running" && s && s.attached === 0) { await deletePty(p); continue }
-      out.push({ ...p, busy: await ptyBusy(p), attached: s?.attached ?? 0, fromWatch: !!s, idleSeconds: s ? Math.round((now - s.lastActive) / 1000) : null })
+      if (p.status !== "running" && s && s.attached === 0) {
+        try {
+          await deletePty(p)
+          continue
+        } catch {}
+      }
+      const busy = await ptyBusy(p)
+      out.push({ ...p, busy: busy !== false, attached: s?.attached ?? 0, fromWatch: !!s, createdByWatch: !!s?.created, idleSeconds: s ? Math.round((now - s.lastActive) / 1000) : null })
     }
     return json({ data: out, idleMinutes: config.terminalIdleMinutes })
   }
@@ -673,7 +809,11 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     const id = path.slice("/watch/ptys/".length)
     const pty = (await listPtys(url.searchParams.getAll("dir"))).find((p) => p.id === id)
     if (!pty) return json({ error: "not_found" }, 404)
-    await deletePty(pty)
+    try {
+      await deletePty(pty)
+    } catch (err) {
+      return json({ error: "close_failed", detail: String(err) }, 502)
+    }
     log("terminal closed from watch", { id, title: pty.title })
     return json({ closed: id })
   }
@@ -747,11 +887,19 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
       } catch {
         return json({ error: "opencode_service_config_unreadable" }, 502)
       }
-      const data: WsData = { target: `ws://127.0.0.1:${u.port}${path}${url.search}`, auth: upstreamAuth(u), queue: [], pty: path.match(/^\/api\/pty\/(pty_[^/]+)\/connect$/)?.[1] }
+      const data: WsData = {
+        target: `ws://127.0.0.1:${u.port}${path}${url.search}`,
+        auth: upstreamAuth(u),
+        device: device.id,
+        queue: [],
+        queued: 0,
+        pty: path.match(/^\/api\/pty\/(pty_[^/]+)\/connect$/)?.[1],
+        ptyDir: url.searchParams.get("location[directory]") ?? undefined,
+      }
       if (server.upgrade(req, { data })) return undefined
       return json({ error: "upgrade_failed" }, 400)
     }
-    return proxyHttp(req, url, server)
+    return proxyHttp(req, url, server, device.id)
   }
 
   return json({ error: "not_found" }, 404)
@@ -775,7 +923,8 @@ async function admin(req: Request, path: string): Promise<Response> {
     const code = String(body?.code ?? "")
     const match = [...pending.values()].filter((p) => p.code === code)
     if (match.length !== 1) return json({ error: "no_pending_request_with_that_code" }, 404)
-    const p = approvePending(match[0].id)!
+    const p = approvePending(match[0].id)
+    if (!p) return json({ error: "request_expired" }, 410)
     return json({ approved: { id: p.id, name: p.name, model: p.model } })
   }
   if (path === "/admin/revoke" && req.method === "POST") {
@@ -785,7 +934,8 @@ async function admin(req: Request, path: string): Promise<Response> {
     const name = devices[id].name
     delete devices[id]
     saveDevices()
-    log("device revoked", { id, name })
+    const cut = closeDeviceConnections(id)
+    log("device revoked", { id, name, closedConnections: cut })
     return json({ revoked: { id, name } })
   }
   return json({ error: "not_found" }, 404)

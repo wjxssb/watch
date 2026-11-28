@@ -202,6 +202,39 @@ export async function readerMarkdown(html: string, base: string): Promise<{ titl
   return { title: decodeEntities(title).replace(/\s+/g, " ").trim(), markdown }
 }
 
+/**
+ * Reads a response body up to `max` bytes. Refuses a declared length over the limit before reading, and
+ * cancels the transfer as soon as more arrives, so a huge or endless response never fills memory.
+ */
+async function readLimited(res: Response, max: number): Promise<Uint8Array | undefined> {
+  const declared = Number(res.headers.get("content-length") ?? "")
+  if (Number.isFinite(declared) && declared > max) {
+    await res.body?.cancel().catch(() => {})
+    return undefined
+  }
+  if (!res.body) return new Uint8Array(0)
+  const reader = res.body.getReader()
+  const parts: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > max) {
+      await reader.cancel().catch(() => {})
+      return undefined
+    }
+    parts.push(value)
+  }
+  const out = new Uint8Array(total)
+  let at = 0
+  for (const p of parts) {
+    out.set(p, at)
+    at += p.byteLength
+  }
+  return out
+}
+
 function publicUrl(raw: string): URL | undefined {
   try {
     const u = new URL(raw)
@@ -275,8 +308,8 @@ export async function handleDocs(req: Request, url: URL, upstream: () => Upstrea
     try {
       const res = await fetch(target, { redirect: "follow", signal: AbortSignal.timeout(20_000), headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36", accept: "image/*,*/*;q=0.5" } })
       if (!res.ok) return json({ error: "http_" + res.status }, 502)
-      const bytes = new Uint8Array(await res.arrayBuffer())
-      if (bytes.byteLength === 0 || bytes.byteLength > 40 * 1024 * 1024) return json({ error: "unsupported" }, 422)
+      const bytes = await readLimited(res, 40 * 1024 * 1024)
+      if (!bytes || bytes.byteLength === 0) return json({ error: "unsupported" }, 422)
       const out = await run(["convert", "-[0]", "-auto-orient", "-background", "white", "-flatten", "-resize", `${size}x${size * 3}>`, "-quality", "82", "jpeg:-"], 20_000, bytes)
       if (out.code !== 0 || out.out.byteLength === 0) return json({ error: "render_failed" }, 422)
       return new Response(out.out, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=3600" } })
@@ -296,9 +329,18 @@ export async function handleDocs(req: Request, url: URL, upstream: () => Upstrea
       })
       const type = res.headers.get("content-type") ?? ""
       if (!res.ok) return json({ error: "http_" + res.status, url: res.url }, 502)
-      if (type.startsWith("image/")) return json({ url: res.url, kind: "image" })
-      if (type.includes("pdf")) return json({ url: res.url, kind: "pdf" })
-      const body = (await res.text()).slice(0, 3_000_000)
+      if (type.startsWith("image/")) {
+        await res.body?.cancel().catch(() => {})
+        return json({ url: res.url, kind: "image" })
+      }
+      if (type.includes("pdf")) {
+        await res.body?.cancel().catch(() => {})
+        return json({ url: res.url, kind: "pdf" })
+      }
+      // Pages over 3 MB are not read on the gateway; the watch offers to open them on the PC instead.
+      const raw = await readLimited(res, 3_000_000)
+      const body = raw ? new TextDecoder().decode(raw) : "（页面太大，只能在电脑上打开）"
+      if (!raw) return json({ url: res.url, kind: "text", title: res.url, markdown: body })
       if (!type.includes("html")) return json({ url: res.url, kind: "text", title: res.url, markdown: type.includes("json") ? "```json\n" + body.slice(0, 100_000) + "\n```" : body.slice(0, 200_000) })
       const { title, markdown } = await readerMarkdown(body, res.url)
       return json({ url: res.url, kind: "html", title, markdown: markdown.slice(0, 300_000) })

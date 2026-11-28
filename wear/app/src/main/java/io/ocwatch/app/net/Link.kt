@@ -76,6 +76,16 @@ class Prefs(context: Context) {
         get() = sp.getInt("termCols", 0)
         set(v) = sp.edit().putInt("termCols", v).apply()
 
+    /** Live windows: whether dragging is locked to the program (the watch view itself does not move). */
+    var cardLock: Boolean
+        get() = sp.getBoolean("cardLock", false)
+        set(v) = sp.edit().putBoolean("cardLock", v).apply()
+
+    /** Windows the wearer removed from the watch while leaving the program running on the PC. */
+    var hiddenCards: Set<String>
+        get() = sp.getStringSet("hiddenCards", emptySet()) ?: emptySet()
+        set(v) = sp.edit().putStringSet("hiddenCards", v.toList().takeLast(40).toSet()).apply()
+
     fun forgetTarget() {
         sp.edit().remove("targetHost").remove("targetName").apply()
     }

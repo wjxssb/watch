@@ -591,13 +591,13 @@ private fun KeyRing(onKey: (Key) -> Unit) {
         Modifier.fillMaxSize().background(Color(0x8C000000)).pointerInput(Unit) { detectTapGestures { onKey(Key("", "@close")) } },
     ) {
         val r = maxWidth / 2
-        val size = 46.dp
-        val radius = r - 27.dp
+        val size = 44.dp
+        val radius = r - 30.dp
         keys.forEachIndexed { i, k ->
             val a = Math.toRadians(-67.5 + i * 45.0)
             val x = r + radius * cos(a).toFloat() - size / 2
             // Nudged down a little so the top pair clears the clock.
-            val y = r + 4.dp + radius * sin(a).toFloat() - size / 2
+            val y = r + 10.dp + radius * sin(a).toFloat() - size / 2
             val primary = k.seq == "\r"
             Box(
                 Modifier.offset(x, y).size(size).clip(CircleShape)

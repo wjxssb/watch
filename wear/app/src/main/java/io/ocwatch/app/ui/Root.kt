@@ -26,9 +26,12 @@ import io.ocwatch.app.data.Store
 class Nav(private val controller: NavHostController) {
     private val args = HashMap<String, Any?>()
     private var seq = 0
+    // Keys are unique to this process: a back stack restored after Android killed the app names keys this
+    // map never had, and those screens are recognised as stale instead of picking up someone else's argument.
+    private val run = java.lang.Long.toString(System.nanoTime() and 0xffffff, 36)
 
     fun go(route: String, arg: Any? = null) {
-        val key = "a${seq++}"
+        val key = "a$run-${seq++}"
         args[key] = arg
         controller.navigate("$route/$key") { launchSingleTop = false }
     }
@@ -43,6 +46,13 @@ class Nav(private val controller: NavHostController) {
     }
 
     fun raw(key: String?): Any? = args[key]
+
+    fun has(key: String?): Boolean = key == null || key == "root" || args.containsKey(key)
+
+    /** A screen left the back stack for good: its argument (and whatever it holds) can go. */
+    fun release(key: String?) {
+        if (key != null) args.remove(key)
+    }
 
     /** The argument for a screen, or null when it is missing or of another type. */
     inline fun <reified A> arg(key: String?): A? = raw(key) as? A
@@ -105,7 +115,16 @@ private fun Main(app: App) {
         SwipeDismissableNavHost(navController = controller, startDestination = "home/root") {
             composable("home/{k}") { Home() }
             for ((route, screen) in Routes) {
-                composable("$route/{k}") { entry -> screen(entry.arguments?.getString("k")) }
+                composable("$route/{k}") { entry ->
+                    val k = entry.arguments?.getString("k")
+                    remember(entry) {
+                        entry.lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, e ->
+                            if (e == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) nav.release(k)
+                        })
+                    }
+                    // Restored after the process was killed: the argument is gone, so start again from home.
+                    if (nav.has(k)) screen(k) else LaunchedEffect(k) { nav.home() }
+                }
             }
         }
     }
@@ -140,6 +159,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "docFind" to { k -> LocalNav.current.arg<DocFind>(k)?.let { DocFindScreen(it) } },
     "apps" to { k -> AppsScreen(LocalNav.current.arg<String>(k) ?: "") },
     "card" to { k -> LocalNav.current.arg<String>(k)?.let { CardScreen(it) } },
+    "cardClose" to { k -> LocalNav.current.arg<CardClose>(k)?.let { CardCloseScreen(it) } },
     "web" to { k -> LocalNav.current.arg<String>(k)?.let { WebScreen(it) } },
     "reader" to { k -> LocalNav.current.arg<String>(k)?.let { WebReaderScreen(it) } },
     "code" to { k -> LocalNav.current.arg<CodeArgs>(k)?.let { CodeScreen(it) } },

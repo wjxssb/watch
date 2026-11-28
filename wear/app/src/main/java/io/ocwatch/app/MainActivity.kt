@@ -44,7 +44,12 @@ class MainActivity : ComponentActivity() {
         val name = intent?.getStringExtra("ocw_route") ?: return
         val raw = intent.getStringExtra("ocw_arg")
         // Debug builds: `--es ocw_route compose --es ocw_arg <text>` opens the composer with a draft, without the input sheet.
-        val arg: Any? = if (name == "compose" && raw != null && io.ocwatch.app.BuildConfig.DEBUG) io.ocwatch.app.ui.ComposeArgs(null, raw).also { it.prompted = true } else raw
+        val arg: Any? = when {
+            !io.ocwatch.app.BuildConfig.DEBUG || raw == null -> raw
+            name == "compose" -> io.ocwatch.app.ui.ComposeArgs(null, raw).also { it.prompted = true }
+            name == "cardClose" -> io.ocwatch.app.ui.CardClose(raw, "微信", fromCard = false)
+            else -> raw
+        }
         (application as App).pendingRoute.value = name to arg
     }
 }

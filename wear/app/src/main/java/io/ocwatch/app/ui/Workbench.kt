@@ -137,20 +137,23 @@ fun OpenScreen(args: OpenArgs) {
     LaunchedEffect(path) {
         error = ""
         val cacheKey = "open:${args.baseDir}:$path"
-        ScreenCache.get<JsonObject>(cacheKey)?.let { if (it["pending"].bool != true) { info = it; return@LaunchedEffect } }
-        info = null
+        // What it was last time is shown at once (so a list keeps its place); it is still checked again below,
+        // and a file that changed meanwhile replaces it.
+        val cached = ScreenCache.get<JsonObject>(cacheKey)?.takeIf { it["pending"].bool != true }
+        info = cached
         try {
             var d: JsonObject? = null
             // Converted formats (office files) answer "pending" first: ask again until the pages exist.
             for (attempt in 0 until 80) {
                 d = store.api.rpc(WB, "describe", jsonOf("path" to path), args.baseDir).obj
                 if (d?.get("pending").bool != true) break
-                info = d
+                if (cached == null) info = d
                 delay(700)
             }
-            info = d
+            if (cached == null || d == null || d["digest"].text != cached["digest"].text || d["bytes"].long != cached["bytes"].long) info = d
             if (d != null && d["pending"].bool != true) { ScreenCache.put(cacheKey, d); ScreenCache.put("open:${args.baseDir}:$wanted", d) }
         } catch (e: Exception) {
+            if (cached != null) return@LaunchedEffect // offline: what was shown stays
             // Not found as written: the text may have named it relative to somewhere else. Look for it by its tail.
             if (path == wanted && !wanted.startsWith("/") && !wanted.startsWith("~")) {
                 val found = runCatching {
@@ -172,7 +175,7 @@ fun OpenScreen(args: OpenArgs) {
         candidates.isNotEmpty() && d == null -> ListScreen { ctx ->
             item { Heading("是哪一个？", sub = wanted, modifier = morph(ctx.spec)) }
             items(candidates.size) { i ->
-                Item(candidates[i].substringAfterLast('/'), sub = shortPath(candidates[i].substringBeforeLast('/')), icon = Ic.File, maxTitleLines = 1, modifier = morph(ctx.spec)) { candidates = emptyList(); path = candidates.getOrElse(i) { path } }
+                Item(candidates[i].substringAfterLast('/'), sub = shortPath(candidates[i].substringBeforeLast('/')), icon = Ic.File, maxTitleLines = 1, modifier = morph(ctx.spec)) { val chosen = candidates[i]; candidates = emptyList(); path = chosen }
             }
         }
         error.isNotEmpty() -> Centered(Ic.Warn, wanted.substringAfterLast('/'), error, action = "在文件里找", onAction = { nav.go("wbFiles", args.baseDir ?: "") })
@@ -402,11 +405,13 @@ private fun WbTextScreen(d: JsonObject) {
     val nav = LocalNav.current
     val path = d["path"].text
     val markdown = d["kind"].text == "markdown"
-    val kept = remember(path) { ScreenCache.get<Triple<String, Int, Int>>("text:$path") }
-    var text by remember(path) { mutableStateOf(kept?.first ?: "") }
-    var total by remember(path) { mutableIntStateOf(kept?.second ?: 0) }
-    var loadedLines by remember(path) { mutableIntStateOf(kept?.third ?: 0) }
-    var loading by remember(path) { mutableStateOf(kept == null) }
+    // Keyed by the file's version as well: an edited file is read afresh, an unchanged one keeps its place.
+    val version = d["digest"].text.ifEmpty { d["modified"].text } + ":" + d["bytes"].long
+    val kept = remember(path, version) { ScreenCache.get<Triple<String, Int, Int>>("text:$path:$version") }
+    var text by remember(path, version) { mutableStateOf(kept?.first ?: "") }
+    var total by remember(path, version) { mutableIntStateOf(kept?.second ?: 0) }
+    var loadedLines by remember(path, version) { mutableIntStateOf(kept?.third ?: 0) }
+    var loading by remember(path, version) { mutableStateOf(kept == null) }
     suspend fun more() {
         loading = true
         try {
@@ -415,14 +420,14 @@ private fun WbTextScreen(d: JsonObject) {
             text = if (text.isEmpty()) part else text + "\n" + part
             total = r["total"].long.toInt()
             loadedLines += part.count { it == '\n' } + 1
-            ScreenCache.put("text:$path", Triple(text, total, loadedLines))
+            ScreenCache.put("text:$path:$version", Triple(text, total, loadedLines))
         } catch (e: Exception) {
             store.toast(store.describe(e))
         } finally {
             loading = false
         }
     }
-    LaunchedEffect(path) { if (kept == null) more() }
+    LaunchedEffect(path, version) { if (kept == null) more() }
     val dir = path.substringBeforeLast('/')
     val lang = remember(path) { languageForPath(path) }
     val blocks = remember(text, markdown) { if (markdown) markdownBlocks(text) else emptyList() }
@@ -548,6 +553,7 @@ fun WorkbenchScreen(sessionId: String?) {
     var feedError by remember { mutableStateOf("") }
     val closing = remember { androidx.compose.runtime.mutableStateListOf<String>() }
     val refused = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+    var hidden by remember { mutableStateOf(app.prefs.hiddenCards) }
     val url = rememberTextInput { text ->
         val t = text.trim()
         nav.go("web", if (t.startsWith("http")) t else if (t.contains('.') && !t.contains(' ')) "https://$t" else "https://www.google.com/search?q=" + enc(t))
@@ -578,7 +584,9 @@ fun WorkbenchScreen(sessionId: String?) {
                 RoundAction(Ic.Globe, label = "网页", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("网址或搜索", null) }
             }
         }
-        val list = cards?.filter { it["id"].text !in closing }
+        val all = cards?.filter { it["id"].text !in closing }
+        val list = all?.filter { it["id"].text !in hidden }
+        val hiddenHere = (all?.size ?: 0) - (list?.size ?: 0)
         item {
             Row(morph(ctx.spec).fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (list.isNullOrEmpty()) "没有打开的窗口" else "打开的窗口", style = T.t.tiny, color = T.c.faint, modifier = Modifier.weight(1f))
@@ -623,19 +631,99 @@ fun WorkbenchScreen(sessionId: String?) {
             else SwipeRow(
                 label = "关闭", icon = Ic.Close, modifier = morph(ctx.spec), resetKey = refused[id],
                 onAction = {
-                    // Gone from the list at once; put back, slid shut, if the PC refuses.
+                    // Gone from the list at once; put back, slid shut, if the PC refuses or the program asks first.
                     closing.add(id)
                     store.act("关闭窗口") {
-                        try {
-                            app.api.feed(jsonOf("op" to "close", "card" to id))
+                        val closed = try {
+                            closeCard(app, id)
                         } catch (e: Exception) {
                             closing.remove(id)
                             refused[id] = (refused[id] ?: 0) + 1
                             throw e
                         }
+                        if (!closed) {
+                            closing.remove(id)
+                            refused[id] = (refused[id] ?: 0) + 1
+                            nav.go("cardClose", CardClose(id, cardName(c), fromCard = false) { hidden = app.prefs.hiddenCards })
+                        }
                     }
                 },
             ) { row() }
+        }
+        if (hiddenHere > 0) item {
+            Item("另有 $hiddenHere 个窗口没在手表上显示", sub = "程序仍在电脑上运行 · 点按重新显示", icon = Ic.Eye, tint = T.c.muted, modifier = morph(ctx.spec)) {
+                app.prefs.hiddenCards = emptySet(); hidden = emptySet()
+            }
+        }
+    }
+}
+
+private fun cardName(c: JsonObject) = c["title"].text.ifEmpty { c.path("program", "name").text.ifEmpty { "窗口" } }
+
+/**
+ * Asks the PC to close a window the way its own close button would. True when it is gone; false when the
+ * program asked something first (unsaved work, "退出登录就无法再发送消息") and is still open.
+ */
+suspend fun closeCard(app: io.ocwatch.app.App, id: String, force: Boolean = false): Boolean {
+    val r = app.api.feed(jsonOf("op" to "close", "card" to id, "force" to if (force) true else null)).first
+    return r["closed"].bool || !r["asks"].bool
+}
+
+class CardClose(val id: String, val name: String, val fromCard: Boolean, val onHidden: () -> Unit = {})
+
+/**
+ * The program would not just close: it put up a question of its own (a chat app warns that quitting logs
+ * out). Three clear ways on: answer it on the window, keep it running but off the watch, or end it.
+ */
+@Composable
+fun CardCloseScreen(a: CardClose) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    var confirmForce by remember { mutableStateOf(false) }
+    fun leave() {
+        nav.back()
+        if (a.fromCard) nav.back()
+    }
+    ListScreen { ctx ->
+        item {
+            Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                IconDisc(Ic.Warn, T.c.yellow, size = 30.dp)
+                Spacer(Modifier.height(4.dp))
+                Text("${a.name} 关闭前在问你", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 14.dp))
+                Text("它弹出了确认框，所以窗口还开着", style = T.t.tiny, color = T.c.muted, textAlign = TextAlign.Center)
+            }
+        }
+        item {
+            Item("只从手表上移除", sub = "程序留在电脑上继续运行，不会退出登录", icon = Ic.Eye, tint = T.c.accent, modifier = morph(ctx.spec)) {
+                store.act("移除") {
+                    // Dismiss the question it just asked, so the program is left as it was.
+                    runCatching { app.api.feed(jsonOf("op" to "key", "card" to a.id, "key" to "Escape")) }
+                    app.prefs.hiddenCards = app.prefs.hiddenCards + a.id
+                    a.onHidden()
+                    store.toast("已从手表移除")
+                    leave()
+                }
+            }
+        }
+        item {
+            Item("看看它问了什么", sub = "在窗口画面里自己选择", icon = Ic.Image, modifier = morph(ctx.spec)) {
+                nav.back()
+                if (!a.fromCard) nav.go("card", a.id)
+            }
+        }
+        item {
+            Item(
+                if (confirmForce) "再点一次：结束 ${a.name}" else "结束程序", sub = "立即结束，不再询问；聊天软件会退出登录",
+                icon = Ic.Power, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec),
+            ) {
+                if (!confirmForce) confirmForce = true
+                else store.act("结束程序") {
+                    closeCard(app, a.id, force = true)
+                    store.toast("已结束 ${a.name}")
+                    leave()
+                }
+            }
         }
     }
 }
@@ -760,6 +848,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     var pan by remember(cardId) { mutableStateOf(Offset.Zero) }
     var menu by remember { mutableStateOf(false) }
     BackHandler(enabled = menu) { menu = false }
+    // Locked: the watch view stays put and every drag goes to the program (a chat list, a document) as scrolling.
+    var locked by remember { mutableStateOf(app.prefs.cardLock) }
+    var lockHint by remember { mutableStateOf(0) }
     var lastTap by remember { mutableStateOf<Offset?>(null) }
     var pageZoom by remember(cardId) { mutableIntStateOf(if (closeOnLeave) 150 else 100) }
     var cardHeight by remember(cardId) { mutableIntStateOf(0) }
@@ -836,7 +927,14 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             }
             item { Item(if (zoom > 1.01f) "看全貌" else "放大画面", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2f; pan = Offset.Zero; menu = false } }
             item { Item("退格", icon = Ic.Undo, tint = T.c.muted, modifier = morph(lc.spec)) { act(jsonOf("op" to "key", "card" to cardId, "key" to "BackSpace")) } }
-            item { Item("关闭这个窗口", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) { store.act("关闭") { app.api.feed(jsonOf("op" to "close", "card" to cardId)); nav.back() } } }
+            item {
+                Item("关闭这个窗口", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
+                    store.act("关闭") {
+                        if (closeCard(app, cardId)) nav.back()
+                        else { menu = false; nav.go("cardClose", CardClose(cardId, title.ifEmpty { "这个程序" }, fromCard = true)) }
+                    }
+                }
+            }
             item { Item("返回窗口", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { menu = false } }
         }
         return
@@ -893,13 +991,14 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                         onLongPress = { menu = true },
                     )
                 }
-                .pointerInput(cardId, imgW, imgH) {
+                .pointerInput(cardId, imgW, imgH, locked) {
                     var acc = 0f
                     detectDragGestures(onDragStart = { acc = 0f }) { change, drag ->
                         change.consume()
                         val before = pan
-                        pan = clampPan(pan + drag)
+                        if (!locked) pan = clampPan(pan + drag)
                         // What panning could not use scrolls the page itself, like dragging a touch screen.
+                        // Locked, that is all of it.
                         val unused = drag.y - (pan.y - before.y)
                         acc += unused
                         val step = 46f
@@ -922,10 +1021,34 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             }
         }
         TopFade()
-        Row(Modifier.align(Alignment.TopCenter).padding(top = 22.dp, start = 44.dp, end = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(5.dp).clip(CircleShape).background(if (status.isEmpty()) T.c.green else T.c.yellow))
-            Spacer(Modifier.width(4.dp))
-            Text(status.ifEmpty { title.ifEmpty { "窗口" } }, style = T.t.tiny, color = if (status.isEmpty()) T.c.muted else T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // Top: the lock, and the window's name (or what just changed).
+        // One dark capsule so it reads on any page, white or black.
+        Row(
+            Modifier.align(Alignment.TopCenter).padding(top = 16.dp, start = 38.dp, end = 38.dp)
+                .clip(CircleShape).background(Color(0xE6151518)).padding(start = 3.dp, end = 11.dp, top = 3.dp, bottom = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(26.dp).clip(CircleShape).background(if (locked) T.c.accent else Color(0xFF2E2E35))
+                    .clickable {
+                        Haptics.click(ctx)
+                        locked = !locked
+                        app.prefs.cardLock = locked
+                        lockHint++
+                    },
+                contentAlignment = Alignment.Center,
+            ) { Icon(if (locked) Ic.Lock else Ic.Unlock, if (locked) "解锁画面" else "锁定画面", Modifier.size(15.dp), tint = if (locked) T.c.onAccent else T.c.text) }
+            Spacer(Modifier.width(6.dp))
+            var hint by remember { mutableStateOf("") }
+            LaunchedEffect(lockHint) {
+                if (lockHint == 0) return@LaunchedEffect
+                hint = if (locked) "已锁定 · 只滑应用" else "已解锁 · 可拖画面"
+                delay(1800)
+                hint = ""
+            }
+            val text = hint.ifEmpty { status.ifEmpty { title.ifEmpty { "窗口" } } }
+            val tone = if (hint.isNotEmpty()) (if (locked) T.c.accent else T.c.text) else if (status.isEmpty()) T.c.text else T.c.yellow
+            Text(text, style = T.t.tiny.copy(fontWeight = if (hint.isNotEmpty()) FontWeight.SemiBold else null), color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(58.dp).background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black))))
         Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {

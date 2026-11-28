@@ -45,6 +45,8 @@ object Ic {
     val Search = line("search", "M10.5,5 a5.5,5.5 0 1,0 0.01,0", "M14.6,14.6 L19,19")
     val More = line("more", fills = listOf(dot(6f, 12f, 1.6f), dot(12f, 12f, 1.6f), dot(18f, 12f, 1.6f)))
     val Check = line("check", "M5.5,12.5 L10,17 L18.5,7.5", width = 2.2f)
+    val Lock = line("lock", "M6.5,11 H17.5 a1.5,1.5 0 0,1 1.5,1.5 V18.5 a1.5,1.5 0 0,1 -1.5,1.5 H6.5 A1.5,1.5 0 0,1 5,18.5 V12.5 A1.5,1.5 0 0,1 6.5,11z", "M8.5,11 V8 a3.5,3.5 0 0,1 7,0 V11", fills = listOf(dot(12f, 15.5f, 1.3f)))
+    val Unlock = line("unlock", "M6.5,11 H17.5 a1.5,1.5 0 0,1 1.5,1.5 V18.5 a1.5,1.5 0 0,1 -1.5,1.5 H6.5 A1.5,1.5 0 0,1 5,18.5 V12.5 A1.5,1.5 0 0,1 6.5,11z", "M8.5,11 V8 a3.5,3.5 0 0,1 6.8,-1.2", fills = listOf(dot(12f, 15.5f, 1.3f)))
     val Close = line("close", "M6.5,6.5 L17.5,17.5", "M17.5,6.5 L6.5,17.5")
     val Back = line("back", "M14.5,6 L8.5,12 L14.5,18")
     val Forward = line("forward", "M9.5,6 L15.5,12 L9.5,18")
