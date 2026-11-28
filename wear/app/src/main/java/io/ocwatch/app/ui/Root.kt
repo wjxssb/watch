@@ -35,7 +35,7 @@ class Nav(private val controller: NavHostController, private val saved: HashMap<
         args[key] = arg
         // Plain text arguments (session ids, paths, URLs) also go into saved state, so these screens come back
         // after Android has killed the app; live objects (drafts, callbacks) cannot, and those screens go home.
-        if (arg is String) saved[key] = arg
+        NavCodec.encode(arg)?.let { saved[key] = it }
         controller.navigate("$route/$key") { launchSingleTop = false }
     }
 
@@ -48,7 +48,13 @@ class Nav(private val controller: NavHostController, private val saved: HashMap<
         while (controller.previousBackStackEntry != null && guard++ < 50) controller.popBackStack()
     }
 
-    fun raw(key: String?): Any? = if (args.containsKey(key)) args[key] else saved[key]
+    fun raw(key: String?): Any? {
+        if (key == null) return null
+        if (args.containsKey(key)) return args[key]
+        val decoded = saved[key]?.let { NavCodec.decode(it) } ?: return null
+        args[key] = decoded
+        return decoded
+    }
 
     fun has(key: String?): Boolean = key == null || key == "root" || args.containsKey(key) || saved.containsKey(key)
 
@@ -62,6 +68,41 @@ class Nav(private val controller: NavHostController, private val saved: HashMap<
 
     /** The argument for a screen, or null when it is missing or of another type. */
     inline fun <reified A> arg(key: String?): A? = raw(key) as? A
+}
+
+/**
+ * Screen arguments that can be written down as text and rebuilt after Android has killed the app: ids,
+ * paths, file and terminal references, short texts. Live objects (drafts, callbacks) return null and those
+ * screens go home instead.
+ */
+internal object NavCodec {
+    fun encode(arg: Any?): String? = when (arg) {
+        is String -> "s$arg"
+        is OpenArgs -> "o" + io.ocwatch.app.net.jsonOf("t" to arg.target, "b" to arg.baseDir)
+        is TermArgs -> "t" + io.ocwatch.app.net.jsonOf("p" to arg.ptyId, "n" to arg.title, "c" to arg.cols)
+        is DocFind -> "f" + io.ocwatch.app.net.jsonOf("p" to arg.path, "d" to arg.digest, "q" to arg.query)
+        is DiffArgs -> "d" + io.ocwatch.app.net.jsonOf("s" to arg.sessionId, "r" to arg.directory, "m" to arg.mode)
+        is BrowseArgs -> if (arg.onPick == null) "b" + io.ocwatch.app.net.jsonOf("p" to arg.path, "k" to arg.pickDirectory) else null
+        is TextArgs -> if (arg.text.length <= 16_000) "x" + io.ocwatch.app.net.jsonOf("n" to arg.title, "t" to arg.text, "m" to arg.mono) else null
+        else -> null
+    }
+
+    fun decode(s: String): Any? {
+        if (s.isEmpty()) return null
+        val body = s.substring(1)
+        if (s[0] == 's') return body
+        val o = runCatching { io.ocwatch.app.net.LenientJson.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject }.getOrNull() ?: return null
+        fun str(k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content
+        return when (s[0]) {
+            'o' -> OpenArgs(str("t") ?: return null, str("b"))
+            't' -> TermArgs(str("p") ?: return null, str("n") ?: "", str("c")?.toIntOrNull() ?: 0)
+            'f' -> DocFind(str("p") ?: return null, str("d") ?: "", str("q") ?: "")
+            'd' -> DiffArgs(str("s"), str("r"), str("m") ?: "working")
+            'b' -> BrowseArgs(str("p") ?: return null, str("k") == "true")
+            'x' -> TextArgs(str("n") ?: "", str("t") ?: "", str("m") == "true")
+            else -> null
+        }
+    }
 }
 
 val LocalNav = staticCompositionLocalOf<Nav> { error("no nav") }

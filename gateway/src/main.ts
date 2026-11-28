@@ -498,13 +498,18 @@ async function reapPtys() {
   const limit = config.terminalIdleMinutes * 60_000
   for (const p of ptys) {
     const s = ptySeen.get(p.id)
-    if (!s || s.attached > 0) continue
+    if (!s) continue
+    // Idle = no input or output from anyone for the whole period: the watch's own traffic as the gateway
+    // sees it, and the terminal device's timestamps for everyone else. Linux refreshes those at most every
+    // 8 seconds while a terminal is in use, far finer than a limit counted in minutes. A watch that is
+    // connected but idle is no exception: that is a forgotten terminal too.
     const idle = () => {
       const used = ptyLastUse(p)
       return used !== undefined && Date.now() - Math.max(s.lastActive, used) > limit
     }
     try {
       if (p.status !== "running") {
+        if (s.attached > 0) continue // the watch is showing "exited"; it goes when the wearer leaves
         await deletePty(p)
         log("terminal removed (exited)", { id: p.id, title: p.title })
         continue
@@ -512,7 +517,7 @@ async function reapPtys() {
       if (!s.created || limit <= 0 || Date.now() - s.lastActive <= limit || !idle()) continue
       if ((await ptyBusy(p)) !== false) continue
       // Decide again with nothing awaited in between, and hold off new connections while it closes.
-      if (s.attached > 0 || !idle()) continue
+      if (Date.now() - s.lastActive <= limit || !idle()) continue
       reaping.add(p.id)
       try {
         await deletePty(p)

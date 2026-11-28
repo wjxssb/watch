@@ -11,6 +11,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 import { connect, isIP } from "node:net"
 import { lookup } from "node:dns/promises"
+import { checkServerIdentity } from "node:tls"
 
 const HOME = homedir()
 
@@ -252,29 +253,44 @@ function privateAddress(ip: string): boolean {
     x.startsWith("fea") || x.startsWith("feb") || x.startsWith("ff") || x.startsWith("64:ff9b:") || x.startsWith("2001:db8:")
 }
 
-async function publicHost(u: URL): Promise<boolean> {
+/** The public address to contact for a URL's host, or undefined when it is (or may be) a private one. */
+async function publicAddress(u: URL): Promise<{ address: string; literal: boolean } | undefined> {
   const host = u.hostname.replace(/^\[|\]$/g, "")
-  if (isIP(host)) return !privateAddress(host)
-  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".ts.net")) return false
+  if (isIP(host)) return privateAddress(host) ? undefined : { address: host, literal: true }
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".ts.net")) return undefined
   try {
     const all = await lookup(host, { all: true, verbatim: true })
-    return all.length > 0 && all.every((a) => !privateAddress(a.address))
+    if (all.length === 0 || all.some((a) => privateAddress(a.address))) return undefined
+    return { address: all[0].address, literal: false }
   } catch {
-    return false
+    return undefined
   }
 }
 
 /**
- * Fetches a public page for the watch, following redirects by hand so every hop is checked the same way.
- * (The address is checked when the name is resolved; a name that changes its address between that check
- * and the connection is not caught. Only the paired watch can ask, and only for links it was shown.)
+ * Fetches a public page for the watch. Every hop's name is resolved once, checked, and that very address
+ * is the one contacted (the name still goes in Host and in TLS, and the certificate must match it), so a
+ * name cannot point somewhere public for the check and somewhere private for the connection. Redirects are
+ * followed by hand and checked the same way.
  */
 async function fetchPublic(start: URL, init: RequestInit): Promise<{ res: Response; url: string } | { refused: string }> {
   let url = start
   for (let hop = 0; hop < 6; hop++) {
     if (url.protocol !== "http:" && url.protocol !== "https:") return { refused: "bad_url" }
-    if (!(await publicHost(url))) return { refused: "private_address" }
-    const res = await fetch(url, { ...init, redirect: "manual" })
+    const at = await publicAddress(url)
+    if (!at) return { refused: "private_address" }
+    const headers = new Headers(init.headers)
+    let target: string = url.toString()
+    const extra: Record<string, unknown> = {}
+    if (!at.literal) {
+      const pinned = new URL(url)
+      pinned.hostname = at.address.includes(":") ? `[${at.address}]` : at.address
+      target = pinned.toString()
+      headers.set("host", url.host)
+      const name = url.hostname
+      if (url.protocol === "https:") extra.tls = { serverName: name, checkServerIdentity: (_h: string, cert: any) => checkServerIdentity(name, cert) }
+    }
+    const res = await fetch(target, { ...init, ...extra, headers, redirect: "manual" } as RequestInit)
     const next = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null
     if (!next) return { res, url: url.toString() }
     await res.body?.cancel().catch(() => {})
