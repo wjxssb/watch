@@ -1,0 +1,258 @@
+package io.ocwatch.app.net
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.longOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
+
+class ApiException(val status: Int, val code: String, message: String) : IOException(message)
+
+// ---------------------------------------------------------------- JSON helpers
+
+val LenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+val JsonElement?.obj: JsonObject? get() = this as? JsonObject
+val JsonElement?.arr: List<JsonElement> get() = (this as? JsonArray) ?: emptyList()
+val JsonElement?.text: String get() = (this as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content ?: ""
+val JsonElement?.long: Long get() = (this as? JsonPrimitive)?.longOrNull ?: (this as? JsonPrimitive)?.doubleOrNull?.toLong() ?: 0L
+val JsonElement?.double: Double get() = (this as? JsonPrimitive)?.doubleOrNull ?: 0.0
+val JsonElement?.bool: Boolean get() = (this as? JsonPrimitive)?.booleanOrNull ?: false
+operator fun JsonElement?.get(key: String): JsonElement? = (this as? JsonObject)?.get(key)
+fun JsonElement?.path(vararg keys: String): JsonElement? {
+    var cur: JsonElement? = this
+    for (k in keys) cur = (cur as? JsonObject)?.get(k)
+    return cur
+}
+
+fun jsonOf(vararg pairs: Pair<String, Any?>): JsonObject = JsonObject(
+    pairs.filter { it.second != null }.associate { (k, v) -> k to toJson(v) },
+)
+
+fun toJson(v: Any?): JsonElement = when (v) {
+    null -> JsonNull
+    is JsonElement -> v
+    is String -> JsonPrimitive(v)
+    is Number -> JsonPrimitive(v)
+    is Boolean -> JsonPrimitive(v)
+    is Map<*, *> -> JsonObject(v.entries.associate { it.key.toString() to toJson(it.value) })
+    is Iterable<*> -> JsonArray(v.map { toJson(it) })
+    else -> JsonPrimitive(v.toString())
+}
+
+// ------------------------------------------------------------------------- API
+
+class Api(private val link: Link) {
+    private val prefs get() = link.prefs
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    /** Long-lived streams: no read timeout; liveness is judged by heartbeats. */
+    private val streamHttp: OkHttpClient = http.newBuilder()
+        .readTimeout(0, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
+    private fun authHeader() = "Bearer ${prefs.deviceId}.${prefs.secret}"
+
+    fun url(path: String, query: Map<String, String?> = emptyMap()): okhttp3.HttpUrl? {
+        val base = link.baseUrl() ?: return null
+        val b = (base + path).toHttpUrl().newBuilder()
+        for ((k, v) in query) if (v != null) b.addQueryParameter(k, v)
+        return b.build()
+    }
+
+    fun authorized(builder: Request.Builder): Request.Builder = builder.header("authorization", authHeader())
+
+    private suspend fun execute(request: Request, client: OkHttpClient = http): Response =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWith(Result.failure(e))
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    cont.resume(response)
+                }
+            })
+        }
+
+    suspend fun raw(
+        method: String,
+        path: String,
+        body: JsonElement? = null,
+        query: Map<String, String?> = emptyMap(),
+        headers: Map<String, String> = emptyMap(),
+    ): String = withContext(Dispatchers.IO) {
+        val u = url(path, query) ?: throw ApiException(0, "not_connected", "未连接")
+        val rb = when {
+            body != null -> body.toString().toRequestBody(jsonType)
+            method == "POST" || method == "PUT" || method == "PATCH" -> "{}".toRequestBody(jsonType)
+            else -> null
+        }
+        val req = authorized(Request.Builder().url(u)).method(method, rb).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+        execute(req).use { res ->
+            val text = res.body.string()
+            if (!res.isSuccessful) {
+                val o = runCatching { LenientJson.parseToJsonElement(text) }.getOrNull()
+                val code = o["error"].text.ifEmpty { o["_tag"].text.ifEmpty { o["name"].text } }
+                val msg = o["message"].text.ifEmpty { o["detail"].text.ifEmpty { code.ifEmpty { "HTTP ${res.code}" } } }
+                throw ApiException(res.code, code, msg)
+            }
+            text
+        }
+    }
+
+    suspend fun call(
+        method: String,
+        path: String,
+        body: JsonElement? = null,
+        query: Map<String, String?> = emptyMap(),
+        headers: Map<String, String> = emptyMap(),
+    ): JsonElement {
+        val text = raw(method, path, body, query, headers)
+        if (text.isBlank()) return JsonNull
+        return runCatching { LenientJson.parseToJsonElement(text) }.getOrElse { JsonPrimitive(text) }
+    }
+
+    suspend fun get(path: String, query: Map<String, String?> = emptyMap()) = call("GET", path, null, query)
+    suspend fun post(path: String, body: JsonElement? = null, query: Map<String, String?> = emptyMap()) = call("POST", path, body, query)
+    suspend fun put(path: String, body: JsonElement? = null, query: Map<String, String?> = emptyMap()) = call("PUT", path, body, query)
+    suspend fun patch(path: String, body: JsonElement? = null) = call("PATCH", path, body)
+    suspend fun delete(path: String, query: Map<String, String?> = emptyMap()) = call("DELETE", path, null, query)
+
+    /** Unwraps `{location, data}` envelopes. */
+    suspend fun data(path: String, query: Map<String, String?> = emptyMap()): JsonElement? {
+        val r = get(path, query)
+        return r["data"] ?: r
+    }
+
+    fun loc(directory: String?): Map<String, String?> =
+        if (directory.isNullOrEmpty()) emptyMap() else mapOf("location[directory]" to directory)
+
+    suspend fun bytes(path: String, query: Map<String, String?> = emptyMap()): ByteArray = withContext(Dispatchers.IO) {
+        val u = url(path, query) ?: throw ApiException(0, "not_connected", "未连接")
+        execute(authorized(Request.Builder().url(u)).build()).use { res ->
+            if (!res.isSuccessful) throw ApiException(res.code, "", "HTTP ${res.code}")
+            res.body.bytes()
+        }
+    }
+
+    suspend fun postBytes(path: String, payload: ByteArray, query: Map<String, String?> = emptyMap()): ByteArray = withContext(Dispatchers.IO) {
+        val u = url(path, query) ?: throw ApiException(0, "not_connected", "未连接")
+        val req = authorized(Request.Builder().url(u)).post(payload.toRequestBody("application/octet-stream".toMediaType())).build()
+        execute(req).use { res ->
+            if (!res.isSuccessful) throw ApiException(res.code, "", "HTTP ${res.code}")
+            res.body.bytes()
+        }
+    }
+
+    /** Calls a plugin RPC and returns its `output`. */
+    suspend fun rpc(id: String, method: String, input: JsonElement, directory: String? = null): JsonElement? =
+        post("/api/rpc/$id/$method", jsonOf("input" to input), loc(directory))["output"]
+
+    /**
+     * One request to the workbench's window feed (application and web windows), relayed by the gateway.
+     * Returns the reply and, for picture requests, the image bytes.
+     */
+    suspend fun feed(body: JsonElement, timeoutSeconds: Long = 45): Pair<JsonObject, ByteArray?> = withContext(Dispatchers.IO) {
+        val u = url("/watch/feed") ?: throw ApiException(0, "not_connected", "未连接")
+        val req = authorized(Request.Builder().url(u)).post(body.toString().toRequestBody(jsonType)).build()
+        val client = if (timeoutSeconds > 40) streamHttp.newBuilder().readTimeout(timeoutSeconds, TimeUnit.SECONDS).build() else http
+        execute(req, client).use { res ->
+            val type = res.header("content-type") ?: ""
+            if (type.startsWith("image/")) {
+                val meta = res.header("x-ocw-feed")?.let { runCatching { LenientJson.parseToJsonElement(java.net.URLDecoder.decode(it, "UTF-8")) }.getOrNull() } as? JsonObject
+                return@use (meta ?: JsonObject(emptyMap())) to res.body.bytes()
+            }
+            val o = runCatching { LenientJson.parseToJsonElement(res.body.string()) }.getOrNull() as? JsonObject ?: JsonObject(emptyMap())
+            if (o["ok"].bool == false || !res.isSuccessful) {
+                throw ApiException(res.code, o["code"].text, when (o["code"].text) {
+                    "NO_FEED" -> "电脑上的应用窗口服务没有运行"
+                    "RUNNING" -> "这个应用已经在运行"
+                    else -> o["error"].text.ifEmpty { "窗口操作失败" }
+                })
+            }
+            o to null
+        }
+    }
+
+    /**
+     * The server's event stream. Emits one JSON object per event and completes
+     * when the stream ends or stays silent past the heartbeat window; the caller
+     * reconnects.
+     */
+    fun events(): Flow<JsonObject> = callbackFlow {
+        val u = url("/api/event") ?: throw ApiException(0, "not_connected", "未连接")
+        val req = authorized(Request.Builder().url(u)).header("accept", "text/event-stream").build()
+        val call = streamHttp.newBuilder().readTimeout(50, TimeUnit.SECONDS).build().newCall(req)
+        val thread = Thread {
+            try {
+                call.execute().use { res ->
+                    if (!res.isSuccessful) throw ApiException(res.code, "", "HTTP ${res.code}")
+                    val src = res.body.source()
+                    val data = StringBuilder()
+                    while (true) {
+                        val line = src.readUtf8Line() ?: break
+                        when {
+                            line.isEmpty() -> {
+                                if (data.isNotEmpty()) {
+                                    val el = runCatching { LenientJson.parseToJsonElement(data.toString()) }.getOrNull()
+                                    (el as? JsonObject)?.let { trySend(it) }
+                                    data.setLength(0)
+                                }
+                            }
+                            line.startsWith("data:") -> data.append(line, if (line.length > 5 && line[5] == ' ') 6 else 5, line.length)
+                        }
+                    }
+                }
+                close()
+            } catch (e: Exception) {
+                close(if (e is CancellationException) null else e)
+            }
+        }
+        thread.isDaemon = true
+        thread.name = "ocw-events"
+        thread.start()
+        awaitClose { call.cancel() }
+    }.flowOn(Dispatchers.IO)
+
+    fun webSocket(path: String, query: Map<String, String?>, listener: WebSocketListener): WebSocket? {
+        val u = url(path, query) ?: return null
+        val req = authorized(Request.Builder().url(u)).build()
+        return streamHttp.newWebSocket(req, listener)
+    }
+}

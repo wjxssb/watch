@@ -1,0 +1,937 @@
+package io.ocwatch.app.ui
+
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.rotary.onRotaryScrollEvent
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.Text
+import io.ocwatch.app.App
+import io.ocwatch.app.net.ApiException
+import io.ocwatch.app.net.arr
+import io.ocwatch.app.net.bool
+import io.ocwatch.app.net.double
+import io.ocwatch.app.net.get
+import io.ocwatch.app.net.jsonOf
+import io.ocwatch.app.net.long
+import io.ocwatch.app.net.obj
+import io.ocwatch.app.net.path
+import io.ocwatch.app.net.text
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import java.net.URLEncoder
+
+/*
+ * The workbench: OpenCode's side panel, on the wrist.
+ *
+ * It uses the same two mechanisms as the terminal UI. Files and documents are described and drawn by the
+ * server's workbench (RPC `opencode.workbench`): PDF, office files, spreadsheets, images, text. Application
+ * and web windows live on the PC's agent screen and are shown and driven through its window feed.
+ */
+
+private const val WB = "opencode.workbench"
+
+private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+fun pageUri(path: String, digest: String, page: Int, width: Int, trim: Boolean = false) =
+    "gw:/watch/wb/page?path=${enc(path)}&digest=${enc(digest)}&page=$page" + if (trim) "&width=${width * 5 / 4}&out=$width&trim=1" else "&width=$width"
+
+// --------------------------------------------------------------------- links
+
+/** Opens whatever a link in a transcript, a document or a file list points at. */
+fun openLink(app: App, nav: Nav, raw: String, baseDir: String? = null) {
+    val target = raw.trim().trim('<', '>')
+    when {
+        (target.startsWith("http://") || target.startsWith("https://")) && isImageUri(target) ->
+            nav.go("image", "gw:/watch/web/image?size=1400&url=" + enc(target))
+        // A page is opened reflowed for the dial first; the live browser window is one tap from there.
+        target.startsWith("http://") || target.startsWith("https://") -> nav.go("reader", target)
+        target.startsWith("opencode://file") -> {
+            val q = target.substringAfter('?', "").split('&').mapNotNull { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") } }.toMap()
+            nav.go("open", OpenArgs(q["path"].orEmpty(), baseDir))
+        }
+        target.startsWith("opencode://attachment") -> app.store.toast("这张图片就在上面的工具输出里，点图片可放大")
+        target.startsWith("ssh://") || target.startsWith("opencode://ssh") -> app.store.toast("SSH 链接请在 终端 里打开")
+        target.startsWith("mailto:") || target.startsWith("tel:") -> app.store.toast(target)
+        target.startsWith("#") -> Unit
+        else -> nav.go("open", OpenArgs(target, baseDir))
+    }
+}
+
+class OpenArgs(val target: String, val baseDir: String? = null)
+
+private fun cleanPath(target: String): String {
+    var p = target
+    if (p.startsWith("file://")) p = java.net.URLDecoder.decode(p.removePrefix("file://"), "UTF-8")
+    p = p.substringBefore('#').replace(Regex(":\\d+(:\\d+)?$"), "")
+    return p
+}
+
+/** Finds the file a link means, asks the workbench what it is, and shows it the right way. */
+@Composable
+fun OpenScreen(args: OpenArgs) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    val wanted = remember(args) { cleanPath(args.target) }
+    var info by remember(args) { mutableStateOf<JsonObject?>(ScreenCache.get("open:${args.baseDir}:$wanted")) }
+    var candidates by remember(args) { mutableStateOf<List<String>>(emptyList()) }
+    var error by remember(args) { mutableStateOf("") }
+    var path by remember(args) { mutableStateOf(wanted) }
+
+    LaunchedEffect(path) {
+        error = ""
+        val cacheKey = "open:${args.baseDir}:$path"
+        ScreenCache.get<JsonObject>(cacheKey)?.let { if (it["pending"].bool != true) { info = it; return@LaunchedEffect } }
+        info = null
+        try {
+            var d: JsonObject? = null
+            // Converted formats (office files) answer "pending" first: ask again until the pages exist.
+            for (attempt in 0 until 80) {
+                d = store.api.rpc(WB, "describe", jsonOf("path" to path), args.baseDir).obj
+                if (d?.get("pending").bool != true) break
+                info = d
+                delay(700)
+            }
+            info = d
+            if (d != null && d["pending"].bool != true) { ScreenCache.put(cacheKey, d); ScreenCache.put("open:${args.baseDir}:$wanted", d) }
+        } catch (e: Exception) {
+            // Not found as written: the text may have named it relative to somewhere else. Look for it by its tail.
+            if (path == wanted && !wanted.startsWith("/") && !wanted.startsWith("~")) {
+                val found = runCatching {
+                    store.api.get("/api/fs/find", store.api.loc(args.baseDir) + mapOf("query" to wanted.removePrefix("./"), "match" to "suffix", "type" to "file", "limit" to "8"))
+                }.getOrNull()
+                val base = found.path("location", "directory").text
+                val hits = found["data"].arr.map { it["path"].text }.filter { it.isNotEmpty() }.map { if (it.startsWith("/")) it else "$base/$it" }
+                when (hits.size) {
+                    0 -> error = "找不到这个文件"
+                    1 -> path = hits[0]
+                    else -> candidates = hits
+                }
+            } else error = store.describe(e).let { if (it.contains("ENOENT") || it.contains("no such", true)) "找不到这个文件" else it }
+        }
+    }
+
+    val d = info
+    when {
+        candidates.isNotEmpty() && d == null -> ListScreen { ctx ->
+            item { Heading("是哪一个？", sub = wanted, modifier = morph(ctx.spec)) }
+            items(candidates.size) { i ->
+                Item(candidates[i].substringAfterLast('/'), sub = shortPath(candidates[i].substringBeforeLast('/')), icon = Ic.File, maxTitleLines = 1, modifier = morph(ctx.spec)) { candidates = emptyList(); path = candidates.getOrElse(i) { path } }
+            }
+        }
+        error.isNotEmpty() -> Centered(Ic.Warn, wanted.substringAfterLast('/'), error, action = "在文件里找", onAction = { nav.go("wbFiles", args.baseDir ?: "") })
+        d == null -> Centered(Ic.File, wanted.substringAfterLast('/'), "正在打开", busy = true)
+        d["pending"].bool -> Centered(Ic.File, d["name"].text, "正在转换成可以翻看的页面…", busy = true)
+        d["problem"].text.isNotEmpty() -> Centered(Ic.Warn, d["name"].text, d["problem"].text)
+        else -> when (d["kind"].text) {
+            "folder" -> WbFilesScreen(d["path"].text)
+            "document", "notebook" -> DocScreen(d)
+            "image" -> ImageScreen(pageUri(d["path"].text, d["digest"].text, 1, 1400))
+            "table" -> WbTableScreen(d)
+            "markdown", "text" -> WbTextScreen(d)
+            else -> FileInfoScreen(d)
+        }
+    }
+}
+
+private fun kindIcon(kind: String, name: String = ""): ImageVector = when (kind) {
+    "folder" -> Ic.Folder
+    "document", "notebook" -> Ic.Book
+    "image" -> Ic.Image
+    "table" -> Ic.Chart
+    "markdown", "text" -> Ic.Text
+    "media" -> Ic.Play
+    "archive" -> Ic.Stack
+    else -> Ic.File
+}
+
+@Composable
+private fun kindTint(kind: String): Color = when (kind) {
+    "folder" -> T.c.blue
+    "document", "notebook" -> T.c.red
+    "image" -> T.c.purple
+    "table" -> T.c.green
+    "markdown", "text" -> T.c.cyan
+    "media" -> T.c.yellow
+    else -> T.c.muted
+}
+
+private fun humanBytes(n: Long): String = when {
+    n >= 1 shl 30 -> String.format("%.1f GB", n / 1073741824.0)
+    n >= 1 shl 20 -> String.format("%.1f MB", n / 1048576.0)
+    n >= 1 shl 10 -> String.format("%.0f KB", n / 1024.0)
+    else -> "$n B"
+}
+
+@Composable
+private fun FileInfoScreen(d: JsonObject) {
+    val app = LocalApp.current
+    ListScreen { ctx ->
+        item {
+            Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(kindIcon(d["kind"].text), null, Modifier.size(30.dp), tint = kindTint(d["kind"].text))
+                Text(d["name"].text, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(listOf(d["mime"].text, humanBytes(d["bytes"].long)).filter { it.isNotEmpty() }.joinToString(" · "), style = T.t.tiny, color = T.c.muted)
+            }
+        }
+        item { Text("这种文件在手表上没有可看的画面。", style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 10.dp)) }
+        item { Item("在电脑屏幕上打开", icon = Ic.Computer, modifier = morph(ctx.spec)) { app.store.act("打开") { app.api.post("/watch/open", jsonOf("target" to d["path"].text)); app.store.toast("已在电脑上打开") } } }
+    }
+}
+
+// ----------------------------------------------------------------- documents
+
+/**
+ * One page of a document. Until the picture arrives the row holds the page's own proportions, so
+ * the list does not jump; afterwards it takes the picture's (margins may have been cut away).
+ */
+@Composable
+private fun PageImage(uri: String, zoomUri: String, ratio: Float, number: Int, modifier: Modifier = Modifier) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, 1600) }
+    val b = bmp
+    Box(
+        modifier.fillMaxWidth().aspectRatio(if (b != null) b.width.toFloat() / b.height else ratio).clip(RoundedCornerShape(8.dp)).background(Color.White)
+            .clickable { nav.go("image", zoomUri) },
+    ) {
+        if (b != null) Image(b, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+        else Dots(T.c.faint, Modifier.align(Alignment.Center))
+        Text(
+            "$number", style = T.t.tiny, color = Color.White,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).clip(CircleShape).background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 1.dp),
+        )
+    }
+}
+
+/**
+ * A document on the dial.
+ *
+ * Upright pages (reports, papers): the blank margins are cut away so the text column spans the dial,
+ * and the pages run on as one strip to scroll with the bezel.
+ * Wide pages (slides): one slide at a time, centred, the neighbours shrinking away along the curve;
+ * the bezel steps from slide to slide.
+ * Tapping any page opens it to pan and zoom.
+ */
+@Composable
+fun DocScreen(d: JsonObject) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+    val path = d["path"].text
+    val digest = d["digest"].text
+    val pages = d["pages"].long.toInt().coerceAtLeast(1)
+    val sizes = d["sizes"].arr
+    fun ratioOf(i: Int): Float {
+        val sz = sizes.getOrNull(i) ?: sizes.firstOrNull()
+        return (sz["width"].double / sz["height"].double.coerceAtLeast(1.0)).toFloat().takeIf { it > 0.05f } ?: 0.75f
+    }
+    val slides = ratioOf(0) > 1.15f
+    val state = androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState()
+    val jump = rememberTextInput { text -> text.filter { it.isDigit() }.toIntOrNull()?.let { n -> scope.launch { state.scrollToItem((n.coerceIn(1, pages)) + 1) } } }
+    val find = rememberTextInput { q -> nav.go("docFind", DocFind(path, digest, q)) }
+    ListScreen(state = state, snap = slides) { ctx ->
+        item {
+            Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(if (slides) Ic.Image else Ic.Book, null, Modifier.size(18.dp), tint = if (slides) T.c.yellow else T.c.red)
+                Text(d["title"].text.ifEmpty { d["name"].text }, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp))
+                Text("${d["name"].text.substringAfterLast('.', "").uppercase()} · $pages ${if (slides) "张" else "页"} · ${humanBytes(d["bytes"].long)}", style = T.t.tiny, color = T.c.muted)
+            }
+        }
+        item {
+            Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                RoundAction(Ic.Search, size = 34.dp, label = "查找") { find("在文档里找", null) }
+                RoundAction(Ic.Forward, size = 34.dp, label = if (slides) "跳到" else "跳页") { jump("页码 1–$pages", null) }
+                RoundAction(Ic.Text, size = 34.dp, label = "文字") { nav.go("docText", DocFind(path, digest, pages.toString())) }
+                RoundAction(Ic.Mic, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) {
+                    val a = ComposeArgs(null)
+                    a.draft.files.add(path)
+                    a.draft.directory = path.substringBeforeLast('/')
+                    nav.go("compose", a)
+                }
+            }
+        }
+        items(pages, key = { "p$it" }) { i ->
+            if (slides) PageImage(pageUri(path, digest, i + 1, 800), pageUri(path, digest, i + 1, 1600), ratioOf(i), i + 1, morph(ctx.spec).padding(horizontal = 4.dp))
+            else PageImage(pageUri(path, digest, i + 1, 760, trim = true), pageUri(path, digest, i + 1, 1500, trim = true), ratioOf(i), i + 1, morph(ctx.spec))
+        }
+    }
+}
+
+class DocFind(val path: String, val digest: String, val query: String)
+
+/** Rebuilds running text from the words of a page and where they sit on it. */
+private fun flowWords(words: List<JsonObject>): String {
+    class W(val t: String, val x: Double, val y: Double, val h: Double, val r: Double)
+    val ws = words.mapNotNull { w ->
+        val b = w["box"].obj ?: return@mapNotNull null
+        val t = w["text"].text
+        if (t.isBlank()) null else W(t, b["x"].double, b["y"].double, b["height"].double, b["x"].double + b["width"].double)
+    }
+    if (ws.isEmpty()) return ""
+    // Lines: words whose vertical centres are close. Paragraphs: a gap clearly larger than a line.
+    val lines = ArrayList<MutableList<W>>()
+    for (w in ws.sortedWith(compareBy({ it.y }, { it.x }))) {
+        val last = lines.lastOrNull()
+        if (last != null && kotlin.math.abs((last[0].y + last[0].h / 2) - (w.y + w.h / 2)) < maxOf(last[0].h, w.h) * 0.6) last.add(w) else lines.add(mutableListOf(w))
+    }
+    val sb = StringBuilder()
+    var prevBottom = -1.0
+    var prevH = 0.0
+    for (line in lines) {
+        line.sortBy { it.x }
+        val top = line.minOf { it.y }
+        val h = line.maxOf { it.h }
+        if (prevBottom >= 0) sb.append(if (top - prevBottom > maxOf(h, prevH) * 0.9) "\n\n" else if (sb.lastOrNull()?.let { it.code > 0x2E80 } == true) "" else " ")
+        line.forEachIndexed { i, w ->
+            if (i > 0 && !(w.t.first().code > 0x2E80 && line[i - 1].t.last().code > 0x2E80)) sb.append(' ')
+            sb.append(w.t)
+        }
+        prevBottom = top + h
+        prevH = h
+    }
+    return sb.toString()
+}
+
+/** A document as running text, reflowed for the dial: for reading rather than looking. */
+@Composable
+fun DocTextScreen(args: DocFind) {
+    val store = LocalApp.current.store
+    val pages = args.query.toIntOrNull() ?: 1
+    ListScreen { ctx ->
+        item { Heading("文字", sub = "按表盘宽度重新排版 · $pages 页", modifier = morph(ctx.spec)) }
+        items(pages, key = { "t$it" }) { i ->
+            val text by produceState<String?>(null, args.path, i) {
+                value = runCatching { flowWords(store.api.rpc(WB, "words", jsonOf("path" to args.path, "digest" to args.digest, "page" to i + 1)).arr.mapNotNull { it.obj }) }.getOrDefault("")
+            }
+            Column(reading(ctx).fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(14.dp).height(1.dp).background(T.c.line))
+                    Text("  第 ${i + 1} 页  ", style = T.t.tiny, color = T.c.faint)
+                    Box(Modifier.weight(1f).height(1.dp).background(T.c.line))
+                }
+                Spacer(Modifier.height(3.dp))
+                val t = text
+                if (t == null) Dots(modifier = Modifier.padding(8.dp))
+                else if (t.isBlank()) Text("（这一页没有可提取的文字）", style = T.t.small, color = T.c.faint)
+                else Text(t, style = T.t.body, color = T.c.text)
+            }
+        }
+    }
+}
+
+@Composable
+fun DocFindScreen(args: DocFind) {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    Loaded("find${args.path}${args.query}", "查找", load = { store.api.rpc(WB, "find", jsonOf("path" to args.path, "digest" to args.digest, "query" to args.query)).arr.mapNotNull { it.obj } }) { hits, _ ->
+        ListScreen { ctx ->
+            item { Heading("“${args.query}”", sub = if (hits.isEmpty()) "没有找到" else "${hits.size} 处", modifier = morph(ctx.spec)) }
+            items(hits.size.coerceAtMost(80)) { i ->
+                val h = hits[i]
+                Item(h["text"].text.take(90), trailing = "第 ${h["page"].long} 页", icon = Ic.Search, tint = T.c.muted, maxTitleLines = 3, modifier = morph(ctx.spec)) {
+                    nav.go("image", pageUri(args.path, args.digest, h["page"].long.toInt(), 1400))
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------- text
+
+@Composable
+private fun WbTextScreen(d: JsonObject) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    val path = d["path"].text
+    val markdown = d["kind"].text == "markdown"
+    val kept = remember(path) { ScreenCache.get<Triple<String, Int, Int>>("text:$path") }
+    var text by remember(path) { mutableStateOf(kept?.first ?: "") }
+    var total by remember(path) { mutableIntStateOf(kept?.second ?: 0) }
+    var loadedLines by remember(path) { mutableIntStateOf(kept?.third ?: 0) }
+    var loading by remember(path) { mutableStateOf(kept == null) }
+    suspend fun more() {
+        loading = true
+        try {
+            val r = store.api.rpc(WB, "text", jsonOf("path" to path, "first" to loadedLines + 1, "lines" to 400)).obj
+            val part = r["text"].text
+            text = if (text.isEmpty()) part else text + "\n" + part
+            total = r["total"].long.toInt()
+            loadedLines += part.count { it == '\n' } + 1
+            ScreenCache.put("text:$path", Triple(text, total, loadedLines))
+        } catch (e: Exception) {
+            store.toast(store.describe(e))
+        } finally {
+            loading = false
+        }
+    }
+    LaunchedEffect(path) { if (kept == null) more() }
+    val dir = path.substringBeforeLast('/')
+    val lang = remember(path) { languageForPath(path) }
+    val blocks = remember(text, markdown) { if (markdown) markdownBlocks(text) else emptyList() }
+    val chunks = remember(text, markdown) { if (markdown) emptyList() else text.lines().chunked(12).map { it.joinToString("\n") } }
+    androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { t -> openLink(app, nav, t, dir) }) {
+        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Mic, onEdge = {
+            val a = ComposeArgs(null)
+            a.draft.files.add(path); a.draft.directory = dir
+            nav.go("compose", a)
+        }) { ctx ->
+            item { Heading(d["name"].text, sub = shortPath(dir) + " · " + humanBytes(d["bytes"].long), modifier = morph(ctx.spec)) }
+            if (markdown) markdownItems("f", blocks, ctx)
+            else items(chunks.size, key = { "c$it" }) { i -> CodeBlock(chunks[i], if (i == 0) lang else lang, reading(ctx), piece = if (chunks.size == 1) 0 else if (i == 0) 1 else if (i == chunks.lastIndex) 3 else 2) }
+            if (loading) item { Dots(modifier = Modifier.padding(8.dp)) }
+            else if (loadedLines < total) item { PillButton("继续（已读 $loadedLines / $total 行）", primary = false, icon = Ic.Down) { store.scope.launch { more() } } }
+        }
+    }
+}
+
+// --------------------------------------------------------------------- table
+
+@Composable
+private fun WbTableScreen(d: JsonObject) {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    val path = d["path"].text
+    var sheet by rememberSaveable(path) { mutableStateOf<String?>(null) }
+    var first by rememberSaveable(path, sheet) { mutableIntStateOf(0) }
+    Loaded("table$path$sheet$first", d["name"].text, load = { store.api.rpc(WB, "table", jsonOf("path" to path, "sheet" to sheet, "first" to first, "rows" to 40)).obj ?: JsonObject(emptyMap()) }) { t, _ ->
+        val sheets = t["sheets"].arr.map { it.text }
+        val columns = t["columns"].arr.map { it.text }
+        val body = t["rows"].arr.map { r -> r.arr.map { it.text } }
+        val total = t["total"].long.toInt()
+        // Spreadsheets name columns A, B, C…: then the first row is the real header.
+        val lettered = columns.isNotEmpty() && columns.all { it.length <= 2 && it.all { c -> c in 'A'..'Z' } }
+        val rows = if (lettered && first == 0) body else listOf(columns) + body
+        ListScreen { ctx ->
+            item { Heading(d["name"].text, sub = listOf(t["sheet"].text, "$total 行 · ${columns.size} 列").filter { it.isNotEmpty() }.joinToString(" · "), modifier = morph(ctx.spec)) }
+            if (sheets.size > 1) item {
+                Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+                    for (s in sheets.take(4)) Tag(s, if (s == t["sheet"].text) T.c.accent else T.c.muted, Modifier.clickable { sheet = s })
+                }
+            }
+            item { TableBlock(rows) }
+            item { PillButton("逐行查看", primary = false, icon = Ic.Stack) { nav.go("table", rows) } }
+            if (first > 0) item { Item("上一段", icon = Ic.Up, tint = T.c.muted, modifier = morph(ctx.spec)) { first = (first - 40).coerceAtLeast(0) } }
+            if (first + body.size < total) item { Item("下一段", sub = "第 ${first + body.size + 1} 行起", icon = Ic.Down, tint = T.c.muted, modifier = morph(ctx.spec)) { first += 40 } }
+        }
+    }
+}
+
+// --------------------------------------------------------------------- files
+
+@Composable
+fun WbFilesScreen(start: String) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    var hidden by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val search = rememberTextInput { query = it }
+    val at = start.ifEmpty { app.ui.directory.ifEmpty { "~" } }
+    Loaded("wbfiles$at$hidden$query", "文件", load = {
+        if (query.isNotEmpty()) JsonObject(mapOf("path" to kotlinx.serialization.json.JsonPrimitive(at), "entries" to kotlinx.serialization.json.JsonArray(store.api.rpc(WB, "search", jsonOf("path" to at, "query" to query, "limit" to 40)).arr)))
+        else store.api.rpc(WB, "list", jsonOf("path" to at, "hidden" to hidden)).obj ?: JsonObject(emptyMap())
+    }) { r, _ ->
+        val here = r["path"].text.ifEmpty { at }
+        val entries = r["entries"].arr.mapNotNull { it.obj }.sortedWith(compareBy({ it["kind"].text != "folder" }, { it["name"].text.lowercase() }))
+        ListScreen { ctx ->
+            item { Heading(if (query.isEmpty()) here.trimEnd('/').substringAfterLast('/').ifEmpty { "/" } else "“$query”", sub = shortPath(here), modifier = morph(ctx.spec)) }
+            item {
+                Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    val parent = r["parent"].text
+                    RoundAction(Ic.Up, size = 34.dp, label = "上一级") { if (parent.isNotEmpty()) nav.go("wbFiles", parent) }
+                    RoundAction(if (query.isEmpty()) Ic.Search else Ic.Close, size = 34.dp, label = if (query.isEmpty()) "搜索" else "清除") { if (query.isEmpty()) search("文件名", null) else query = "" }
+                    RoundAction(Ic.Eye, size = 34.dp, label = if (hidden) "隐藏项开" else "隐藏项", container = if (hidden) T.c.accentDim else T.c.surfaceHi) { hidden = !hidden }
+                }
+            }
+            items(entries.size, key = { entries[it]["path"].text }) { i ->
+                val e = entries[i]
+                val kind = e["kind"].text
+                Item(
+                    e["name"].text, icon = kindIcon(kind), tint = kindTint(kind), maxTitleLines = 1,
+                    sub = if (query.isNotEmpty()) shortPath(e["path"].text.substringBeforeLast('/')) else if (kind == "folder") null else relativeTime(e["modifiedAt"].long),
+                    trailingIcon = if (kind == "folder") Ic.Forward else null, modifier = morph(ctx.spec),
+                ) { if (kind == "folder") nav.go("wbFiles", e["path"].text) else nav.go("open", OpenArgs(e["path"].text)) }
+            }
+            if (entries.isEmpty()) item { Text(if (query.isEmpty()) "空目录" else "没有找到", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(10.dp)) }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- workbench
+
+private fun decodeIcon(pic: JsonObject?): ImageBitmap? = runCatching {
+    val bytes = Base64.decode(pic["data"].text, Base64.DEFAULT)
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+}.getOrNull()
+
+/** A small live picture of a window, for lists. */
+@Composable
+private fun CardThumb(cardId: String, modifier: Modifier = Modifier) {
+    val app = LocalApp.current
+    val bmp by produceState<ImageBitmap?>(null, cardId) {
+        value = runCatching {
+            app.api.feed(jsonOf("op" to "card", "card" to cardId, "max" to listOf(240, 160), "quality" to 60)).second?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+        }.getOrNull()
+    }
+    Box(modifier.clip(RoundedCornerShape(8.dp)).background(T.c.surfaceHi), contentAlignment = Alignment.Center) {
+        val b = bmp
+        if (b != null) Image(b, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
+        else Icon(Ic.Computer, null, Modifier.size(16.dp), tint = T.c.faint)
+    }
+}
+
+@Composable
+fun WorkbenchScreen(sessionId: String?) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    val dir = sessionId?.let { store.session(it)?.directory?.ifEmpty { null } } ?: app.ui.directory
+    var cards by remember { mutableStateOf<List<JsonObject>?>(null) }
+    var feedError by remember { mutableStateOf("") }
+    val closing = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+    val refused = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+    val url = rememberTextInput { text ->
+        val t = text.trim()
+        nav.go("web", if (t.startsWith("http")) t else if (t.contains('.') && !t.contains(' ')) "https://$t" else "https://www.google.com/search?q=" + enc(t))
+    }
+    LaunchedEffect(Unit) {
+        var stamp: Long? = null
+        while (isActive) {
+            try {
+                val (r, _) = app.api.feed(if (stamp == null) jsonOf("op" to "cards") else jsonOf("op" to "cards", "since" to stamp, "wait" to 20))
+                cards = r["cards"].arr.mapNotNull { it.obj }.filter { !it["hidden"].bool }
+                stamp = r["stamp"].long.takeIf { it > 0 }
+                feedError = ""
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                feedError = store.describe(e)
+                if (cards == null) cards = emptyList()
+                delay(4000)
+            }
+        }
+    }
+    ListScreen { ctx ->
+        item { Heading("工作台", sub = shortPath(dir).ifEmpty { "~" }, modifier = morph(ctx.spec)) }
+        item {
+            Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                RoundAction(Ic.Folder, label = "文件", container = T.c.blue.copy(alpha = 0.22f), tint = T.c.blue) { nav.go("wbFiles", dir) }
+                RoundAction(Ic.Mesh, label = "应用", container = T.c.purple.copy(alpha = 0.22f), tint = T.c.purple) { nav.go("apps", sessionId ?: "") }
+                RoundAction(Ic.Globe, label = "网页", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("网址或搜索", null) }
+            }
+        }
+        val list = cards?.filter { it["id"].text !in closing }
+        item {
+            Row(morph(ctx.spec).fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (list.isNullOrEmpty()) "没有打开的窗口" else "打开的窗口", style = T.t.tiny, color = T.c.faint, modifier = Modifier.weight(1f))
+                if (!list.isNullOrEmpty()) {
+                    Icon(Ic.Back, null, Modifier.size(10.dp), tint = T.c.faint)
+                    Text("左滑关闭", style = T.t.tiny, color = T.c.faint)
+                }
+            }
+        }
+        if (list == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
+        if (feedError.isNotEmpty()) item { Text(feedError, style = T.t.tiny, color = T.c.yellow, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 12.dp)) }
+        items(list?.size ?: 0, key = { list!![it]["id"].text }) { i ->
+            val c = list!![i]
+            val id = c["id"].text
+            val web = c["kind"].text == "web"
+            val ctx2 = LocalContext.current
+            // Only windows the wearer (or the PC's own panel) opened can be closed from here;
+            // the agent's own windows are refused by the PC, so they are not offered.
+            val mine = c["owner"].text == "user" || c["source"].text == "panel"
+            val row: @Composable () -> Unit = {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.c.surface).clickable { Haptics.tick(ctx2); nav.go("card", id) }.padding(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CardThumb(id, Modifier.size(66.dp, 46.dp).border(1.dp, T.c.line, RoundedCornerShape(8.dp)))
+                    Spacer(Modifier.width(9.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(c["title"].text.ifEmpty { c.path("program", "name").text.ifEmpty { "窗口" } }, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(5.dp).clip(CircleShape).background(if (web) T.c.green else T.c.purple))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                (if (web) c["url"].text.removePrefix("https://").removePrefix("http://").substringBefore('/').ifEmpty { "网页" } else c.path("program", "name").text.ifEmpty { "应用" }) +
+                                    if (mine) "" else " · 代理的窗口",
+                                style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            if (!mine) Box(morph(ctx.spec)) { row() }
+            else SwipeRow(
+                label = "关闭", icon = Ic.Close, modifier = morph(ctx.spec), resetKey = refused[id],
+                onAction = {
+                    // Gone from the list at once; put back, slid shut, if the PC refuses.
+                    closing.add(id)
+                    store.act("关闭窗口") {
+                        try {
+                            app.api.feed(jsonOf("op" to "close", "card" to id))
+                        } catch (e: Exception) {
+                            closing.remove(id)
+                            refused[id] = (refused[id] ?: 0) + 1
+                            throw e
+                        }
+                    }
+                },
+            ) { row() }
+        }
+    }
+}
+
+@Composable
+fun AppsScreen(sessionId: String) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    var filter by remember { mutableStateOf("") }
+    val search = rememberTextInput { filter = it }
+    Loaded("apps", "应用", load = {
+        store.api.rpc(WB, "applications", jsonOf()).arr.mapNotNull { it.obj }.map { a -> Triple(a, decodeIcon(a["icon"].obj), a["running"].bool) }
+    }) { all, _ ->
+        val apps = all.filter { filter.isEmpty() || it.first["name"].text.contains(filter, true) || it.first["words"].text.contains(filter, true) }
+            .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
+        fun open(a: JsonObject) = store.act("打开应用") {
+            store.toast("正在打开 ${a["name"].text}…")
+            val body = jsonOf("op" to "open_app", "desktop_id" to a["id"].text, "width" to 760, "height" to 760, "session" to sessionId.ifEmpty { null })
+            val card = try {
+                app.api.feed(body).first["card"].obj
+            } catch (e: ApiException) {
+                // Already running: a second copy on the same profile is refused unless asked for explicitly.
+                if (e.code == "RUNNING") app.api.feed(JsonObject(body + ("again" to kotlinx.serialization.json.JsonPrimitive(true)))).first["card"].obj else throw e
+            }
+            card?.get("id").text.takeIf { it.isNotEmpty() }?.let { nav.go("card", it) }
+        }
+        ListScreen { ctx ->
+            item { Heading("应用", sub = if (filter.isEmpty()) "在电脑的代理屏幕上打开，画面传到手表" else "筛选：$filter", modifier = morph(ctx.spec)) }
+            item { Item(if (filter.isEmpty()) "搜索应用" else "清除筛选", icon = if (filter.isEmpty()) Ic.Search else Ic.Close, tint = T.c.muted, modifier = morph(ctx.spec)) { if (filter.isEmpty()) search("应用名", null) else filter = "" } }
+            // Three to a row: icons carry the meaning, names are secondary.
+            val rows = apps.chunked(3)
+            items(rows.size) { r ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    for ((a, icon, running) in rows[r]) {
+                        val c = LocalContext.current
+                        Column(Modifier.width(58.dp).clip(RoundedCornerShape(12.dp)).clickable { Haptics.tick(c); open(a) }.padding(vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box {
+                                if (icon != null) Image(icon, null, Modifier.size(38.dp))
+                                else Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(T.c.surfaceHi), contentAlignment = Alignment.Center) { Text(a["name"].text.take(1), style = T.t.title, color = T.c.accent) }
+                                if (running) Box(Modifier.align(Alignment.BottomEnd).size(9.dp).clip(CircleShape).background(T.c.bg).padding(1.5.dp).clip(CircleShape).background(T.c.green))
+                            }
+                            Text(a["name"].text, style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                        }
+                    }
+                    repeat(3 - rows[r].size) { Spacer(Modifier.width(58.dp)) }
+                }
+            }
+            if (apps.isEmpty()) item { Text("没有匹配的应用", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(10.dp)) }
+        }
+    }
+}
+
+// ------------------------------------------------------------- live windows
+
+/** Opens a web page as a live browser window on the PC and shows it. */
+@Composable
+fun WebScreen(url: String) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    var cardId by remember(url) { mutableStateOf("") }
+    var error by remember(url) { mutableStateOf("") }
+    LaunchedEffect(url) {
+        try {
+            // Sized like a phone screen so sites serve their narrow layout and text stays readable on the dial.
+            val id = app.api.feed(jsonOf("op" to "open_web", "url" to url, "width" to 500, "height" to 620)).first.path("card", "id").text
+            // Page zoom, not picture zoom: the site reflows with larger type, which is what a small dial needs.
+            if (id.isNotEmpty()) runCatching { app.api.feed(jsonOf("op" to "zoom", "card" to id, "to" to 150)) }
+            cardId = id
+            if (cardId.isEmpty()) error = "窗口没有打开"
+        } catch (e: Exception) {
+            error = app.store.describe(e)
+        }
+    }
+    when {
+        cardId.isNotEmpty() -> CardScreen(cardId, closeOnLeave = true)
+        // No window service: the reading view still works.
+        error.isNotEmpty() -> WebReaderScreen(url)
+        else -> Centered(Ic.Globe, url.removePrefix("https://").removePrefix("http://").substringBefore('/'), "正在电脑上打开页面", busy = true)
+    }
+}
+
+@Composable
+fun WebReaderScreen(url: String) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    Loaded("reader$url", "阅读", load = { app.api.get("/watch/web/read", mapOf("url" to url)).obj ?: JsonObject(emptyMap()) }) { r, _ ->
+        val blocks = remember(r) { markdownBlocks(r["markdown"].text.ifEmpty { "（这个页面没有可读的正文）" }) }
+        androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { t -> openLink(app, nav, t) }) {
+            ListScreen { ctx ->
+                item { Heading(r["title"].text.ifEmpty { "网页" }, sub = r["url"].text.removePrefix("https://").substringBefore('/'), modifier = morph(ctx.spec)) }
+                item {
+                    Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        RoundAction(Ic.Globe, size = 34.dp, label = "实时页面") { nav.go("web", url) }
+                        RoundAction(Ic.Mic, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", ComposeArgs(null, initial = "看一下这个网页：$url\n")) }
+                    }
+                }
+                markdownItems("w", blocks, ctx)
+                item { Item("在电脑屏幕上打开", icon = Ic.Computer, tint = T.c.muted, modifier = morph(ctx.spec)) { app.store.act { app.api.post("/watch/open", jsonOf("target" to url)); app.store.toast("已在电脑上打开") } } }
+            }
+        }
+    }
+}
+
+/**
+ * One application or web window, live. Tap to click, turn the bezel to scroll the page,
+ * double-tap to zoom, drag to move around when zoomed. Typing and the rarer actions are below.
+ */
+@Composable
+fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    val density = LocalDensity.current
+    var frame by remember(cardId) { mutableStateOf<ImageBitmap?>(null) }
+    var title by remember(cardId) { mutableStateOf("") }
+    var kind by remember(cardId) { mutableStateOf("") }
+    var pageUrl by remember(cardId) { mutableStateOf("") }
+    var status by remember(cardId) { mutableStateOf("") }
+    var zoom by remember(cardId) { mutableFloatStateOf(1f) }
+    var pan by remember(cardId) { mutableStateOf(Offset.Zero) }
+    var menu by remember { mutableStateOf(false) }
+    BackHandler(enabled = menu) { menu = false }
+    var lastTap by remember { mutableStateOf<Offset?>(null) }
+    var pageZoom by remember(cardId) { mutableIntStateOf(if (closeOnLeave) 150 else 100) }
+    var cardHeight by remember(cardId) { mutableIntStateOf(0) }
+    var placed by remember(cardId) { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+
+    fun act(body: JsonObject) = scope.launch { runCatching { app.api.feed(body) }.onFailure { status = store.describe(it) } }
+    val typing = rememberTextInput { text -> act(jsonOf("op" to "text", "card" to cardId, "text" to text)) }
+    val address = rememberTextInput { text ->
+        val t = text.trim()
+        act(jsonOf("op" to "navigate", "card" to cardId, "url" to if (t.startsWith("http")) t else if (t.contains('.') && !t.contains(' ')) "https://$t" else "https://www.google.com/search?q=" + enc(t)))
+    }
+
+    LaunchedEffect(cardId) {
+        runCatching { focus.requestFocus() }
+        var stamp: Long? = null
+        while (isActive) {
+            try {
+                val (meta, bytes) = app.api.feed(jsonOf("op" to "card", "card" to cardId, "max" to listOf(680, 900), "since" to stamp, "wait" to if (stamp == null) null else 20, "quality" to 72))
+                if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()?.let { frame = it }
+                stamp = meta["stamp"].long.takeIf { it > 0 } ?: stamp
+                meta["size"].arr.getOrNull(1).long.toInt().takeIf { it > 0 }?.let { cardHeight = it }
+                status = ""
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = store.describe(e)
+                if ((e as? ApiException)?.code in setOf("NO_CARD", "GONE", "UNKNOWN_CARD")) { status = "窗口已关闭"; break }
+                delay(2500)
+            }
+        }
+    }
+    LaunchedEffect(cardId) {
+        while (isActive) {
+            runCatching {
+                val c = app.api.feed(jsonOf("op" to "cards")).first["cards"].arr.mapNotNull { it.obj }.firstOrNull { it["id"].text == cardId }
+                if (c != null) { title = c["title"].text; kind = c["kind"].text; pageUrl = c["url"].text }
+            }
+            delay(4000)
+        }
+    }
+    DisposableEffect(cardId) {
+        onDispose { if (closeOnLeave) store.scope.launch { runCatching { app.api.feed(jsonOf("op" to "close", "card" to cardId)) } } }
+    }
+
+    if (menu) {
+        ListScreen { lc ->
+            item { Heading(title.ifEmpty { "窗口" }, sub = pageUrl.removePrefix("https://").take(40).ifEmpty { null }, modifier = morph(lc.spec)) }
+            item { Item("输入文字", icon = Ic.Keyboard, modifier = morph(lc.spec)) { menu = false; typing("输入到窗口", null) } }
+            item {
+                Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    RoundAction(Ic.Enter, size = 36.dp, label = "回车") { act(jsonOf("op" to "key", "card" to cardId, "key" to "Return")); menu = false }
+                    RoundAction(Ic.Close, size = 36.dp, label = "Esc") { act(jsonOf("op" to "key", "card" to cardId, "key" to "Escape")); menu = false }
+                    RoundAction(Ic.Forward, size = 36.dp, label = "Tab") { act(jsonOf("op" to "key", "card" to cardId, "key" to "Tab")); menu = false }
+                }
+            }
+            if (kind == "web") {
+                item {
+                    Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        RoundAction(Ic.Back, size = 36.dp, label = "后退") { act(jsonOf("op" to "back", "card" to cardId)); menu = false }
+                        RoundAction(Ic.Refresh, size = 36.dp, label = "刷新") { act(jsonOf("op" to "reload", "card" to cardId)); menu = false }
+                        RoundAction(Ic.Globe, size = 36.dp, label = "网址") { menu = false; address("网址或搜索", null) }
+                    }
+                }
+                if (pageUrl.startsWith("http")) item { Item("阅读模式", sub = "只看正文，文字更大", icon = Ic.Text, modifier = morph(lc.spec)) { menu = false; nav.go("reader", pageUrl) } }
+            }
+            if (kind == "web") item {
+                Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    RoundAction(Ic.Text, size = 30.dp, label = "字小") { pageZoom = (pageZoom - 25).coerceAtLeast(50); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
+                    Text("$pageZoom%", style = T.t.small, color = T.c.muted)
+                    RoundAction(Ic.Text, size = 40.dp, label = "字大") { pageZoom = (pageZoom + 25).coerceAtMost(300); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
+                }
+            }
+            item { Item(if (zoom > 1.01f) "看全貌" else "放大画面", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2f; pan = Offset.Zero; menu = false } }
+            item { Item("退格", icon = Ic.Undo, tint = T.c.muted, modifier = morph(lc.spec)) { act(jsonOf("op" to "key", "card" to cardId, "key" to "BackSpace")) } }
+            item { Item("关闭这个窗口", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) { store.act("关闭") { app.api.feed(jsonOf("op" to "close", "card" to cardId)); nav.back() } } }
+            item { Item("返回窗口", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { menu = false } }
+        }
+        return
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val w = with(density) { maxWidth.toPx() }
+        val h = with(density) { maxHeight.toPx() }
+        val b = frame
+        // The window is drawn to fill the dial's width, starting below the clock.
+        val scale0 = if (b != null) w / b.width else 1f
+        val imgW = (b?.width ?: 1) * scale0 * zoom
+        val imgH = (b?.height ?: 1) * scale0 * zoom
+        val top0 = h * 0.12f
+        fun clampPan(p: Offset): Offset {
+            val minX = (w - imgW).coerceAtMost(0f)
+            val minY = (h * 0.80f - imgH - top0).coerceAtMost(0f)
+            return Offset(p.x.coerceIn(minX, 0f), p.y.coerceIn(minY, 0f))
+        }
+        // A browser window starts with its own tab strip and address bar on top. Start below them: the page
+        // is what the wearer came for, and the bars are a drag away.
+        if (b != null && !placed && kind == "web" && cardHeight > 0) {
+            placed = true
+            pan = clampPan(Offset(0f, -imgH * (92f / cardHeight)))
+        }
+        fun fractionAt(p: Offset): Offset? {
+            val x = (p.x - pan.x) / imgW
+            val y = (p.y - top0 - pan.y) / imgH
+            return if (x in 0f..1f && y in 0f..1f) Offset(x, y) else null
+        }
+        Box(
+            Modifier.fillMaxSize()
+                .onRotaryScrollEvent { e ->
+                    act(jsonOf("op" to "pointer", "card" to cardId, "action" to "scroll", "x" to 0.5, "y" to 0.5, "unit" to "fraction", "amount" to if (e.verticalScrollPixels > 0) 3 else -3))
+                    true
+                }
+                .focusRequester(focus).focusable()
+                .pointerInput(cardId, imgW, imgH) {
+                    detectTapGestures(
+                        onTap = { p ->
+                            fractionAt(p)?.let { f ->
+                                Haptics.tick(ctx)
+                                lastTap = p
+                                act(jsonOf("op" to "pointer", "card" to cardId, "action" to "click", "x" to f.x, "y" to f.y, "unit" to "fraction", "button" to 1, "clicks" to 1, "take" to true))
+                            }
+                        },
+                        onDoubleTap = { p ->
+                            if (zoom > 1.01f) { zoom = 1f; pan = Offset.Zero } else {
+                                val f = fractionAt(p)
+                                zoom = 2f
+                                if (f != null) pan = clampPan(Offset(w / 2 - f.x * imgW * 2, h / 2 - top0 - f.y * imgH * 2))
+                            }
+                        },
+                        onLongPress = { menu = true },
+                    )
+                }
+                .pointerInput(cardId, imgW, imgH) {
+                    var acc = 0f
+                    detectDragGestures(onDragStart = { acc = 0f }) { change, drag ->
+                        change.consume()
+                        val before = pan
+                        pan = clampPan(pan + drag)
+                        // What panning could not use scrolls the page itself, like dragging a touch screen.
+                        val unused = drag.y - (pan.y - before.y)
+                        acc += unused
+                        val step = 46f
+                        if (kotlin.math.abs(acc) >= step) {
+                            val n = (acc / step).toInt()
+                            acc -= n * step
+                            act(jsonOf("op" to "pointer", "card" to cardId, "action" to "scroll", "x" to 0.5, "y" to 0.5, "unit" to "fraction", "amount" to -n))
+                        }
+                    }
+                },
+        ) {
+            if (b != null) Image(
+                b, null, contentScale = ContentScale.FillBounds,
+                modifier = Modifier.graphicsLayer { translationX = pan.x; translationY = top0 + pan.y }
+                    .size(with(density) { imgW.toDp() }, with(density) { imgH.toDp() }),
+            ) else Dots(modifier = Modifier.align(Alignment.Center))
+            lastTap?.let { p ->
+                LaunchedEffect(p) { delay(350); lastTap = null }
+                Box(Modifier.graphicsLayer { translationX = p.x - 9.dp.toPx(); translationY = p.y - 9.dp.toPx() }.size(18.dp).clip(CircleShape).border(2.dp, T.c.accent, CircleShape))
+            }
+        }
+        TopFade()
+        Row(Modifier.align(Alignment.TopCenter).padding(top = 22.dp, start = 44.dp, end = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(5.dp).clip(CircleShape).background(if (status.isEmpty()) T.c.green else T.c.yellow))
+            Spacer(Modifier.width(4.dp))
+            Text(status.ifEmpty { title.ifEmpty { "窗口" } }, style = T.t.tiny, color = if (status.isEmpty()) T.c.muted else T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(58.dp).background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black))))
+        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            RoundAction(Ic.More, size = 32.dp) { menu = true }
+            PillButton("输入", icon = Ic.Keyboard) { typing("输入到窗口", null) }
+            if (kind == "web") RoundAction(Ic.Back, size = 32.dp) { act(jsonOf("op" to "back", "card" to cardId)) }
+        }
+    }
+}

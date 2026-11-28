@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OCWatch" parent="@android:style/Theme.DeviceDefault">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowNoTitle">true</item>
+        <!-- Wear OS 6 delivers the edge swipe as a predictive back gesture, and only when the window allows it.
+             The nav host turns it into "previous screen"; on the first screen it leaves the app, as every watch app does. -->
+        <item name="android:windowSwipeToDismiss">true</item>
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:colorBackground">@android:color/black</item>
+    </style>
+</resources>

@@ -1,0 +1,612 @@
+package io.ocwatch.app.data
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import io.ocwatch.app.net.Api
+import io.ocwatch.app.net.ApiException
+import io.ocwatch.app.net.Link
+import io.ocwatch.app.net.arr
+import io.ocwatch.app.net.bool
+import io.ocwatch.app.net.double
+import io.ocwatch.app.net.get
+import io.ocwatch.app.net.jsonOf
+import io.ocwatch.app.net.long
+import io.ocwatch.app.net.obj
+import io.ocwatch.app.net.path
+import io.ocwatch.app.net.text
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+// ------------------------------------------------------------------ models
+
+class SessionInfo(json: JsonObject) {
+    var json by mutableStateOf(json)
+    val id: String get() = json["id"].text
+    val title: String get() = json["title"].text
+    val agent: String get() = json["agent"].text
+    val modelId: String get() = json.path("model", "id").text
+    val providerId: String get() = json.path("model", "providerID").text
+    val variant: String get() = json.path("model", "variant").text
+    val directory: String get() = json.path("location", "directory").text
+    val parentId: String get() = json["parentID"].text
+    val updated: Long get() = maxOf(json.path("time", "updated").long, json.path("time", "idle").long, json.path("time", "created").long)
+    val outcome: String get() = json["outcome"].text
+    val cost: Double get() = json["cost"].double
+}
+
+/** One piece of an assistant message. */
+class Part(val kind: String, val id: String = "") {
+    var text by mutableStateOf("")
+    var done by mutableStateOf(false)
+
+    // tool
+    var name by mutableStateOf("")
+    var status by mutableStateOf("") // streaming | running | completed | error
+    var input by mutableStateOf<JsonElement?>(null)
+    var inputText by mutableStateOf("")
+    var content by mutableStateOf<List<JsonElement>>(emptyList())
+    var metadata by mutableStateOf<JsonObject?>(null)
+    var error by mutableStateOf("")
+    var started by mutableStateOf(0L)
+    var ended by mutableStateOf(0L)
+}
+
+class Msg(val id: String, json: JsonObject) {
+    var json by mutableStateOf(json)
+    val parts = mutableStateListOf<Part>()
+    val type: String get() = json["type"].text
+    val created: Long get() = json.path("time", "created").long
+    var live by mutableStateOf(false)
+}
+
+class Transcript(val sessionId: String) {
+    val items = mutableStateListOf<Msg>()
+    var loaded by mutableStateOf(false)
+    var loading by mutableStateOf(false)
+    var error by mutableStateOf("")
+    var olderCursor by mutableStateOf<String?>(null)
+    var queue by mutableStateOf("") // model queue status text
+    var contextUsed by mutableStateOf(0L)
+    var contextWindow by mutableStateOf(0L)
+    var revision by mutableIntStateOf(0)
+    val inbox = mutableStateListOf<JsonObject>()
+    internal var refetch: Job? = null
+    fun find(id: String): Msg? = items.lastOrNull { it.id == id }
+}
+
+enum class Conn { Offline, Connecting, Online }
+
+// ------------------------------------------------------------------- store
+
+class Store(val api: Api, val link: Link) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    var conn by mutableStateOf(Conn.Offline)
+    var connError by mutableStateOf("")
+    var hostName by mutableStateOf("")
+    var serverVersion by mutableStateOf("")
+
+    val sessions = mutableStateListOf<SessionInfo>()
+    var sessionsLoaded by mutableStateOf(false)
+    var sessionsCursor by mutableStateOf<String?>(null)
+    val busy = mutableStateMapOf<String, String>() // sessionID -> busy | retry
+    val permissions = mutableStateListOf<JsonObject>()
+    val forms = mutableStateListOf<JsonObject>()
+    val shells = mutableStateMapOf<String, JsonObject>()
+    private val transcripts = HashMap<String, Transcript>()
+
+    /** Things the UI should surface right away (new permission, finished run). */
+    val alerts = MutableSharedFlow<Alert>(extraBufferCapacity = 16)
+    val toasts = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
+    sealed class Alert {
+        data class Permission(val sessionId: String) : Alert()
+        data class Form(val sessionId: String) : Alert()
+        data class Finished(val sessionId: String, val ok: Boolean) : Alert()
+    }
+
+    private var eventJob: Job? = null
+    private var lastEventAt = 0L
+
+    fun transcript(id: String): Transcript = transcripts.getOrPut(id) { Transcript(id) }
+    fun session(id: String): SessionInfo? = sessions.firstOrNull { it.id == id }
+
+    fun toast(message: String) {
+        toasts.tryEmit(message)
+    }
+
+    /** Runs an action and reports failures to the user instead of crashing. */
+    fun act(label: String = "", block: suspend () -> Unit): Job = scope.launch {
+        try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            toast(describe(e, label))
+        }
+    }
+
+    fun describe(e: Throwable, label: String = ""): String {
+        val base = when (e) {
+            is ApiException -> when (e.status) {
+                0 -> "未连接到电脑"
+                401 -> "这块手表还没有在电脑上批准"
+                403 -> "电脑拒绝了这个连接"
+                502 -> if (e.code == "tailnet_unreachable") "连不上电脑（Tailscale 路径不通）" else "电脑上的 OpenCode 没有响应"
+                else -> e.message ?: "请求失败 (${e.status})"
+            }
+            is java.net.SocketTimeoutException -> "电脑响应超时"
+            is java.io.IOException -> "网络中断"
+            else -> e.message ?: e.toString()
+        }
+        return if (label.isEmpty()) base else "$label：$base"
+    }
+
+    // ----------------------------------------------------------- connection
+
+    fun connect() {
+        if (eventJob?.isActive == true) return
+        eventJob = scope.launch {
+            var backoff = 500L
+            while (isActive) {
+                if (link.baseUrl() == null) {
+                    conn = Conn.Offline
+                    delay(700)
+                    continue
+                }
+                conn = if (conn == Conn.Online) Conn.Online else Conn.Connecting
+                try {
+                    val status = api.get("/watch/status")
+                    hostName = status["host"].text
+                    serverVersion = status.path("opencode", "version").text
+                    if (status["opencode"].obj == null) throw ApiException(502, "opencode_unreachable", "电脑上的 OpenCode 服务没有运行")
+                    refreshAll()
+                    conn = Conn.Online
+                    connError = ""
+                    backoff = 500L
+                    api.events().collect { ev ->
+                        lastEventAt = System.currentTimeMillis()
+                        try {
+                            onEvent(ev)
+                        } catch (e: Exception) {
+                            android.util.Log.w("ocw", "event handling failed: ${ev["type"].text}", e)
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    connError = describe(e)
+                    if (e is ApiException && e.status == 401) {
+                        conn = Conn.Offline
+                        unpaired = true
+                        return@launch
+                    }
+                }
+                conn = Conn.Connecting
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(8000L)
+            }
+        }
+    }
+
+    var unpaired by mutableStateOf(false)
+
+    fun disconnect() {
+        eventJob?.cancel()
+        eventJob = null
+        conn = Conn.Offline
+    }
+
+    fun reset() {
+        disconnect()
+        sessions.clear()
+        sessionsLoaded = false
+        busy.clear()
+        permissions.clear()
+        forms.clear()
+        transcripts.clear()
+    }
+
+    suspend fun refreshAll() {
+        refreshSessions()
+        runCatching {
+            val active = api.get("/api/session/active")["data"].obj
+            busy.clear()
+            active?.forEach { (id, v) -> busy[id] = v["type"].text.ifEmpty { v["status"].text.ifEmpty { "busy" } } }
+        }
+        // Pending requests are listed per project directory: ask for every directory in use.
+        val dirs = (listOf<String?>(null) + sessions.map { it.directory }.filter { it.isNotEmpty() }.distinct().take(10))
+        val perms = ArrayList<JsonObject>()
+        val fms = ArrayList<JsonObject>()
+        for (dir in dirs) {
+            runCatching { perms.addAll(api.data("/api/permission/request", api.loc(dir)).arr.mapNotNull { it.obj }) }
+            runCatching { fms.addAll(api.data("/api/form", api.loc(dir)).arr.mapNotNull { it.obj }) }
+        }
+        permissions.clear(); permissions.addAll(perms.distinctBy { it["id"].text })
+        forms.clear(); forms.addAll(fms.distinctBy { it["id"].text })
+        // Reload transcripts that are on screen so nothing is missed across a reconnect.
+        transcripts.values.filter { it.loaded }.forEach { scheduleRefetch(it, 0) }
+    }
+
+    suspend fun refreshSessions(search: String? = null) {
+        val r = api.get("/api/session", mapOf("limit" to "40", "order" to "desc", "search" to search?.ifBlank { null }))
+        val list = r["data"].arr.mapNotNull { it.obj }.map { SessionInfo(it) }
+        sessions.clear()
+        sessions.addAll(list)
+        sessionsCursor = r.path("cursor", "next").text.ifEmpty { null }.takeIf { list.size >= 40 }
+        sessionsLoaded = true
+    }
+
+    suspend fun moreSessions() {
+        val cur = sessionsCursor ?: return
+        val r = api.get("/api/session", mapOf("limit" to "40", "cursor" to cur))
+        val list = r["data"].arr.mapNotNull { it.obj }.map { SessionInfo(it) }
+        val known = sessions.map { it.id }.toSet()
+        sessions.addAll(list.filter { it.id !in known })
+        sessionsCursor = r.path("cursor", "next").text.ifEmpty { null }.takeIf { list.isNotEmpty() }
+    }
+
+    private suspend fun refreshSession(id: String) {
+        val j = runCatching { api.data("/api/session/$id").obj }.getOrNull() ?: return
+        val existing = session(id)
+        if (existing != null) existing.json = j else sessions.add(0, SessionInfo(j))
+    }
+
+    // ------------------------------------------------------------ transcripts
+
+    suspend fun loadTranscript(t: Transcript, force: Boolean = false) {
+        if (t.loading || (t.loaded && !force)) return
+        t.loading = true
+        try {
+            fetchTail(t)
+            t.loaded = true
+            t.error = ""
+            refreshContext(t)
+            runCatching {
+                for (p in api.data("/api/session/${t.sessionId}/permission").arr.mapNotNull { it.obj }) {
+                    if (permissions.none { it["id"].text == p["id"].text }) permissions.add(p)
+                }
+            }
+            runCatching {
+                for (f in api.data("/api/session/${t.sessionId}/form").arr.mapNotNull { it.obj }) {
+                    if (forms.none { it["id"].text == f["id"].text }) forms.add(f)
+                }
+            }
+            runCatching {
+                val items = api.data("/api/session/${t.sessionId}/inbox").arr.mapNotNull { it.obj }
+                t.inbox.clear(); t.inbox.addAll(items)
+            }
+        } catch (e: Exception) {
+            t.error = describe(e)
+        } finally {
+            t.loading = false
+        }
+    }
+
+    suspend fun refreshContext(t: Transcript) {
+        runCatching {
+            val u = api.data("/api/experimental/session/${t.sessionId}/context-usage")
+            t.contextUsed = u["used"].long
+            t.contextWindow = u["window"].long
+        }
+    }
+
+    private suspend fun fetchTail(t: Transcript) {
+        val r = api.get("/api/session/${t.sessionId}/message", mapOf("limit" to "30", "order" to "desc"))
+        val incoming = r["data"].arr.mapNotNull { it.obj }.reversed()
+        if (!t.loaded) t.olderCursor = r.path("cursor", "next").text.ifEmpty { null }.takeIf { incoming.size >= 30 }
+        merge(t, incoming)
+    }
+
+    suspend fun loadOlder(t: Transcript) {
+        val cur = t.olderCursor ?: return
+        if (t.loading) return
+        t.loading = true
+        try {
+            val r = api.get("/api/session/${t.sessionId}/message", mapOf("limit" to "30", "cursor" to cur))
+            val older = r["data"].arr.mapNotNull { it.obj }.reversed()
+            val known = t.items.map { it.id }.toSet()
+            t.items.addAll(0, older.filter { it["id"].text !in known }.map { build(it) })
+            t.olderCursor = r.path("cursor", "next").text.ifEmpty { null }.takeIf { older.isNotEmpty() }
+        } catch (e: Exception) {
+            toast(describe(e))
+        } finally {
+            t.loading = false
+        }
+    }
+
+    private fun build(j: JsonObject): Msg = Msg(j["id"].text, j).also { fillParts(it, j) }
+
+    private fun fillParts(m: Msg, j: JsonObject) {
+        val parts = j["content"].arr.mapNotNull { it.obj }.map { c ->
+            when (c["type"].text) {
+                "tool" -> Part("tool", c["id"].text).apply {
+                    name = c["name"].text
+                    val st = c["state"].obj
+                    status = st["status"].text
+                    val inp = st?.get("input")
+                    if (status == "streaming") inputText = inp.text else input = inp
+                    content = st["content"].arr
+                    metadata = st["metadata"].obj
+                    error = st.path("error", "message").text.ifEmpty { st["error"].text }
+                    started = c.path("time", "created").long
+                    ended = c.path("time", "completed").long
+                    done = status == "completed" || status == "error"
+                }
+                "reasoning" -> Part("reasoning").apply {
+                    text = c["text"].text
+                    started = c.path("time", "created").long
+                    ended = c.path("time", "completed").long
+                    done = true
+                }
+                else -> Part("text").apply { text = c["text"].text; done = true }
+            }
+        }
+        m.parts.clear()
+        m.parts.addAll(parts)
+    }
+
+    /** Merges a freshly fetched tail into the transcript without disturbing live streaming. */
+    private fun merge(t: Transcript, incoming: List<JsonObject>) {
+        if (incoming.isEmpty()) return
+        val byId = t.items.associateBy { it.id }
+        for (j in incoming) {
+            val id = j["id"].text
+            val existing = byId[id]
+            if (existing == null) {
+                val m = build(j)
+                // keep chronological order (ids are time-sortable)
+                val idx = t.items.indexOfFirst { it.id > id }
+                if (idx < 0) t.items.add(m) else t.items.add(idx, m)
+            } else {
+                val completed = j.path("time", "completed").long > 0 || j["type"].text != "assistant"
+                existing.json = j
+                if (completed || !existing.live) {
+                    existing.live = false
+                    fillParts(existing, j)
+                }
+            }
+        }
+        // Drop local placeholders the server no longer has (reverted / replaced).
+        val first = incoming.first()["id"].text
+        val ids = incoming.map { it["id"].text }.toSet()
+        t.items.removeAll { it.id >= first && it.id !in ids && !it.live }
+        t.revision++
+    }
+
+    private fun scheduleRefetch(t: Transcript, delayMs: Long = 250) {
+        if (!t.loaded) return
+        t.refetch?.cancel()
+        t.refetch = scope.launch {
+            delay(delayMs)
+            runCatching { fetchTail(t) }
+        }
+    }
+
+    private fun liveMsg(t: Transcript, id: String, seed: JsonObject? = null): Msg {
+        t.find(id)?.let { it.live = true; return it }
+        val j = seed ?: jsonOf("id" to id, "type" to "assistant", "time" to mapOf("created" to System.currentTimeMillis()))
+        val m = Msg(id, j)
+        m.live = true
+        t.items.add(m)
+        t.revision++
+        return m
+    }
+
+    private fun nth(m: Msg, kind: String, ordinal: Int): Part {
+        var n = 0
+        for (p in m.parts) if (p.kind == kind) {
+            if (n == ordinal) return p
+            n++
+        }
+        val p = Part(kind)
+        p.started = System.currentTimeMillis()
+        m.parts.add(p)
+        return p
+    }
+
+    private fun tool(m: Msg, id: String): Part = m.parts.lastOrNull { it.kind == "tool" && it.id == id }
+        ?: Part("tool", id).also { it.started = System.currentTimeMillis(); it.status = "streaming"; m.parts.add(it) }
+
+    // ----------------------------------------------------------------- events
+
+    private fun onEvent(ev: JsonObject) {
+        val type = ev["type"].text
+        val d = ev["data"].obj ?: return
+        val sid = d["sessionID"].text
+        when {
+            type.startsWith("session.text.") || type.startsWith("session.reasoning.") -> {
+                val t = transcripts[sid]?.takeIf { it.loaded } ?: return
+                val m = liveMsg(t, d["assistantMessageID"].text)
+                val kind = if (type.startsWith("session.text.")) "text" else "reasoning"
+                val p = nth(m, kind, d["ordinal"].long.toInt())
+                when (type.substringAfterLast('.')) {
+                    "delta" -> p.text += d["delta"].text
+                    "ended" -> {
+                        p.text = d["text"].text.ifEmpty { p.text }
+                        p.done = true
+                        p.ended = System.currentTimeMillis()
+                    }
+                }
+                t.revision++
+            }
+            type.startsWith("session.tool.") -> {
+                val t = transcripts[sid]?.takeIf { it.loaded } ?: return
+                val m = liveMsg(t, d["assistantMessageID"].text)
+                val p = tool(m, d["id"].text)
+                when (type.removePrefix("session.tool.")) {
+                    "input.started" -> { p.name = d["name"].text; p.status = "streaming" }
+                    "input.delta" -> p.inputText += d["delta"].text
+                    "input.ended" -> p.inputText = d["text"].text.ifEmpty { p.inputText }
+                    "called" -> { p.input = d["input"]; p.status = "running" }
+                    "progress" -> p.metadata = d["metadata"].obj ?: p.metadata
+                    "success" -> {
+                        p.content = d["content"].arr
+                        p.metadata = d["metadata"].obj ?: p.metadata
+                        p.status = "completed"; p.done = true; p.ended = System.currentTimeMillis()
+                    }
+                    "failed" -> {
+                        p.error = d.path("error", "message").text.ifEmpty { d["error"].text.ifEmpty { "失败" } }
+                        p.content = d["content"].arr
+                        p.status = "error"; p.done = true; p.ended = System.currentTimeMillis()
+                    }
+                }
+                t.revision++
+            }
+            type == "session.step.started" -> {
+                busy[sid] = "busy"
+                val t = transcripts[sid]?.takeIf { it.loaded } ?: return
+                liveMsg(
+                    t, d["assistantMessageID"].text,
+                    jsonOf(
+                        "id" to d["assistantMessageID"].text, "type" to "assistant", "agent" to d["agent"].text,
+                        "model" to d["model"], "time" to mapOf("created" to d["started"].long),
+                    ),
+                )
+                t.queue = ""
+            }
+            type == "session.step.ended" || type == "session.step.failed" -> {
+                val t = transcripts[sid]?.takeIf { it.loaded } ?: return
+                t.find(d["assistantMessageID"].text)?.live = false
+                scheduleRefetch(t)
+            }
+            type == "session.model.queue" -> {
+                val t = transcripts[sid] ?: return
+                t.queue = when (d["status"].text) {
+                    "queued", "waiting" -> "排队中"
+                    "prefilling" -> "载入上下文"
+                    else -> ""
+                }
+            }
+            type == "session.execution.started" -> busy[sid] = "busy"
+            type == "session.status" -> {
+                val s = d.path("status", "type").text.ifEmpty { d["status"].text }
+                if (s == "idle") busy.remove(sid) else busy[sid] = s
+            }
+            type == "session.execution.succeeded" || type == "session.execution.failed" ||
+                type == "session.execution.interrupted" || type == "session.idle" -> {
+                val wasBusy = busy.remove(sid) != null
+                transcripts[sid]?.let { t ->
+                    t.queue = ""
+                    t.items.forEach { it.live = false }
+                    scheduleRefetch(t, 150)
+                    scope.launch { refreshContext(t) }
+                }
+                scope.launch { refreshSession(sid) }
+                if (wasBusy && type != "session.idle") alerts.tryEmit(Alert.Finished(sid, type.endsWith("succeeded")))
+            }
+            type == "session.usage.updated" -> Unit
+            type.startsWith("session.inbox.") -> {
+                transcripts[sid]?.let { t ->
+                    when (type.removePrefix("session.inbox.")) {
+                        "enqueued" -> d["item"].obj?.let { item ->
+                            if (t.inbox.none { it["id"].text == d["inboxID"].text }) {
+                                t.inbox.add(JsonObject(item + ("id" to kotlinx.serialization.json.JsonPrimitive(d["inboxID"].text))))
+                            }
+                        }
+                        else -> t.inbox.removeAll { it["id"].text == d["inboxID"].text }
+                    }
+                    scheduleRefetch(t)
+                }
+            }
+            type == "session.created" -> scope.launch { refreshSession(sid) }
+            type == "session.renamed" -> session(sid)?.let { s ->
+                s.json = JsonObject(s.json + ("title" to kotlinx.serialization.json.JsonPrimitive(d["title"].text)))
+            }
+            type == "session.deleted" -> {
+                sessions.removeAll { it.id == sid }
+                transcripts.remove(sid)
+            }
+            type == "session.updated" || type == "session.moved" || type.startsWith("session.model.") ||
+                type.startsWith("session.agent.") -> scope.launch { refreshSession(sid) }
+            type.startsWith("session.revert.") || type.startsWith("session.compaction.") ||
+                type.startsWith("session.context.") -> transcripts[sid]?.let { scheduleRefetch(it) }
+            type == "permission.asked" -> {
+                if (permissions.none { it["id"].text == d["id"].text }) permissions.add(d)
+                alerts.tryEmit(Alert.Permission(sid))
+            }
+            type == "permission.replied" -> permissions.removeAll { it["id"].text == d["requestID"].text || it["id"].text == d["id"].text }
+            type == "form.created" -> {
+                val f = d["form"].obj ?: d
+                if (forms.none { it["id"].text == f["id"].text }) forms.add(f)
+                alerts.tryEmit(Alert.Form(f["sessionID"].text))
+            }
+            type == "form.replied" || type == "form.cancelled" -> {
+                val id = d["formID"].text.ifEmpty { d["id"].text.ifEmpty { d.path("form", "id").text } }
+                forms.removeAll { it["id"].text == id }
+            }
+            type.startsWith("shell.") -> {
+                val info = d["info"].obj
+                val id = info["id"].text.ifEmpty { d["id"].text }
+                if (id.isNotEmpty()) {
+                    if (type == "shell.deleted" || type == "shell.removed") shells.remove(id)
+                    else if (info != null) shells[id] = info
+                }
+            }
+            type == "tui.toast.show" -> toast(d["message"].text)
+            else -> if (sid.isNotEmpty() && type.startsWith("session.")) transcripts[sid]?.let { if (it.loaded && busy[sid] == null) scheduleRefetch(it, 400) }
+        }
+    }
+
+    // ---------------------------------------------------------------- actions
+
+    suspend fun createSession(directory: String?): String {
+        val body = if (directory.isNullOrEmpty()) jsonOf("metadata" to mapOf("client" to "watch"))
+        else jsonOf("location" to mapOf("directory" to directory), "metadata" to mapOf("client" to "watch"))
+        val j = api.post("/api/session", body)["data"].obj ?: throw ApiException(500, "", "创建会话失败")
+        val s = SessionInfo(j)
+        if (session(s.id) == null) sessions.add(0, s)
+        return s.id
+    }
+
+    suspend fun prompt(sessionId: String, text: String, delivery: String? = null, files: List<JsonObject> = emptyList(), agents: List<String> = emptyList()) {
+        api.post(
+            "/api/session/$sessionId/prompt",
+            jsonOf(
+                "text" to text,
+                "delivery" to delivery,
+                "files" to files.ifEmpty { null },
+                "agents" to agents.map { mapOf("name" to it) }.ifEmpty { null },
+                "metadata" to mapOf("opencode.interactive" to mapOf("client" to "watch", "sessionID" to sessionId)),
+            ),
+        )
+        busy[sessionId] = busy[sessionId] ?: "busy"
+        transcripts[sessionId]?.let { scheduleRefetch(it, 200) }
+    }
+
+    suspend fun interrupt(sessionId: String) {
+        api.post("/api/session/$sessionId/interrupt", null, mapOf("resume" to "true"))
+    }
+
+    suspend fun replyPermission(req: JsonObject, decision: String, message: String? = null) {
+        api.post("/api/session/${req["sessionID"].text}/permission/${req["id"].text}/reply", jsonOf("decision" to decision, "message" to message))
+        permissions.removeAll { it["id"].text == req["id"].text }
+    }
+
+    suspend fun replyForm(form: JsonObject, answer: Map<String, Any?>) {
+        api.post("/api/session/${form["sessionID"].text}/form/${form["id"].text}/reply", jsonOf("answer" to answer))
+        forms.removeAll { it["id"].text == form["id"].text }
+    }
+
+    suspend fun cancelForm(form: JsonObject) {
+        api.delete("/api/session/${form["sessionID"].text}/form/${form["id"].text}")
+        forms.removeAll { it["id"].text == form["id"].text }
+    }
+
+    fun pendingFor(sessionId: String): Int =
+        permissions.count { it["sessionID"].text == sessionId } + forms.count { it["sessionID"].text == sessionId }
+
+    fun isHidden(msg: Msg): Boolean = msg.json["hidden"].bool
+}

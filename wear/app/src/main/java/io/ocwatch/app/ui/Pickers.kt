@@ -1,0 +1,319 @@
+package io.ocwatch.app.ui
+
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.Text
+import io.ocwatch.app.net.arr
+import io.ocwatch.app.net.bool
+import io.ocwatch.app.net.get
+import io.ocwatch.app.net.jsonOf
+import io.ocwatch.app.net.long
+import io.ocwatch.app.net.obj
+import io.ocwatch.app.net.path
+import io.ocwatch.app.net.text
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * What screens last showed, so that coming back to one (from a link, a file, a picker) draws it at once,
+ * with the same rows, and the list can keep its scroll position; it is then refreshed quietly.
+ */
+object ScreenCache {
+    private val map = object : LinkedHashMap<Any, Any?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, Any?>?) = size > 48
+    }
+    @Suppress("UNCHECKED_CAST")
+    fun <T> get(key: Any?): T? = synchronized(map) { key?.let { map[it] as T? } }
+    fun put(key: Any?, value: Any?) { if (key != null) synchronized(map) { map[key] = value } }
+}
+
+/** Loads something for a screen and handles the waiting and failure states. */
+@Composable
+fun <T> Loaded(key: Any?, title: String, load: suspend () -> T, content: @Composable (T, () -> Unit) -> Unit) {
+    val store = LocalApp.current.store
+    var value by remember(key) { mutableStateOf<T?>(ScreenCache.get(key)) }
+    var error by remember(key) { mutableStateOf("") }
+    var tick by remember(key) { mutableIntStateOf(0) }
+    LaunchedEffect(key, tick) {
+        error = ""
+        try {
+            value = load().also { ScreenCache.put(key, it) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = store.describe(e)
+        }
+    }
+    val v = value
+    when {
+        v != null -> content(v) { tick++ }
+        error.isNotEmpty() && v == null -> Centered(Ic.Warn, title, error, action = "重试", onAction = { tick++ })
+        else -> Centered(title = title, busy = true)
+    }
+}
+
+private fun sessionDir(sessionId: String?): String? = sessionId?.let { LocalAppHolder.dir(it) }
+
+/** Non-composable access for helpers. */
+object LocalAppHolder {
+    fun dir(sessionId: String): String? = io.ocwatch.app.App.instance.store.session(sessionId)?.directory?.ifEmpty { null }
+}
+
+// ------------------------------------------------------------------ models
+
+@Composable
+fun ModelsScreen(target: Any?) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    val sid = target as? String
+    val draft = target as? Draft
+    val current = sid?.let { store.session(it) }
+    var filter by remember { mutableStateOf("") }
+    val search = rememberTextInput { filter = it }
+    Loaded("models$sid", "模型", load = { store.api.data("/api/model", store.api.loc(sessionDir(sid))).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
+        fun pick(m: JsonObject, variant: String) {
+            val provider = m["providerID"].text
+            val id = m["id"].text
+            if (draft != null) {
+                draft.model = Triple(provider, id, variant)
+                nav.back()
+            } else if (sid != null) store.act("切换模型") {
+                store.api.post("/api/session/$sid/model", jsonOf("model" to mapOf("providerID" to provider, "id" to id, "variant" to variant.ifEmpty { null })))
+                store.toast("已切换到 ${m["name"].text}")
+                nav.back()
+            }
+        }
+        val models = all.filter { filter.isEmpty() || it["name"].text.contains(filter, true) || it["id"].text.contains(filter, true) || it["providerID"].text.contains(filter, true) }
+        val grouped = models.groupBy { it["providerID"].text }
+        ListScreen { ctx ->
+            item { Heading("模型", sub = current?.let { it.modelId + if (it.variant.isEmpty()) "" else " · ${it.variant}" }, modifier = morph(ctx.spec)) }
+            item { Item(if (filter.isEmpty()) "筛选" else "筛选：$filter", icon = Ic.Search, tint = T.c.muted, trailingIcon = if (filter.isEmpty()) null else Ic.Close, modifier = morph(ctx.spec)) { if (filter.isEmpty()) search("模型名", null) else filter = "" } }
+            for ((provider, list) in grouped) {
+                item(key = "p$provider") { Section(provider, morph(ctx.spec)) }
+                items(list.size, key = { "m$provider${list[it]["id"].text}" }) { i ->
+                    val m = list[i]
+                    val selected = current != null && current.modelId == m["id"].text && current.providerId == provider
+                    val variants = m["variants"].arr.map { it["id"].text }.filter { it.isNotEmpty() }
+                    Item(
+                        m["name"].text.ifEmpty { m["id"].text },
+                        sub = listOf(compactNumber(m.path("limit", "context").long) + " 上下文", if (variants.isNotEmpty()) "${variants.size} 档推理强度" else "").filter { it.isNotEmpty() && !it.startsWith("0 ") }.joinToString(" · "),
+                        selected = selected, trailingIcon = if (variants.isNotEmpty()) Ic.Forward else null, modifier = morph(ctx.spec),
+                    ) {
+                        if (variants.isEmpty()) pick(m, "") else nav.go("variants", VariantArgs(m["name"].text, variants, if (selected) current?.variant.orEmpty() else "") { v -> nav.back(); pick(m, v) })
+                    }
+                }
+            }
+            if (models.isEmpty()) item { Text("没有匹配的模型", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(12.dp)) }
+        }
+    }
+}
+
+class VariantArgs(val model: String, val variants: List<String>, val current: String, val onPick: (String) -> Unit)
+
+private fun variantLabel(v: String) = when (v) {
+    "minimal" -> "最少"; "low" -> "低"; "medium" -> "中"; "high" -> "高"; "xhigh" -> "很高"; "max" -> "最大"; "none" -> "关闭"; else -> v
+}
+
+@Composable
+fun VariantsScreen(args: VariantArgs) {
+    ListScreen { ctx ->
+        item { Heading("推理强度", sub = args.model, modifier = morph(ctx.spec)) }
+        item { Item("默认", selected = args.current.isEmpty(), modifier = morph(ctx.spec)) { args.onPick("") } }
+        items(args.variants.size) { i ->
+            val v = args.variants[i]
+            Item(variantLabel(v), sub = if (variantLabel(v) != v) v else null, icon = Ic.Thought, tint = T.c.purple, selected = v == args.current, modifier = morph(ctx.spec)) { args.onPick(v) }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ agents
+
+@Composable
+fun AgentsScreen(target: Any?) {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    val sid = target as? String
+    val draft = target as? Draft
+    val current = sid?.let { store.session(it)?.agent }
+    Loaded("agents$sid", "代理", load = { store.api.data("/api/agent", store.api.loc(sessionDir(sid))).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "subagent" } }) { agents, _ ->
+        ListScreen { ctx ->
+            item { Heading("代理", sub = "决定它能做什么、怎么做", modifier = morph(ctx.spec)) }
+            items(agents.size) { i ->
+                val a = agents[i]
+                Item(a["name"].text.ifEmpty { a["id"].text }, sub = a["description"].text, icon = Ic.Agent, selected = current == a["id"].text, modifier = morph(ctx.spec)) {
+                    if (draft != null) { draft.agent = a["id"].text; nav.back() }
+                    else if (sid != null) store.act("切换代理") {
+                        store.api.post("/api/session/$sid/agent", jsonOf("agent" to a["id"].text))
+                        store.toast("已切换到 ${a["name"].text}")
+                        nav.back()
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- commands
+
+@Composable
+fun CommandsScreen(draft: Draft) {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    var filter by remember { mutableStateOf("") }
+    val search = rememberTextInput { filter = it }
+    Loaded("commands", "命令", load = {
+        val cmds = store.api.data("/api/command").arr.mapNotNull { it.obj }
+        val skills = runCatching { store.api.data("/api/skill").arr.mapNotNull { it.obj } }.getOrDefault(emptyList())
+        cmds to skills
+    }) { (cmds, skills), _ ->
+        val c = cmds.filter { filter.isEmpty() || it["name"].text.contains(filter, true) || it["description"].text.contains(filter, true) }
+        val s = skills.filter { filter.isEmpty() || it["name"].text.contains(filter, true) || it["description"].text.contains(filter, true) }
+        ListScreen { ctx ->
+            item { Heading("命令与技能", modifier = morph(ctx.spec)) }
+            item { Item(if (filter.isEmpty()) "筛选" else "筛选：$filter", icon = Ic.Search, tint = T.c.muted, trailingIcon = if (filter.isEmpty()) null else Ic.Close, modifier = morph(ctx.spec)) { if (filter.isEmpty()) search("命令名", null) else filter = "" } }
+            if (draft.command != null) item { Item("取消命令 /${draft.command}", icon = Ic.Close, tint = T.c.red, modifier = morph(ctx.spec)) { draft.command = null; nav.back() } }
+            if (c.isNotEmpty()) item { Section("命令", morph(ctx.spec)) }
+            items(c.size, key = { "c" + c[it]["name"].text }) { i ->
+                Item("/" + c[i]["name"].text, sub = c[i]["description"].text, icon = Ic.Bolt, tint = T.c.cyan, modifier = morph(ctx.spec)) {
+                    draft.command = c[i]["name"].text; draft.shell = false; nav.back()
+                }
+            }
+            if (s.isNotEmpty()) item { Section("技能", morph(ctx.spec)) }
+            items(s.size, key = { "s" + s[it]["id"].text }) { i ->
+                val picked = draft.skills.any { it.first == s[i]["id"].text }
+                Item(s[i]["name"].text, sub = s[i]["description"].text.take(90), icon = Ic.Book, tint = T.c.cyan, selected = picked, modifier = morph(ctx.spec)) {
+                    if (picked) draft.skills.removeAll { it.first == s[i]["id"].text } else draft.skills.add(s[i]["id"].text to s[i]["name"].text)
+                    nav.back()
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ attach
+
+@Composable
+fun AttachScreen(draft: Draft) {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var agents by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var base by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    val search = rememberTextInput { query = it }
+    val dir = draft.directory.ifEmpty { null }
+    LaunchedEffect(Unit) {
+        agents = runCatching { store.api.data("/api/agent", store.api.loc(dir)).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "primary" } }.getOrDefault(emptyList())
+    }
+    LaunchedEffect(query) {
+        if (query.isBlank()) { results = emptyList(); return@LaunchedEffect }
+        searching = true
+        try {
+            val r = store.api.get("/api/fs/find", store.api.loc(dir) + mapOf("query" to query, "limit" to "30"))
+            base = r.path("location", "directory").text
+            results = r["data"].arr.mapNotNull { it.obj }
+        } catch (e: Exception) {
+            store.toast(store.describe(e))
+        } finally {
+            searching = false
+        }
+    }
+    ListScreen { ctx ->
+        item { Heading("附加", sub = "让它直接看到某个文件或交给子代理", modifier = morph(ctx.spec)) }
+        item { Item(if (query.isEmpty()) "搜索文件" else "搜索：$query", icon = Ic.Search, modifier = morph(ctx.spec)) { search("文件名", null) } }
+        if (searching) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
+        items(results.size, key = { "f" + results[it]["path"].text }) { i ->
+            val p = results[i]["path"].text
+            val full = if (p.startsWith("/")) p else "$base/$p"
+            Item(p.trimEnd('/').substringAfterLast('/'), sub = p, icon = if (results[i]["type"].text == "directory") Ic.Folder else Ic.File, tint = T.c.blue, modifier = morph(ctx.spec)) {
+                if (full !in draft.files) draft.files.add(full.trimEnd('/'))
+                nav.back()
+            }
+        }
+        if (query.isNotEmpty() && !searching && results.isEmpty()) item { Text("没有找到", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(8.dp)) }
+        if (agents.isNotEmpty()) item { Section("子代理", morph(ctx.spec)) }
+        items(agents.size, key = { "a" + agents[it]["id"].text }) { i ->
+            Item("@" + agents[i]["id"].text, sub = agents[i]["description"].text.take(80), icon = Ic.Agent, tint = T.c.purple, selected = agents[i]["id"].text in draft.agents, modifier = morph(ctx.spec)) {
+                val id = agents[i]["id"].text
+                if (id in draft.agents) draft.agents.remove(id) else draft.agents.add(id)
+                nav.back()
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------- directories
+
+class DirArgs(val title: String, val start: String, val onPick: (String) -> Unit)
+
+@Composable
+fun DirectoriesScreen(target: Any?) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    val draft = target as? Draft
+    val args = target as? DirArgs
+    fun choose(path: String) {
+        app.ui.directory = path
+        app.ui.save()
+        if (draft != null) { draft.directory = path; nav.back() } else args?.onPick?.invoke(path)
+    }
+    val typed = rememberTextInput { choose(it.trim()) }
+    Loaded("projects", "目录", load = { store.api.get("/api/project").arr.mapNotNull { it.obj }.sortedByDescending { it.path("time", "active").long } }) { projects, _ ->
+        ListScreen { ctx ->
+            item { Heading(args?.title ?: "工作目录", modifier = morph(ctx.spec)) }
+            item { Item("主目录", sub = "~", icon = Ic.Folder, modifier = morph(ctx.spec)) { choose("") } }
+            item { Item("浏览…", icon = Ic.Search, tint = T.c.muted, modifier = morph(ctx.spec)) { nav.go("browse", BrowseArgs(args?.start ?: "", pickDirectory = true) { choose(it) }) } }
+            item { Item("输入路径", icon = Ic.Keyboard, tint = T.c.muted, modifier = morph(ctx.spec)) { typed("绝对路径", null) } }
+            item { Section("最近的项目", morph(ctx.spec)) }
+            val shown = projects.filter { p -> val c = p["canonical"].text; !c.contains("/.local/") && !c.startsWith("/tmp") }.take(25)
+            items(shown.size, key = { shown[it]["id"].text }) { i ->
+                val c = shown[i]["canonical"].text
+                Item(shown[i]["name"].text.ifEmpty { c.substringAfterLast('/') }, sub = shortPath(c), icon = Ic.Folder, tint = T.c.blue, modifier = morph(ctx.spec)) { choose(c) }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ search
+
+@Composable
+fun SearchScreen() {
+    val store = LocalApp.current.store
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<io.ocwatch.app.data.SessionInfo>?>(null) }
+    val input = rememberTextInput { query = it }
+    LaunchedEffect(Unit) { input("搜索会话", null) }
+    LaunchedEffect(query) {
+        if (query.isBlank()) return@LaunchedEffect
+        results = null
+        try {
+            val r = store.api.get("/api/session", mapOf("limit" to "30", "search" to query))
+            results = r["data"].arr.mapNotNull { it.obj }.map { io.ocwatch.app.data.SessionInfo(it) }
+        } catch (e: Exception) {
+            store.toast(store.describe(e)); results = emptyList()
+        }
+    }
+    ListScreen { ctx ->
+        item { Heading("搜索会话", modifier = morph(ctx.spec)) }
+        item { Item(if (query.isEmpty()) "点按输入关键词" else query, icon = Ic.Search, modifier = morph(ctx.spec)) { input("搜索会话", null) } }
+        val r = results
+        if (query.isNotEmpty() && r == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
+        if (r != null) {
+            if (r.isEmpty()) item { Text("没有找到", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(8.dp)) }
+            items(r.size, key = { r[it].id }) { i -> SessionRow(r[i], morph(ctx.spec)) }
+        }
+    }
+}
+
+@Suppress("unused")
+private fun JsonElement?.s(): String = this.text

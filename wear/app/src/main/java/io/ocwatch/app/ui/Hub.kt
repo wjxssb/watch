@@ -1,0 +1,657 @@
+package io.ocwatch.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.Text
+import io.ocwatch.app.BuildConfig
+import io.ocwatch.app.net.arr
+import io.ocwatch.app.net.bool
+import io.ocwatch.app.net.double
+import io.ocwatch.app.net.get
+import io.ocwatch.app.net.jsonOf
+import io.ocwatch.app.net.long
+import io.ocwatch.app.net.obj
+import io.ocwatch.app.net.path
+import io.ocwatch.app.net.text
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
+
+// --------------------------------------------------------------------- hub
+
+@Composable
+fun HubScreen() {
+    val nav = LocalNav.current
+    val store = LocalApp.current.store
+    val pending = store.permissions.size + store.forms.size
+    ListScreen { ctx ->
+        item { Heading("全部功能", modifier = morph(ctx.spec)) }
+        item {
+            Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                RoundAction(Ic.Terminal, label = "终端") { nav.go("terminals") }
+                RoundAction(Ic.Computer, label = "电脑") { nav.go("computer") }
+                RoundAction(Ic.Bolt, label = "运行中") { nav.go("running", "") }
+            }
+        }
+        item {
+            Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                RoundAction(Ic.Diff, label = "改动") { nav.go("vcs") }
+                RoundAction(Ic.Plug, label = "MCP") { nav.go("mcp") }
+                RoundAction(Ic.Sliders, label = "设置") { nav.go("settings") }
+            }
+        }
+        item { Section("OpenCode", morph(ctx.spec)) }
+        item { Item("待处理的请求", sub = if (pending == 0) "没有" else "$pending 个在等你", icon = Ic.Shield, tint = if (pending > 0) T.c.yellow else T.c.muted, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("requests") } }
+        item { Item("辅助模型", sub = "子代理、研究、审查、记忆各用哪个模型", icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("controls") } }
+        item { Item("模型与服务商", icon = Ic.Stack, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("providers") } }
+        item { Item("技能", icon = Ic.Book, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("skills") } }
+        item { Item("插件", icon = Ic.Puzzle, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("plugins") } }
+        item { Item("已保存的许可", sub = "“始终允许”过的操作", icon = Ic.Check, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("saved") } }
+        item { Item("用量统计", icon = Ic.Chart, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("stats") } }
+        item { Item("工作树", icon = Ic.Branch, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("worktrees") } }
+        item { Item("重新载入配置", sub = "改了配置或插件后用", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act("重新载入") { store.api.post("/api/location/reload"); store.toast("已重新载入") } } }
+    }
+}
+
+// ---------------------------------------------------------------- computer
+
+@Composable
+fun ComputerScreen() {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    var status by remember { mutableStateOf<JsonObject?>(null) }
+    val node by app.link.node.collectAsState()
+    LaunchedEffect(Unit) {
+        while (true) {
+            runCatching { status = store.api.get("/watch/status").obj }
+            delay(4000)
+        }
+    }
+    val s = status
+    if (s == null) { Centered(Ic.Computer, app.ui.targetName.ifEmpty { "电脑" }, busy = true); return }
+    val sys = s["system"].obj
+    val cpus = sys["cpus"].long.coerceAtLeast(1)
+    val load = sys["load"].arr.firstOrNull().double
+    val memTotal = sys["memTotal"].double
+    val memUsed = memTotal - sys["memFree"].double
+    Box(Modifier.fillMaxSize().background(T.c.bg)) {
+        ListScreen { ctx ->
+            item {
+                val gpus = sys["gpus"].arr
+                val vramUsed = gpus.sumOf { it["memUsedMiB"].double }
+                val vramTotal = gpus.sumOf { it["memTotalMiB"].double }.coerceAtLeast(1.0)
+                val gpuUtil = if (gpus.isEmpty()) 0.0 else gpus.sumOf { it["util"].double } / gpus.size
+                val rings = buildList {
+                    add(Ring("处理器", (load / cpus).toFloat(), T.c.blue, "${(load * 100 / cpus).toInt()}%"))
+                    add(Ring("内存", (memUsed / memTotal).toFloat(), T.c.purple, "${(memUsed * 100 / memTotal).toInt()}%"))
+                    if (gpus.isNotEmpty()) {
+                        add(Ring("显卡", (gpuUtil / 100).toFloat(), T.c.green, "${gpuUtil.toInt()}%"))
+                        add(Ring("显存", (vramUsed / vramTotal).toFloat(), T.c.yellow, "${(vramUsed * 100 / vramTotal).toInt()}%"))
+                    }
+                }
+                RingGauge(
+                    rings, center = s["host"].text.substringBefore('-').take(10),
+                    sub = "已运行 " + (sys["uptime"].double / 3600).let { if (it > 48) "${(it / 24).toInt()} 天" else "${it.toInt()} 小时" },
+                    modifier = morph(ctx.spec),
+                )
+            }
+            item { Section("明细", morph(ctx.spec)) }
+            item { Item("处理器", sub = "负载 ${String.format("%.2f", load)} · $cpus 线程", trailing = "${(load * 100 / cpus).toInt()}%", icon = Ic.Gauge, tint = T.c.blue, modifier = morph(ctx.spec)) }
+            item { Item("内存", sub = String.format("%.1f / %.0f GB", memUsed / 1e9, memTotal / 1e9), trailing = "${(memUsed * 100 / memTotal).toInt()}%", icon = Ic.Stack, tint = T.c.purple, modifier = morph(ctx.spec)) }
+            for (g in sys["gpus"].arr) item {
+                Item(
+                    g["name"].text.removePrefix("NVIDIA ").removePrefix("GeForce "),
+                    sub = String.format("显存 %.1f / %.1f GB · %d°C", g["memUsedMiB"].double / 1024, g["memTotalMiB"].double / 1024, g["tempC"].long),
+                    trailing = "${g["util"].long}%", icon = Ic.Bolt, tint = T.c.green, modifier = morph(ctx.spec),
+                )
+            }
+            item { Section("服务", morph(ctx.spec)) }
+            item { Item("OpenCode", sub = s.path("opencode", "version").text.ifEmpty { "没有运行" }, icon = Ic.Prompt, tint = if (s["opencode"].obj != null) T.c.green else T.c.red, modifier = morph(ctx.spec)) }
+            item { Item("手表网关", sub = s["gateway"].text, icon = Ic.Link, tint = T.c.green, modifier = morph(ctx.spec)) }
+            item {
+                Item(
+                    "连接", sub = if (app.ui.mode == "direct") "直连 ${app.ui.targetHost}" else "Tailscale · " + (if (node.relay.isNotEmpty()) "中继 ${node.relay}" else "直连") + " · ${node.ip}",
+                    icon = Ic.Mesh, tint = T.c.green, modifier = morph(ctx.spec),
+                )
+            }
+            item { Section("操作", morph(ctx.spec)) }
+            item { Item("打开终端", sub = "在电脑上开一个 shell", icon = Ic.Terminal, modifier = morph(ctx.spec)) { nav.go("terminals") } }
+            item { Item("工作台", sub = "文件、应用、网页窗口", icon = Ic.Stack, modifier = morph(ctx.spec)) { nav.go("workbench") } }
+        }
+    }
+}
+
+// --------------------------------------------------------------------- mcp
+
+@Composable
+fun McpScreen() {
+    val store = LocalApp.current.store
+    Loaded("mcp", "MCP", load = { store.api.data("/api/mcp").arr.mapNotNull { it.obj } }) { servers, reload ->
+        ListScreen { ctx ->
+            val up = servers.count { it.path("status", "status").text == "connected" }
+            item { Heading("MCP 服务", sub = "$up / ${servers.size} 已连接 · 点按开关", modifier = morph(ctx.spec)) }
+            items(servers.size, key = { servers[it]["name"].text }) { i ->
+                val sv = servers[i]
+                val st = sv.path("status", "status").text
+                Item(
+                    sv["name"].text,
+                    sub = when (st) { "connected" -> "已连接"; "disabled" -> "已停用"; "failed" -> "失败：" + sv.path("status", "error").text.take(60); "needs_auth", "needs-auth" -> "需要登录"; "pending" -> "连接中"; else -> st },
+                    icon = Ic.Plug, tint = when (st) { "connected" -> T.c.green; "failed" -> T.c.red; "disabled" -> T.c.faint; else -> T.c.yellow }, modifier = morph(ctx.spec),
+                ) {
+                    store.act("MCP") {
+                        val op = if (st == "connected") "disconnect" else "connect"
+                        store.api.post("/api/experimental/mcp/${sv["name"].text}/$op")
+                        store.toast(if (op == "connect") "正在连接 ${sv["name"].text}" else "已断开 ${sv["name"].text}")
+                        delay(600); reload()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PluginsScreen() {
+    val store = LocalApp.current.store
+    Loaded("plugins", "插件", load = { store.api.data("/api/plugin").arr.mapNotNull { it.obj } }) { list, reload ->
+        ListScreen { ctx ->
+            item { Heading("插件", sub = "${list.size} 个", modifier = morph(ctx.spec)) }
+            item { Item("检查更新", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act("检查更新") { store.api.post("/api/plugin/check"); store.toast("已检查"); reload() } } }
+            items(list.size) { i ->
+                val p = list[i]
+                val st = p.path("state", "status").text
+                Item(
+                    p["id"].text.ifEmpty { p.path("source", "path").text.substringAfterLast('/') },
+                    sub = listOf(p.path("source", "type").text, st, p.path("state", "error").text.take(60)).filter { it.isNotEmpty() }.joinToString(" · "),
+                    icon = Ic.Puzzle, tint = if (st == "active") T.c.green else if (st == "failed" || st == "error") T.c.red else T.c.muted, modifier = morph(ctx.spec),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SkillsScreen() {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    Loaded("skills", "技能", load = { store.api.data("/api/skill").arr.mapNotNull { it.obj } }) { list, _ ->
+        ListScreen { ctx ->
+            item { Heading("技能", sub = "${list.size} 个", modifier = morph(ctx.spec)) }
+            items(list.size, key = { list[it]["id"].text }) { i ->
+                Item(list[i]["name"].text, sub = list[i]["description"].text.take(90), icon = Ic.Book, tint = T.c.cyan, modifier = morph(ctx.spec)) {
+                    nav.go("text", TextArgs(list[i]["name"].text, list[i]["content"].text.ifEmpty { list[i]["description"].text }))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProvidersScreen() {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    Loaded("providers", "服务商", load = {
+        val providers = store.api.data("/api/provider").arr.mapNotNull { it.obj }
+        val models = store.api.data("/api/model").arr.mapNotNull { it.obj }
+        val creds = runCatching { store.api.get("/api/credential").let { (it["data"] ?: it).arr.mapNotNull { c -> c.obj } } }.getOrDefault(emptyList())
+        Triple(providers, models, creds)
+    }) { (providers, models, creds), _ ->
+        ListScreen { ctx ->
+            item { Heading("模型与服务商", modifier = morph(ctx.spec)) }
+            items(providers.size, key = { providers[it]["id"].text }) { i ->
+                val p = providers[i]
+                val n = models.count { it["providerID"].text == p["id"].text && it["enabled"].bool }
+                Item(p["name"].text, sub = "$n 个可用模型 · ${when (p["activation"].text) { "enabled" -> "已启用"; "disabled" -> "已停用"; else -> "自动" }}", icon = Ic.Stack, tint = if (n > 0) T.c.green else T.c.muted, modifier = morph(ctx.spec))
+            }
+            if (creds.isNotEmpty()) item { Section("凭据", morph(ctx.spec)) }
+            items(creds.size) { i ->
+                val c = creds[i]
+                Item(c["integrationID"].text.ifEmpty { c["name"].text.ifEmpty { c["id"].text } }, sub = listOf(c["type"].text, if (c["active"].bool) "使用中" else "").filter { it.isNotEmpty() }.joinToString(" · "), icon = Ic.Shield, tint = if (c["active"].bool) T.c.green else T.c.muted, modifier = morph(ctx.spec)) {
+                    store.act("启用凭据") { store.api.post("/api/credential/${c["id"].text}/activate"); store.toast("已设为使用中") }
+                }
+            }
+            item { Item("接入新的服务商", sub = "用 API Key 连接", icon = Ic.Plus, modifier = morph(ctx.spec)) { nav.go("integrations") } }
+        }
+    }
+}
+
+@Composable
+fun IntegrationsScreen() {
+    val store = LocalApp.current.store
+    var filter by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf("") }
+    val search = rememberTextInput { filter = it }
+    val key = rememberTextInput { secret ->
+        store.act("连接") {
+            store.api.post("/api/integration/$target/connect/key", jsonOf("key" to secret))
+            store.toast("已连接 $target")
+        }
+    }
+    Loaded("integrations", "服务商", load = { store.api.data("/api/integration").arr.mapNotNull { it.obj } }) { all, _ ->
+        val list = all.filter { filter.isEmpty() || it["name"].text.contains(filter, true) || it["id"].text.contains(filter, true) }
+            .sortedByDescending { it["connections"].arr.size }.take(60)
+        ListScreen { ctx ->
+            item { Heading("接入服务商", sub = "${all.size} 个可选", modifier = morph(ctx.spec)) }
+            item { Item(if (filter.isEmpty()) "搜索" else "搜索：$filter", icon = Ic.Search, tint = T.c.muted, modifier = morph(ctx.spec)) { search("服务商名称", null) } }
+            items(list.size, key = { list[it]["id"].text }) { i ->
+                val it0 = list[i]
+                val connected = it0["connections"].arr.isNotEmpty()
+                val methods = it0["methods"].arr.map { m -> m["type"].text }
+                Item(it0["name"].text, sub = if (connected) "已连接" else methods.joinToString(" / "), icon = Ic.Plug, tint = if (connected) T.c.green else T.c.muted, modifier = morph(ctx.spec)) {
+                    if ("key" in methods) { target = it0["id"].text; key("${it0["name"].text} API Key", null) }
+                    else store.toast("这个服务商需要在电脑上用浏览器登录")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SavedPermissionsScreen() {
+    val store = LocalApp.current.store
+    Loaded("saved", "已保存的许可", load = { store.api.data("/api/permission/saved").arr.mapNotNull { it.obj } }) { list, reload ->
+        ListScreen { ctx ->
+            item { Heading("已保存的许可", sub = if (list.isEmpty()) "没有" else "点按可以撤回", modifier = morph(ctx.spec)) }
+            items(list.size, key = { list[it]["id"].text }) { i ->
+                Item(list[i]["action"].text, sub = list[i]["resource"].text, icon = Ic.Check, tint = T.c.green, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) {
+                    store.act("撤回") { store.api.delete("/api/permission/saved/${list[i]["id"].text}"); reload() }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StatsScreen() {
+    val store = LocalApp.current.store
+    Loaded("stats", "统计", load = { store.api.data("/api/experimental/session/stats").obj ?: JsonObject(emptyMap()) }) { s, _ ->
+        val activity = s["activity"].arr.mapNotNull { it.obj }
+        // The last four weeks, one bar per calendar day (days without work are empty bars).
+        val byDate = activity.associate { it["date"].text to it["steps"].long }
+        val days = (27 downTo 0).map { back ->
+            val cal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -back) }
+            byDate[String.format("%04d-%02d-%02d", cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH))] ?: 0L
+        }
+        val models = s["models"].arr.mapNotNull { it.obj }.sortedByDescending { it["steps"].long }
+        val palette = listOf(T.c.accent, T.c.blue, T.c.purple, T.c.green, T.c.yellow)
+        val shares = models.take(4).mapIndexed { i, m -> Triple(m.path("model", "id").text + m.path("model", "variant").text.let { v -> if (v.isEmpty()) "" else " · $v" }, m["steps"].long, palette[i]) } +
+            (if (models.size > 4) listOf(Triple("其他 ${models.size - 4} 个", models.drop(4).sumOf { it["steps"].long }, T.c.faint)) else emptyList())
+        val calls = s.path("tools", "totals", "calls").long.coerceAtLeast(1)
+        val failed = s.path("tools", "totals", "failed").long
+        ListScreen { ctx ->
+            item {
+                Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("连续使用", style = T.t.tiny, color = T.c.muted)
+                    Text("${s["streak"].long} 天", style = T.t.display, color = T.c.accent)
+                    Text("共活跃 ${s["activeDays"].long} 天 · 今天 ${compactNumber(days.last())} 步", style = T.t.tiny, color = T.c.muted)
+                }
+            }
+            item {
+                Column(reading(ctx).fillMaxWidth()) {
+                    Text("最近 28 天", style = T.t.tiny, color = T.c.faint)
+                    ActivityBars(days, Modifier.padding(top = 3.dp))
+                }
+            }
+            item {
+                Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    for ((icon, value, label) in listOf(Triple(Ic.Chat, s["sessions"].long, "会话"), Triple(Ic.Send, s["prompts"].long, "指令"), Triple(Ic.Agent, s["subagents"].long, "子代理"))) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            androidx.wear.compose.material3.Icon(icon, null, Modifier.size(15.dp), tint = T.c.accent)
+                            Text(compactNumber(value), style = T.t.title, color = T.c.text)
+                            Text(label, style = T.t.tiny, color = T.c.muted)
+                        }
+                    }
+                }
+            }
+            if (shares.isNotEmpty()) {
+                item { Section("各模型的工作量", morph(ctx.spec)) }
+                item { ShareBar(shares, reading(ctx)) }
+            }
+            item { Section("工具调用", morph(ctx.spec)) }
+            item { ShareBar(listOf(Triple("成功", calls - failed, T.c.green), Triple("失败", failed, T.c.red)), reading(ctx)) }
+            item { Section("Token", morph(ctx.spec)) }
+            item {
+                val t = s["tokens"].obj
+                ShareBar(
+                    listOf(
+                        Triple("缓存读取 ${compactNumber(t.path("cache", "read").long)}", t.path("cache", "read").long, T.c.blue),
+                        Triple("输入 ${compactNumber(t["input"].long)}", t["input"].long, T.c.purple),
+                        Triple("输出 ${compactNumber(t["output"].long)}", t["output"].long, T.c.accent),
+                        Triple("推理 ${compactNumber(t["reasoning"].long)}", t["reasoning"].long, T.c.yellow),
+                    ),
+                    reading(ctx),
+                )
+            }
+            item { Item("费用", trailing = String.format("$%.2f", s["cost"].double), icon = Ic.Chart, modifier = morph(ctx.spec)) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- requests
+
+@Composable
+fun RequestsScreen() {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    ListScreen { ctx ->
+        val total = store.permissions.size + store.forms.size
+        item { Heading("待处理的请求", sub = if (total == 0) "现在没有需要你处理的" else "$total 个", modifier = morph(ctx.spec)) }
+        for (p in store.permissions.toList()) item(key = "p" + p["id"].text) {
+            Item(p["title"].text.ifEmpty { p["action"].text }, sub = p["resources"].arr.joinToString(" ") { it.text }.take(70), icon = Ic.Shield, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", p["sessionID"].text) }
+        }
+        for (f in store.forms.toList()) item(key = "f" + f["id"].text) {
+            Item(f["title"].text.ifEmpty { "问题" }, sub = store.session(f["sessionID"].text)?.title, icon = Ic.Form, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", f["sessionID"].text) }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- running
+
+@Composable
+fun RunningScreen(sessionId: String) {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    Loaded("running$sessionId", "运行中", load = {
+        val shells = store.api.data("/api/shell").arr.mapNotNull { it.obj }
+        val live = if (sessionId.isNotEmpty()) runCatching {
+            store.api.post("/api/rpc/codewhale-kernel/liveWork", jsonOf("input" to mapOf("sessionID" to sessionId, "shells" to emptyList<String>())))["output"].obj
+        }.getOrNull() else null
+        shells to live
+    }) { (shells, live), reload ->
+        val mine = shells.filter { sessionId.isEmpty() || it.path("metadata", "sessionID").text == sessionId }
+        val agents = live["agents"].arr.mapNotNull { it.obj }
+        val busySessions = if (sessionId.isEmpty()) store.sessions.filter { store.busy.containsKey(it.id) } else emptyList()
+        ListScreen { ctx ->
+            item { Heading("运行中的任务", sub = if (mine.isEmpty() && agents.isEmpty() && busySessions.isEmpty()) "现在没有" else null, modifier = morph(ctx.spec)) }
+            if (busySessions.isNotEmpty()) item { Section("会话", morph(ctx.spec)) }
+            items(busySessions.size, key = { "s" + busySessions[it].id }) { i -> SessionRow(busySessions[i], morph(ctx.spec)) }
+            if (mine.isNotEmpty()) item { Section("终端命令", morph(ctx.spec)) }
+            items(mine.size, key = { "h" + mine[it]["id"].text }) { i ->
+                val sh = mine[i]
+                Item(sh["command"].text.take(80), sub = when (sh["status"].text) { "running" -> "运行中"; "exited" -> "已结束 · 退出码 ${sh["exit"].long}"; else -> sh["status"].text }, icon = Ic.Terminal, tint = if (sh["status"].text == "running") T.c.accent else T.c.muted, maxTitleLines = 2, modifier = morph(ctx.spec)) {
+                    nav.go("shell", sh)
+                }
+            }
+            if (agents.isNotEmpty()) item { Section("子代理", morph(ctx.spec)) }
+            items(agents.size) { i ->
+                val a = agents[i]
+                Item(a["title"].text.ifEmpty { a["agent"].text.ifEmpty { "子代理" } }, sub = a["status"].text, icon = Ic.Agent, tint = T.c.purple, modifier = morph(ctx.spec)) {
+                    val id = a["sessionID"].text
+                    if (id.isNotEmpty()) nav.go("session", id)
+                }
+            }
+            item { Item("刷新", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec), onClick = reload) }
+        }
+    }
+}
+
+@Composable
+fun ShellScreen(sh: JsonObject) {
+    val store = LocalApp.current.store
+    val id = sh["id"].text
+    var output by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf(sh["status"].text) }
+    LaunchedEffect(id) {
+        while (true) {
+            runCatching {
+                output = store.api.data("/api/shell/$id/output", mapOf("limit" to "20000"))["output"].text
+                status = store.api.data("/api/shell/$id")["status"].text
+            }
+            if (status != "running") break
+            delay(1500)
+        }
+    }
+    ListScreen(
+        edgeLabel = if (status == "running") "停止" else null, edgeIcon = if (status == "running") Ic.Stop else null,
+        onEdge = if (status == "running") ({ store.act("停止") { store.api.post("/api/shell/$id/stop"); status = "killed" } }) else null,
+    ) { ctx ->
+        item { Heading("终端命令", sub = if (status == "running") "运行中" else status, modifier = morph(ctx.spec)) }
+        item { CodeBlock("$ " + sh["command"].text) }
+        val chunks = splitForList(output.takeLast(16000), 700)
+        items(chunks.size) { i -> CodeBlock(chunks[i]) }
+        if (status == "running") item { Dots(modifier = Modifier.padding(8.dp)) }
+    }
+}
+
+// -------------------------------------------------------------------- goal
+
+@Composable
+fun GoalScreen(sessionId: String) {
+    val store = LocalApp.current.store
+    val set = rememberTextInput { text ->
+        store.act("设定目标") {
+            store.prompt(sessionId, "/goal $text")
+            store.toast("已发给会话")
+        }
+    }
+    Loaded("goal$sessionId", "目标", load = { store.api.post("/api/rpc/opencode-goal/view", jsonOf("input" to mapOf("sessionID" to sessionId))).path("output", "goal").obj ?: JsonObject(emptyMap()) }) { g, reload ->
+        fun act(op: String) = store.act("目标") {
+            store.api.post("/api/rpc/opencode-goal/act", jsonOf("input" to mapOf("sessionID" to sessionId, "op" to op)))
+            reload()
+        }
+        ListScreen { ctx ->
+            if (g.isEmpty()) {
+                item { Heading("目标", sub = "这个会话还没有设定长期目标", modifier = morph(ctx.spec)) }
+                item { Item("设定目标", sub = "让它朝一个目标持续工作", icon = Ic.Target, modifier = morph(ctx.spec)) { set("目标", null) } }
+            } else {
+                item { Heading("目标", sub = g["status"].text.ifEmpty { g["state"].text }, modifier = morph(ctx.spec)) }
+                item { Markdown(g["text"].text.ifEmpty { g["goal"].text.ifEmpty { g["title"].text.ifEmpty { prettyJson(g) } } }, Modifier.padding(horizontal = 4.dp)) }
+                val turns = g.path("budget", "turns").long
+                if (turns > 0) item { Item("回合预算", trailing = "${g.path("used", "turns").long} / $turns", icon = Ic.Gauge, tint = T.c.muted, modifier = morph(ctx.spec)) }
+                item { Item("接受", icon = Ic.Check, tint = T.c.green, modifier = morph(ctx.spec)) { act("accept") } }
+                item { Item("继续", icon = Ic.Play, modifier = morph(ctx.spec)) { act("resume") } }
+                item { Item("暂停", icon = Ic.Pause, tint = T.c.yellow, modifier = morph(ctx.spec)) { act("pause") } }
+                item { Item("清除目标", icon = Ic.Trash, tint = T.c.red, modifier = morph(ctx.spec)) { act("clear") } }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- controls
+
+@Composable
+fun ControlsScreen() {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    val targets = listOf("subagent" to "子代理", "research" to "研究", "reviewer" to "审查")
+    Loaded("controls", "辅助模型", load = {
+        val base = targets.map { (t, _) -> t to runCatching { store.api.post("/api/experimental/tui/controls", jsonOf("target" to t, "operation" to "read"))["value"].obj }.getOrNull() }.toMap()
+        val memory = runCatching { store.api.get("/watch/memory").obj }.getOrNull()
+        val models = store.api.data("/api/model").arr.mapNotNull { it.obj }.filter { it["enabled"].bool }
+        Triple(base, memory, models)
+    }) { (values, memory, models), reload ->
+        fun pickModel(apply: suspend (String?) -> Unit) {
+            nav.go("modelRef", ModelRefArgs(models) { ref -> nav.back(); store.act("设置模型") { apply(ref); reload() } })
+        }
+        ListScreen { ctx ->
+            item { Heading("辅助模型", sub = "这些角色各自使用的模型", modifier = morph(ctx.spec)) }
+            for ((t, label) in targets) {
+                val v = values[t]
+                item(key = t) {
+                    Item(label, sub = v["model"].text.ifEmpty { "跟随会话" }, icon = when (t) { "research" -> Ic.Globe; "reviewer" -> Ic.Eye; else -> Ic.Agent }, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) {
+                        pickModel { ref ->
+                            if (ref == null) store.api.post("/api/experimental/tui/controls", jsonOf("target" to t, "operation" to "clear-model"))
+                            else store.api.post("/api/experimental/tui/controls", jsonOf("target" to t, "operation" to "update", "model" to ref))
+                        }
+                    }
+                }
+                if (t == "reviewer") item(key = "$t-on") {
+                    Toggle("自动审查", v["enabled"].bool, morph(ctx.spec), icon = Ic.Eye) { on ->
+                        store.act("审查") { store.api.post("/api/experimental/tui/controls", jsonOf("target" to t, "operation" to "update", "enabled" to on)); reload() }
+                    }
+                }
+            }
+            if (memory != null) {
+                item { Section("记忆", morph(ctx.spec)) }
+                item {
+                    Item(
+                        "记忆模型", sub = memory["model"].text.ifEmpty { "跟随子代理" } + " · " + memory["status"].text, icon = Ic.Book,
+                        tint = if (memory["healthy"].bool) T.c.green else T.c.yellow, modifier = morph(ctx.spec),
+                    ) { store.toast("记忆模型在手表上只读；要改请在电脑上的 OpenCode 里改") }
+                }
+            }
+        }
+    }
+}
+
+class ModelRefArgs(val models: List<JsonObject>, val onPick: (String?) -> Unit)
+
+/** Picks a model as a "provider/model#variant" reference. */
+@Composable
+fun ModelRefScreen(args: ModelRefArgs) {
+    val nav = LocalNav.current
+    ListScreen { ctx ->
+        item { Heading("选择模型", modifier = morph(ctx.spec)) }
+        item { Item("跟随默认", icon = Ic.Undo, tint = T.c.muted, modifier = morph(ctx.spec)) { args.onPick(null) } }
+        for ((provider, list) in args.models.groupBy { it["providerID"].text }) {
+            item(key = "p$provider") { Section(provider, morph(ctx.spec)) }
+            items(list.size, key = { "m$provider${list[it]["id"].text}" }) { i ->
+                val m = list[i]
+                val variants = m["variants"].arr.map { it["id"].text }.filter { it.isNotEmpty() }
+                val ref = "$provider/${m["id"].text}"
+                Item(m["name"].text.ifEmpty { m["id"].text }, trailingIcon = if (variants.isNotEmpty()) Ic.Forward else null, modifier = morph(ctx.spec)) {
+                    if (variants.isEmpty()) args.onPick(ref)
+                    else nav.go("variants", VariantArgs(m["name"].text, variants, "") { v -> nav.back(); args.onPick(if (v.isEmpty()) ref else "$ref#$v") })
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------- files
+
+class BrowseArgs(val path: String, val pickDirectory: Boolean = false, val onPick: ((String) -> Unit)? = null)
+
+@Composable
+fun BrowseScreen(args: BrowseArgs) {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    Loaded("browse${args.path}", "文件", load = {
+        val r = store.api.get("/api/fs/list", mapOf("path" to args.path.ifEmpty { null }))
+        val base = r.path("location", "directory").text
+        base to r["data"].arr.mapNotNull { it.obj }
+    }) { (base, entries), _ ->
+        val here = args.path.ifEmpty { base }
+        val sorted = entries.sortedWith(compareBy({ it["type"].text != "directory" }, { it["path"].text.lowercase() })).filter { !args.pickDirectory || it["type"].text == "directory" }
+        ListScreen(
+            edgeLabel = if (args.pickDirectory) "用这个目录" else null, edgeIcon = if (args.pickDirectory) Ic.Check else null,
+            onEdge = if (args.pickDirectory) ({ args.onPick?.invoke(here) }) else null,
+        ) { ctx ->
+            item { Heading(here.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }, sub = shortPath(here), modifier = morph(ctx.spec)) }
+            if (here != "/") item { Item("上一级", icon = Ic.Up, tint = T.c.muted, modifier = morph(ctx.spec)) { nav.go("browse", BrowseArgs(here.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }, args.pickDirectory, args.onPick)) } }
+            items(sorted.size, key = { sorted[it]["path"].text }) { i ->
+                val e = sorted[i]
+                val rel = e["path"].text
+                val full = if (rel.startsWith("/")) rel.trimEnd('/') else (base.trimEnd('/') + "/" + rel).trimEnd('/')
+                val dir = e["type"].text == "directory"
+                Item(full.substringAfterLast('/'), icon = if (dir) Ic.Folder else if (isImageUri(full)) Ic.Image else Ic.File, tint = if (dir) T.c.blue else T.c.muted, trailingIcon = if (dir) Ic.Forward else null, maxTitleLines = 1, modifier = morph(ctx.spec)) {
+                    if (dir) nav.go("browse", BrowseArgs(full, args.pickDirectory, args.onPick))
+                    else nav.go("open", OpenArgs(full))
+                }
+            }
+            if (sorted.isEmpty()) item { Text("空目录", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(10.dp)) }
+        }
+    }
+}
+
+@Composable
+fun FileScreen(path: String) {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    Loaded("file$path", path.substringAfterLast('/'), load = { store.api.get("/api/fs/preview", mapOf("path" to path)).obj ?: JsonObject(emptyMap()) }) { f, _ ->
+        val content = f["content"].text
+        val md = path.endsWith(".md", true)
+        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Mic, onEdge = {
+            val args = ComposeArgs(null)
+            args.draft.files.add(path)
+            args.draft.directory = path.substringBeforeLast('/')
+            nav.go("compose", args)
+        }) { ctx ->
+            item { Heading(path.substringAfterLast('/'), sub = shortPath(path.substringBeforeLast('/')) + " · " + compactNumber(f["bytes"].long) + "B", modifier = morph(ctx.spec)) }
+            if (f["binary"].bool) item { Text("二进制文件，无法预览", style = T.t.small, color = T.c.muted, modifier = Modifier.padding(10.dp)) }
+            else {
+                val chunks = splitForList(content, 700)
+                items(chunks.size) { i -> if (md) Markdown(chunks[i], Modifier.padding(horizontal = 3.dp)) else CodeBlock(chunks[i]) }
+                if (f["truncated"].bool) item { Text("文件较大，只显示了开头", style = T.t.tiny, color = T.c.faint, modifier = Modifier.padding(8.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun VcsScreen() {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    var dir by remember { mutableStateOf(app.ui.directory) }
+    Loaded("vcs$dir", "改动", load = {
+        val info = store.api.data("/api/vcs", store.api.loc(dir.ifEmpty { null })).obj
+        val status = runCatching { store.api.data("/api/vcs/status", store.api.loc(dir.ifEmpty { null })).arr.mapNotNull { it.obj } }.getOrDefault(emptyList())
+        info to status
+    }) { (info, status), _ ->
+        ListScreen { ctx ->
+            val branch = info.path("branch", "name").text.ifEmpty { info.path("branch", "current").text }
+            item { Heading("Git 改动", sub = listOf(shortPath(dir).ifEmpty { "~" }, branch).filter { it.isNotEmpty() }.joinToString(" · "), modifier = morph(ctx.spec)) }
+            item { Item("换目录", icon = Ic.Folder, tint = T.c.muted, modifier = morph(ctx.spec)) { nav.go("directories", DirArgs("查看哪个项目", dir) { d -> dir = d; nav.back() }) } }
+            if (status.isEmpty()) item { Text(if (branch.isEmpty()) "这个目录不是 Git 仓库" else "工作区是干净的", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(10.dp)) }
+            else item { Item("查看全部差异", sub = "${status.size} 个文件", icon = Ic.Diff, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(directory = dir.ifEmpty { null })) } }
+            items(status.size, key = { status[it]["file"].text }) { i ->
+                val f = status[i]
+                Item(f["file"].text.substringAfterLast('/'), sub = f["file"].text, trailing = "+${f["additions"].long} −${f["deletions"].long}", icon = Ic.File, tint = when (f["status"].text) { "added" -> T.c.green; "deleted" -> T.c.red; else -> T.c.yellow }, maxTitleLines = 1, modifier = morph(ctx.spec))
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- settings
+
+@Composable
+fun SettingsScreen() {
+    val app = LocalApp.current
+    val ui = app.ui
+    val node by app.link.node.collectAsState()
+    var confirm by remember { mutableStateOf(false) }
+    ListScreen { ctx ->
+        item { Heading("设置", modifier = morph(ctx.spec)) }
+        item { Section("外观", morph(ctx.spec)) }
+        item { Item("强调色", sub = Accents[ui.accent.coerceIn(0, Accents.lastIndex)].first, icon = Ic.Eye, modifier = morph(ctx.spec)) { ui.accent = (ui.accent + 1) % Accents.size; ui.save() } }
+        item {
+            val steps = listOf(0.88f to "紧凑", 1f to "标准", 1.14f to "大", 1.3f to "特大")
+            val cur = steps.indexOfFirst { kotlin.math.abs(it.first - ui.textScale) < 0.02f }.coerceAtLeast(0)
+            Item("文字大小", sub = steps[cur].second, icon = Ic.Text, modifier = morph(ctx.spec)) { ui.textScale = steps[(cur + 1) % steps.size].first; ui.save() }
+        }
+        item { Section("行为", morph(ctx.spec)) }
+        item { Toggle("震动反馈", ui.haptics, morph(ctx.spec), icon = Ic.Bolt) { ui.haptics = it; ui.save() } }
+        item { Toggle("运行时保持亮屏", ui.keepAwake, morph(ctx.spec), icon = Ic.Eye, sub = "有会话在运行时屏幕不熄灭") { ui.keepAwake = it; ui.save() } }
+        item { Toggle("显示思考过程", ui.showThinking, morph(ctx.spec), icon = Ic.Thought) { ui.showThinking = it; ui.save() } }
+        item { Section("连接", morph(ctx.spec)) }
+        item { Item("电脑", sub = "${ui.targetName} · ${ui.targetHost}", icon = Ic.Computer, tint = T.c.green, modifier = morph(ctx.spec)) }
+        if (ui.mode == "tailscale") item { Item("Tailscale", sub = listOf(node.user, node.ip, if (node.relay.isNotEmpty()) "中继 ${node.relay}" else "").filter { it.isNotEmpty() }.joinToString(" · "), icon = Ic.Mesh, tint = T.c.green, modifier = morph(ctx.spec)) }
+        item { Item("换一台电脑", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { app.forgetTarget() } }
+        item { Item(if (ui.mode == "tailscale") "改用直连" else "改用 Tailscale", icon = Ic.Link, tint = T.c.muted, modifier = morph(ctx.spec)) { app.switchMode(if (ui.mode == "tailscale") "direct" else "tailscale") } }
+        if (ui.mode == "tailscale") item {
+            Item(if (confirm) "再点一次确认退出" else "退出 Tailscale 登录", icon = Ic.Power, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec)) {
+                if (!confirm) confirm = true else { app.link.logout(); app.forgetTarget() }
+            }
+        }
+        item { Section("关于", morph(ctx.spec)) }
+        item { Item("OpenCode Watch", sub = "版本 ${BuildConfig.VERSION_NAME} · 服务端 ${app.store.serverVersion.take(22)}", icon = Ic.Prompt, modifier = morph(ctx.spec)) }
+    }
+}

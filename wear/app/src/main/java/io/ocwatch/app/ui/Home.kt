@@ -1,0 +1,132 @@
+package io.ocwatch.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.Text
+import io.ocwatch.app.data.Conn
+import io.ocwatch.app.data.SessionInfo
+import io.ocwatch.app.net.get
+import io.ocwatch.app.net.text
+
+@Composable
+fun Home() {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+
+    val attention = store.sessions.filter { store.pendingFor(it.id) > 0 }
+    val orphanRequests = (store.permissions + store.forms).map { it["sessionID"].text }.distinct().filter { id -> store.sessions.none { it.id == id } }
+    val running = store.sessions.filter { store.busy.containsKey(it.id) && store.pendingFor(it.id) == 0 }
+    val rest = store.sessions.filter { it.parentId.isEmpty() && it !in attention && it !in running }
+
+    ListScreen(
+        overlay = { Bezel(busy = store.conn == Conn.Connecting, attention = attention.isNotEmpty() || orphanRequests.isNotEmpty(), track = false) },
+    ) { ctx ->
+        item {
+            Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Ic.Prompt, null, Modifier.size(17.dp), tint = T.c.accent)
+                    Spacer(Modifier.width(3.dp))
+                    Text("OpenCode", style = T.t.title, color = T.c.text)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(when (store.conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.yellow; else -> T.c.red }))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        when (store.conn) {
+                            Conn.Online -> store.hostName.ifEmpty { app.ui.targetName }
+                            Conn.Connecting -> store.connError.ifEmpty { "连接中…" }
+                            else -> store.connError.ifEmpty { "未连接" }
+                        },
+                        style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        item {
+            Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                RoundAction(Ic.Plus, label = "新会话", container = T.c.accent, tint = T.c.onAccent) { nav.go("compose", ComposeArgs(sessionId = null)) }
+                RoundAction(Ic.Stack, label = "工作台") { nav.go("workbench") }
+                RoundAction(Ic.Mesh, label = "更多") { nav.go("hub") }
+            }
+        }
+        if (attention.isNotEmpty() || orphanRequests.isNotEmpty()) {
+            item { Section("等你处理", morph(ctx.spec)) }
+            items(attention.size, key = { "a" + attention[it].id }) { i -> SessionRow(attention[i], morph(ctx.spec)) }
+            items(orphanRequests.size, key = { "o" + orphanRequests[it] }) { i ->
+                Item("待处理的请求", sub = orphanRequests[i].takeLast(8), icon = Ic.Shield, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", orphanRequests[i]) }
+            }
+        }
+        if (running.isNotEmpty()) {
+            item { Section("进行中", morph(ctx.spec)) }
+            items(running.size, key = { "r" + running[it].id }) { i -> SessionRow(running[i], morph(ctx.spec)) }
+        }
+        if (rest.isNotEmpty()) {
+            item { Section("最近", morph(ctx.spec)) }
+            items(rest.size, key = { "s" + rest[it].id }) { i -> SessionRow(rest[i], morph(ctx.spec)) }
+        }
+        if (store.sessionsLoaded && store.sessions.isEmpty()) item {
+            Text("还没有会话。按下方按钮开始。", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(16.dp))
+        }
+        if (!store.sessionsLoaded && store.conn != Conn.Offline) item { Dots(modifier = morph(ctx.spec).padding(12.dp)) }
+        if (store.sessionsCursor != null) item {
+            Item("更早的会话", icon = Ic.Clock, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act { store.moreSessions() } }
+        }
+        item { Item("搜索会话", icon = Ic.Search, tint = T.c.muted, modifier = morph(ctx.spec)) { nav.go("search") } }
+    }
+}
+
+@Composable
+fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    val pending = store.pendingFor(s.id)
+    val busy = store.busy.containsKey(s.id)
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(22.dp)).background(T.c.surface)
+            .clickable { Haptics.tick(ctx); nav.go("session", s.id) }.padding(start = 10.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+            when {
+                pending > 0 -> Icon(Ic.Shield, null, Modifier.size(17.dp), tint = T.c.yellow)
+                busy -> Dots(modifier = Modifier.size(20.dp, 6.dp))
+                s.outcome == "failed" -> Box(Modifier.size(7.dp).clip(CircleShape).background(T.c.red))
+                else -> Box(Modifier.size(7.dp).clip(CircleShape).background(T.c.line))
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(s.title.ifEmpty { "新会话" }, style = T.t.body.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val meta = listOf(
+                if (pending > 0) "等你确认" else if (busy) "运行中" else relativeTime(s.updated),
+                shortPath(s.directory),
+            ).filter { it.isNotEmpty() }.joinToString(" · ")
+            Text(meta, style = T.t.tiny, color = if (pending > 0) T.c.yellow else T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

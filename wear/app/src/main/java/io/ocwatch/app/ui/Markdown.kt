@@ -1,0 +1,533 @@
+package io.ocwatch.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.rotary.onRotaryScrollEvent
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.withLink
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.wear.compose.material3.Text
+
+sealed class MdBlock {
+    data class Para(val text: String) : MdBlock()
+    data class Head(val level: Int, val text: String) : MdBlock()
+    /** [piece]: 0 = a whole block, 1 = first piece, 2 = middle, 3 = last (long code is split so lists can recycle it). */
+    data class Code(val lang: String, val text: String, val piece: Int = 0) : MdBlock()
+    data class Image(val alt: String, val url: String) : MdBlock()
+    data class Bullet(val indent: Int, val marker: String, val text: String) : MdBlock()
+    data class Quote(val text: String) : MdBlock()
+    data class Table(val rows: List<List<String>>) : MdBlock()
+    data object Rule : MdBlock()
+}
+
+fun parseMarkdown(src: String): List<MdBlock> {
+    val out = ArrayList<MdBlock>()
+    val lines = src.replace("\r\n", "\n").split('\n')
+    var i = 0
+    val para = StringBuilder()
+    fun flush() {
+        if (para.isNotBlank()) out.add(MdBlock.Para(para.toString().trim()))
+        para.setLength(0)
+    }
+    while (i < lines.size) {
+        val line = lines[i]
+        val t = line.trim()
+        when {
+            t.startsWith("```") || t.startsWith("~~~") -> {
+                flush()
+                val fence = t.take(3)
+                val lang = t.drop(3).trim()
+                val code = StringBuilder()
+                i++
+                while (i < lines.size && !lines[i].trim().startsWith(fence)) {
+                    code.append(lines[i]).append('\n'); i++
+                }
+                out.add(MdBlock.Code(lang, code.toString().trimEnd('\n')))
+            }
+            t.startsWith("$$") -> {
+                flush()
+                val body = StringBuilder(t.removePrefix("$$"))
+                if (!t.removePrefix("$$").endsWith("$$") || t.length < 4) {
+                    i++
+                    while (i < lines.size && !lines[i].contains("$$")) {
+                        body.append('\n').append(lines[i]); i++
+                    }
+                    if (i < lines.size) body.append('\n').append(lines[i].substringBefore("$$"))
+                }
+                out.add(MdBlock.Code("math", texToUnicode(body.toString().removeSuffix("$$").trim())))
+            }
+            t.isEmpty() -> flush()
+            Regex("^!\\[[^\\]]*\\]\\([^)\\s]+\\)$").matches(t) -> {
+                flush()
+                out.add(MdBlock.Image(t.substringAfter("![").substringBefore("]"), t.substringAfterLast("(").removeSuffix(")")))
+            }
+            Regex("^#{1,6}\\s+.*").matches(t) -> {
+                flush()
+                val level = t.takeWhile { it == '#' }.length
+                out.add(MdBlock.Head(level, t.drop(level).trim().trimEnd('#').trim()))
+            }
+            Regex("^(-{3,}|\\*{3,}|_{3,})$").matches(t) -> { flush(); out.add(MdBlock.Rule) }
+            t.startsWith(">") -> {
+                flush()
+                val q = StringBuilder()
+                while (i < lines.size && lines[i].trim().startsWith(">")) {
+                    q.append(lines[i].trim().removePrefix(">").trim()).append('\n'); i++
+                }
+                i--
+                out.add(MdBlock.Quote(q.toString().trim()))
+            }
+            Regex("^\\s*([-*+]|\\d+[.)])\\s+.*").matches(line) -> {
+                flush()
+                val indent = line.takeWhile { it == ' ' || it == '\t' }.length / 2
+                val m = Regex("^\\s*([-*+]|\\d+[.)])\\s+(.*)").find(line)!!
+                val marker = m.groupValues[1].let { if (it.length == 1 && it[0] in "-*+") "•" else it }
+                var body = m.groupValues[2]
+                val box = Regex("^\\[([ xX])]\\s+(.*)").find(body)
+                val mk = if (box != null) { body = box.groupValues[2]; if (box.groupValues[1] == " ") "☐" else "☑" } else marker
+                out.add(MdBlock.Bullet(indent.coerceAtMost(3), mk, body))
+            }
+            t.startsWith("|") && i + 1 < lines.size && Regex("^\\|?\\s*:?-{2,}.*").matches(lines[i + 1].trim()) -> {
+                flush()
+                val rows = ArrayList<List<String>>()
+                while (i < lines.size && lines[i].trim().startsWith("|")) {
+                    val cells = lines[i].trim().trim('|').split('|').map { it.trim() }
+                    if (!cells.all { Regex("^:?-{2,}:?$").matches(it) }) rows.add(cells)
+                    i++
+                }
+                i--
+                out.add(MdBlock.Table(rows))
+            }
+            else -> {
+                if (para.isNotEmpty()) para.append(if (line.endsWith("  ")) '\n' else ' ')
+                para.append(t)
+            }
+        }
+        i++
+    }
+    flush()
+    return out
+}
+
+private val TEX = mapOf(
+    "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "epsilon" to "ε", "varepsilon" to "ε", "zeta" to "ζ", "eta" to "η",
+    "theta" to "θ", "iota" to "ι", "kappa" to "κ", "lambda" to "λ", "mu" to "μ", "nu" to "ν", "xi" to "ξ", "pi" to "π", "rho" to "ρ",
+    "sigma" to "σ", "tau" to "τ", "phi" to "φ", "varphi" to "φ", "chi" to "χ", "psi" to "ψ", "omega" to "ω", "Gamma" to "Γ", "Delta" to "Δ",
+    "Theta" to "Θ", "Lambda" to "Λ", "Xi" to "Ξ", "Pi" to "Π", "Sigma" to "Σ", "Phi" to "Φ", "Psi" to "Ψ", "Omega" to "Ω",
+    "times" to "×", "cdot" to "·", "div" to "÷", "pm" to "±", "mp" to "∓", "leq" to "≤", "le" to "≤", "geq" to "≥", "ge" to "≥", "neq" to "≠", "ne" to "≠",
+    "approx" to "≈", "equiv" to "≡", "sim" to "∼", "propto" to "∝", "infty" to "∞", "partial" to "∂", "nabla" to "∇", "sum" to "∑", "prod" to "∏",
+    "int" to "∫", "in" to "∈", "notin" to "∉", "subset" to "⊂", "subseteq" to "⊆", "cup" to "∪", "cap" to "∩", "forall" to "∀", "exists" to "∃",
+    "to" to "→", "rightarrow" to "→", "leftarrow" to "←", "Rightarrow" to "⇒", "Leftarrow" to "⇐", "leftrightarrow" to "↔", "mapsto" to "↦",
+    "ldots" to "…", "cdots" to "⋯", "dots" to "…", "quad" to "  ", "qquad" to "    ", "langle" to "⟨", "rangle" to "⟩", "ell" to "ℓ", "hbar" to "ℏ",
+    "mathbb{R}" to "ℝ", "mathbb{N}" to "ℕ", "mathbb{Z}" to "ℤ", "mathbb{Q}" to "ℚ", "mathbb{C}" to "ℂ", "top" to "⊤", "bot" to "⊥", "circ" to "∘",
+    "oplus" to "⊕", "otimes" to "⊗", "land" to "∧", "lor" to "∨", "neg" to "¬", "emptyset" to "∅", "angle" to "∠", "star" to "⋆", "ast" to "∗",
+    "left" to "", "right" to "", "big" to "", "Big" to "", "bigg" to "", ", " to " ", ";" to " ", "!" to "", "displaystyle" to "", "limits" to "",
+)
+private const val SUP_FROM = "0123456789+-=()niTxyabcdkm"
+private const val SUP_TO = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱᵀˣʸᵃᵇᶜᵈᵏᵐ"
+private const val SUB_FROM = "0123456789+-=()aeoxijkmnt"
+private const val SUB_TO = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼₖₘₙₜ"
+
+/** Readable plain-text form of TeX math: the watch has no room for 2-D typesetting. */
+fun texToUnicode(src: String): String {
+    var s = src
+    repeat(4) {
+        s = Regex("\\\\(?:d|t)?frac\\s*\\{([^{}]*)\\}\\s*\\{([^{}]*)\\}").replace(s) { m ->
+            val a = m.groupValues[1]; val b = m.groupValues[2]
+            (if (a.length > 1) "($a)" else a) + "/" + (if (b.length > 1) "($b)" else b)
+        }
+        s = Regex("\\\\sqrt\\s*\\{([^{}]*)\\}").replace(s) { "√(${it.groupValues[1]})" }
+        s = Regex("\\\\(?:text|mathrm|mathbf|mathit|operatorname|mathcal|boldsymbol|textbf|mathsf)\\s*\\{([^{}]*)\\}").replace(s) { it.groupValues[1] }
+        s = Regex("\\\\(?:hat|bar|vec|tilde|overline)\\s*\\{([^{}]*)\\}").replace(s) { it.groupValues[1] }
+    }
+    s = Regex("\\\\mathbb\\{([A-Z])\\}").replace(s) { TEX["mathbb{${it.groupValues[1]}}"] ?: it.groupValues[1] }
+    s = Regex("\\\\([A-Za-z]+)").replace(s) { m -> TEX[m.groupValues[1]] ?: m.groupValues[1] }
+    fun script(text: String, from: String, to: String, mark: Char): String {
+        val r = Regex("\\$mark(\\{([^{}]*)\\}|(.))")
+        return r.replace(text) { m ->
+            val body = m.groupValues[2].ifEmpty { m.groupValues[3] }
+            if (body.isNotEmpty() && body.all { it in from }) body.map { to[from.indexOf(it)] }.joinToString("")
+            else if (body.length == 1) "$mark$body" else "$mark($body)"
+        }
+    }
+    s = script(s, SUP_FROM, SUP_TO, '^')
+    s = script(s, SUB_FROM, SUB_TO, '_')
+    return s.replace("\\\\", "\n").replace("&", " ").replace("{", "").replace("}", "").replace("\\,", " ").replace("\\ ", " ").replace(Regex("[ \\t]+"), " ").trim()
+}
+
+/** Colours for inline Markdown. */
+class MdColors(val strong: Color, val emph: Color, val code: Color, val codeBg: Color, val link: Color, val math: Color)
+
+/** What happens when a link, URL or file path in text is tapped. */
+val LocalLinks = staticCompositionLocalOf<(String) -> Unit> { {} }
+
+private val URL_RE = Regex("https?://[^\\s<>\"'）)\\]】」，。；]+")
+private val PATH_RE = Regex("(?<![\\w/.~-])(?:~|/(?:home|tmp|etc|usr|var|opt|mnt|srv|root|data|media))(?:/[\\w.@+\\-]+)+(?::\\d+)?")
+private val CODE_PATH_RE = Regex("^(?:~/|\\.{0,2}/)?[\\w.@+\\-]+(?:/[\\w.@+\\-]+)*\\.[A-Za-z0-9]{1,8}(?::\\d+(?::\\d+)?)?$")
+
+/** A path-looking code span such as `src/app/Main.kt:42`. */
+fun looksLikePath(text: String): Boolean =
+    text.length in 3..200 && CODE_PATH_RE.matches(text) && (text.contains('/') || text.substringAfterLast('.').substringBefore(':').lowercase() in OPENABLE_EXT)
+
+val OPENABLE_EXT = setOf(
+    "md", "txt", "pdf", "ppt", "pptx", "doc", "docx", "xls", "xlsx", "csv", "tsv", "odt", "odp", "ods", "rtf", "png", "jpg", "jpeg", "webp", "gif", "svg", "bmp",
+    "json", "yaml", "yml", "toml", "kt", "kts", "java", "py", "ts", "tsx", "js", "jsx", "go", "rs", "c", "h", "cpp", "sh", "html", "css", "xml", "log", "sql", "ipynb", "tex",
+)
+
+fun inlineMarkdown(src: String, c: MdColors, onLink: ((String) -> Unit)? = null): AnnotatedString = buildAnnotatedString {
+    val linkStyle = SpanStyle(color = c.link, textDecoration = TextDecoration.Underline)
+    fun link(target: String, body: AnnotatedString.Builder.() -> Unit) {
+        if (onLink == null) withStyle(linkStyle) { body() }
+        else withLink(LinkAnnotation.Clickable(target, TextLinkStyles(linkStyle)) { onLink(target) }) { body() }
+    }
+    /** Plain text, with bare URLs and absolute file paths turned into links. */
+    fun plain(text: String) {
+        var pos = 0
+        val hits = (URL_RE.findAll(text) + PATH_RE.findAll(text)).sortedBy { it.range.first }.toList()
+        for (m in hits) {
+            if (m.range.first < pos) continue
+            append(text, pos, m.range.first)
+            val t = m.value.trimEnd('.', ',', ';', ':')
+            // A full path would fill the dial; show where it ends, keep the whole thing as the target.
+            val shown = if (t.startsWith("http")) t.removePrefix("https://").removePrefix("http://").let { if (it.length > 42) it.take(40) + "…" else it }
+            else t.split('/').filter { it.isNotEmpty() }.let { parts -> if (parts.size <= 2) t else "…/" + parts.takeLast(2).joinToString("/") }
+            link(t) { append(shown) }
+            pos = m.range.first + t.length
+        }
+        if (pos < text.length) append(text, pos, text.length)
+    }
+    var i = 0
+    val n = src.length
+    val buf = StringBuilder()
+    fun flush() { if (buf.isNotEmpty()) { plain(buf.toString()); buf.setLength(0) } }
+    fun matchAt(token: String) = src.startsWith(token, i)
+    while (i < n) {
+        val ch = src[i]
+        when {
+            ch == '\\' && i + 1 < n && src[i + 1] in "*_`[]()#$~" -> { buf.append(src[i + 1]); i += 2 }
+            ch == '`' -> {
+                val ticks = src.substring(i).takeWhile { it == '`' }.length
+                val end = src.indexOf("`".repeat(ticks), i + ticks)
+                if (end < 0) { buf.append(ch); i++ } else {
+                    flush()
+                    val body = src.substring(i + ticks, end)
+                    val style = SpanStyle(fontFamily = FontFamily.Monospace, color = c.code, background = c.codeBg, fontSize = 0.92.em)
+                    if (onLink != null && looksLikePath(body)) withLink(LinkAnnotation.Clickable(body, TextLinkStyles(style.copy(textDecoration = TextDecoration.Underline))) { onLink(body) }) { append(body) }
+                    else withStyle(style) { append(body) }
+                    i = end + ticks
+                }
+            }
+            matchAt("**") || matchAt("__") -> {
+                val tok = src.substring(i, i + 2)
+                val end = src.indexOf(tok, i + 2)
+                if (end < 0) { buf.append(tok); i += 2 } else {
+                    flush()
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = c.strong)) { append(inlineMarkdown(src.substring(i + 2, end), c, onLink)) }
+                    i = end + 2
+                }
+            }
+            matchAt("~~") -> {
+                val end = src.indexOf("~~", i + 2)
+                if (end < 0) { buf.append("~~"); i += 2 } else {
+                    flush()
+                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { append(src.substring(i + 2, end)) }
+                    i = end + 2
+                }
+            }
+            (ch == '*' || ch == '_') && i + 1 < n && !src[i + 1].isWhitespace() && (ch == '*' || i == 0 || !src[i - 1].isLetterOrDigit()) -> {
+                val end = src.indexOf(ch, i + 1)
+                if (end < 0 || end == i + 1 || (ch == '_' && end + 1 < n && src[end + 1].isLetterOrDigit())) { buf.append(ch); i++ } else {
+                    flush()
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = c.emph)) { append(inlineMarkdown(src.substring(i + 1, end), c, onLink)) }
+                    i = end + 1
+                }
+            }
+            ch == '$' && i + 1 < n && !src[i + 1].isWhitespace() && !src[i + 1].isDigit() -> {
+                val end = src.indexOf('$', i + 1)
+                if (end < 0 || end - i > 120 || src[end - 1].isWhitespace()) { buf.append(ch); i++ } else {
+                    flush()
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = c.math)) { append(texToUnicode(src.substring(i + 1, end))) }
+                    i = end + 1
+                }
+            }
+            ch == '[' -> {
+                val close = src.indexOf("](", i)
+                val end = if (close > 0) src.indexOf(')', close) else -1
+                if (close < 0 || end < 0 || src.substring(i, close).contains('\n')) { buf.append(ch); i++ } else {
+                    flush()
+                    val target = src.substring(close + 2, end).trim().substringBefore(" \"")
+                    link(target) { append(inlineMarkdown(src.substring(i + 1, close), MdColors(c.link, c.link, c.link, c.codeBg, c.link, c.link), null)) }
+                    i = end + 1
+                }
+            }
+            ch == '<' && (matchAt("<http://") || matchAt("<https://")) -> {
+                val end = src.indexOf('>', i)
+                if (end < 0) { buf.append(ch); i++ } else { flush(); val t = src.substring(i + 1, end); link(t) { append(t) }; i = end + 1 }
+            }
+            else -> { buf.append(ch); i++ }
+        }
+    }
+    flush()
+}
+
+@Composable
+fun mdColors(): MdColors = MdColors(T.c.mdStrong, T.c.mdEmph, T.c.mdCode, T.c.surfaceHi, T.c.mdLink, T.c.mdEmph)
+
+/** Markdown as blocks sized for a lazy list: long code is cut into pieces so each row stays light. */
+fun markdownBlocks(text: String): List<MdBlock> {
+    val out = ArrayList<MdBlock>()
+    for (b in parseMarkdown(text)) {
+        if (b is MdBlock.Code && b.lang != "math") {
+            val lines = b.text.split('\n')
+            if (lines.size > 16) {
+                val chunks = lines.chunked(12)
+                chunks.forEachIndexed { i, c -> out.add(MdBlock.Code(if (i == 0) b.lang else "", c.joinToString("\n"), if (i == 0) 1 else if (i == chunks.lastIndex) 3 else 2)) }
+                continue
+            }
+        }
+        out.add(b)
+    }
+    return out
+}
+
+@Composable
+fun Markdown(text: String, modifier: Modifier = Modifier, color: Color = T.c.text) {
+    val blocks = remember(text) { parseMarkdown(text) }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        for (b in blocks) MarkdownBlock(b, color = color)
+    }
+}
+
+/** One block of Markdown. Reading screens put each block in its own list row. */
+@Composable
+fun MarkdownBlock(b: MdBlock, modifier: Modifier = Modifier, color: Color = T.c.text) {
+    val mc = mdColors()
+    val onLink = LocalLinks.current
+    Box(modifier.fillMaxWidth()) {
+        when (b) {
+            is MdBlock.Para -> Text(inlineMarkdown(b.text, mc, onLink), style = T.t.body, color = color)
+            is MdBlock.Head -> Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (b.level <= 2) {
+                    Box(Modifier.width(3.dp).height(15.dp).clip(RoundedCornerShape(2.dp)).background(T.c.mdHeading))
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    inlineMarkdown(b.text, mc, onLink),
+                    style = if (b.level <= 2) T.t.title else T.t.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (b.level <= 3) T.c.mdHeading else color,
+                )
+            }
+            is MdBlock.Code -> CodeBlock(b.text, b.lang, piece = b.piece)
+            is MdBlock.Image -> {
+                val uri = if (b.url.startsWith("http")) "gw:/watch/web/image?size=660&url=" + java.net.URLEncoder.encode(b.url, "UTF-8") else b.url
+                Column {
+                    RemoteImage(uri, Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)), size = 900, scale = androidx.compose.ui.layout.ContentScale.FillWidth)
+                    if (b.alt.isNotBlank()) Text(b.alt, style = T.t.tiny, color = T.c.muted, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            }
+            is MdBlock.Bullet -> Row(Modifier.padding(start = (b.indent * 8).dp)) {
+                Text(b.marker, style = T.t.body.copy(fontWeight = FontWeight.Bold), color = if (b.marker == "☑") T.c.green else T.c.mdBullet, modifier = Modifier.width(if (b.marker.length > 1) 18.dp else 11.dp))
+                Text(inlineMarkdown(b.text, mc, onLink), style = T.t.body, color = color)
+            }
+            is MdBlock.Quote -> Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+                Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(T.c.mdQuote))
+                Text(inlineMarkdown(b.text, mc, onLink), style = T.t.body.copy(fontStyle = FontStyle.Italic), color = T.c.mdQuote.copy(alpha = 0.9f), modifier = Modifier.padding(start = 7.dp))
+            }
+            is MdBlock.Table -> TableBlock(b.rows)
+            MdBlock.Rule -> Box(Modifier.fillMaxWidth().padding(vertical = 3.dp).height(1.dp).background(T.c.line))
+        }
+    }
+}
+
+/** Adds Markdown to a reading list, one row per block, each following the curve of the dial. */
+fun androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope.markdownItems(key: String, blocks: List<MdBlock>, ctx: ListCtx) {
+    items(blocks.size, key = { "$key-$it" }) { i ->
+        val b = blocks[i]
+        // Pieces of one code block sit flush against each other; everything else keeps the list spacing.
+        MarkdownBlock(b, reading(ctx))
+    }
+}
+
+private fun cellWidth(text: String): Int = text.sumOf { ch -> (if (ch.code > 0x2E80) 2 else 1) as Int }
+
+/**
+ * A real grid: coloured header, ruled cells, striped rows. It scrolls sideways when it is wider
+ * than the dial, and a tap opens it full screen as one card per row, which is easier to read here.
+ */
+@Composable
+fun TableBlock(rows: List<List<String>>, modifier: Modifier = Modifier) {
+    if (rows.isEmpty()) return
+    val nav = LocalNav.current
+    val mc = mdColors()
+    val colCount = rows.maxOf { it.size }
+    val widths = remember(rows) { (0 until colCount).map { c -> rows.maxOf { cellWidth(stripInline(it.getOrNull(c) ?: "")) }.coerceIn(3, 22) } }
+    val unit = 5.9.dp * T.t.scale
+    Column(
+        modifier.clip(RoundedCornerShape(10.dp)).border(1.dp, T.c.line, RoundedCornerShape(10.dp)).clickable { nav.go("table", rows) }
+            .horizontalScroll(rememberScrollState()),
+    ) {
+        rows.forEachIndexed { r, row ->
+            Row(Modifier.background(if (r == 0) T.c.mdHeading.copy(alpha = 0.20f) else if (r % 2 == 0) T.c.surface else Color.Transparent).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+                for (cIdx in 0 until colCount) {
+                    if (cIdx > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(T.c.line))
+                    Text(
+                        inlineMarkdown(row.getOrNull(cIdx) ?: "", mc, null),
+                        style = T.t.small.copy(fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal),
+                        color = if (r == 0) T.c.mdHeading else if (cIdx == 0) T.c.text else T.c.text.copy(alpha = 0.88f),
+                        maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.width(unit * widths[cIdx] + 12.dp).padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            if (r < rows.lastIndex) Box(Modifier.fillMaxWidth().height(1.dp).background(T.c.line.copy(alpha = if (r == 0) 1f else 0.5f)))
+        }
+    }
+}
+
+fun stripInline(s: String): String = s.replace(Regex("[*_`~]"), "").replace(Regex("\\[([^\\]]*)\\]\\([^)]*\\)"), "$1")
+
+/** A table opened on its own: every row becomes a card with labelled values. */
+@Composable
+fun TableScreen(rows: List<List<String>>) {
+    val header = rows.firstOrNull() ?: emptyList()
+    val body = rows.drop(1)
+    val mc = mdColors()
+    val onLink = LocalLinks.current
+    ListScreen { ctx ->
+        item { Heading("表格", sub = "${body.size} 行 · ${header.size} 列", modifier = morph(ctx.spec)) }
+        items(body.size) { r ->
+            val row = body[r]
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).padding(horizontal = 11.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(inlineMarkdown(row.firstOrNull() ?: "", mc, onLink), style = T.t.body.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent)
+                for (cIdx in 1 until maxOf(header.size, row.size)) {
+                    val value = row.getOrNull(cIdx) ?: ""
+                    if (value.isBlank()) continue
+                    Row {
+                        Text(stripInline(header.getOrNull(cIdx) ?: "#${cIdx + 1}"), style = T.t.tiny, color = T.c.muted, modifier = Modifier.width(58.dp).padding(top = 2.dp), maxLines = 2)
+                        Text(inlineMarkdown(value, mc, onLink), style = T.t.small, color = T.c.text, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Code on a dial: lines wrap, because scrolling sideways inside a list that scrolls up and down is
+ * awkward on a watch. A tap opens the same code unwrapped, to pan and zoom freely.
+ */
+@Composable
+fun CodeBlock(code: String, lang: String = "", modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE, piece: Int = 0) {
+    val syntax = T.c.syntax
+    val nav = LocalNav.current
+    val shown = if (maxLines == Int.MAX_VALUE) code else code.lineSequence().take(maxLines).joinToString("\n")
+    val styled = remember(shown, lang, syntax) { if (lang == "math" || lang == "参数") AnnotatedString(shown) else highlightCode(shown, lang, syntax) }
+    val shape = when (piece) {
+        1 -> RoundedCornerShape(10.dp, 10.dp, 0.dp, 0.dp)
+        2 -> RoundedCornerShape(0.dp)
+        3 -> RoundedCornerShape(0.dp, 0.dp, 10.dp, 10.dp)
+        else -> RoundedCornerShape(10.dp)
+    }
+    Column(
+        modifier.fillMaxWidth().clip(shape).background(T.c.surface)
+            .then(if (lang != "math") Modifier.clickable { nav.go("code", CodeArgs(code, lang)) } else Modifier)
+            .padding(horizontal = 8.dp, vertical = if (piece == 2 || piece == 3) 1.dp else 6.dp),
+    ) {
+        if (lang.isNotEmpty() && lang != "math") Text(lang, style = T.t.tiny, color = T.c.faint)
+        Text(styled, style = if (lang == "math") T.t.mono else T.t.monoSmall, color = if (lang == "math") T.c.accent else T.c.text, softWrap = true)
+    }
+}
+
+class CodeArgs(val code: String, val lang: String)
+
+/** Code at its real width: drag to pan, turn the bezel to change the size. */
+@Composable
+fun CodeScreen(args: CodeArgs) {
+    val syntax = T.c.syntax
+    val styled = remember(args) { highlightCode(args.code.lineSequence().take(600).joinToString("\n"), args.lang, syntax) }
+    var size by remember { mutableFloatStateOf(9.5f) }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(T.c.bg)) {
+        Box(
+            Modifier.fillMaxSize()
+                .onRotaryScrollEvent { e -> size = (size + if (e.verticalScrollPixels > 0) 0.6f else -0.6f).coerceIn(6f, 18f); true }
+                .focusRequester(focus).focusable()
+                .verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())
+                .padding(start = 26.dp, end = 60.dp, top = 40.dp, bottom = 70.dp),
+        ) {
+            Text(styled, style = T.t.mono.copy(fontSize = size.sp, lineHeight = (size * 1.35f).sp), color = T.c.text, softWrap = false)
+        }
+        TopFade()
+        Text("拖动平移 · 转表圈调字号", style = T.t.tiny, color = T.c.faint, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+    }
+}
+
+/** Unified diff with coloured gutters; horizontally scrollable. */
+@Composable
+fun DiffBlock(diff: String, modifier: Modifier = Modifier, maxLines: Int = 400) {
+    val lines = remember(diff) { diff.lineSequence().filterNot { it.startsWith("diff --git") || it.startsWith("index ") }.take(maxLines).toList() }
+    val add = T.c.green; val del = T.c.red; val hunk = T.c.blue; val plain = T.c.muted; val head = T.c.accent
+    val styled = remember(lines) {
+        buildAnnotatedString {
+            lines.forEachIndexed { i, l ->
+                val color = when {
+                    l.startsWith("+++") || l.startsWith("---") -> head
+                    l.startsWith("@@") -> hunk
+                    l.startsWith("+") -> add
+                    l.startsWith("-") -> del
+                    else -> plain
+                }
+                val bg = when {
+                    l.startsWith("+++") || l.startsWith("---") -> Color.Transparent
+                    l.startsWith("+") -> add.copy(alpha = 0.10f)
+                    l.startsWith("-") -> del.copy(alpha = 0.10f)
+                    else -> Color.Transparent
+                }
+                withStyle(SpanStyle(color = color, background = bg)) { append(l) }
+                if (i < lines.lastIndex) append('\n')
+            }
+        }
+    }
+    Box(modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(T.c.surface).padding(horizontal = 8.dp, vertical = 6.dp)) {
+        Text(styled, style = T.t.monoSmall, softWrap = false, modifier = Modifier.horizontalScroll(rememberScrollState()))
+    }
+}

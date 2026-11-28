@@ -1,0 +1,606 @@
+package io.ocwatch.app.ui
+
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.DisposableEffect
+import android.graphics.BitmapFactory
+import android.util.Base64
+import android.util.LruCache
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.foundation.CurvedTextStyle
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.EdgeButton
+import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.TimeText
+import androidx.wear.compose.material3.lazy.rememberTransformationSpec
+import androidx.wear.compose.material3.timeTextCurvedText
+import androidx.wear.compose.material3.timeTextSeparator
+import io.ocwatch.app.App
+import io.ocwatch.app.data.Msg
+import io.ocwatch.app.data.Part
+import io.ocwatch.app.data.Transcript
+import io.ocwatch.app.net.arr
+import io.ocwatch.app.net.bool
+import io.ocwatch.app.net.get
+import io.ocwatch.app.net.long
+import io.ocwatch.app.net.obj
+import io.ocwatch.app.net.path
+import io.ocwatch.app.net.text
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+// ---------------------------------------------------------------- row model
+
+sealed class TRow(val key: String) {
+    class User(val msg: Msg) : TRow("u" + msg.id)
+    class Say(val msg: Msg, val part: Part, i: Int) : TRow("t" + msg.id + i)
+    class Block(val msg: Msg, val block: MdBlock, i: Int, n: Int) : TRow("b" + msg.id + i + "-" + n)
+    class Think(val msg: Msg, val part: Part, i: Int) : TRow("r" + msg.id + i)
+    class Tools(val msg: Msg, val parts: List<Part>, i: Int) : TRow("x" + msg.id + i)
+    class Note(val msg: Msg) : TRow("n" + msg.id)
+    class Failure(val msg: Msg) : TRow("e" + msg.id)
+}
+
+/** Parsed Markdown per text part, reparsed only when that part's text changes (it does on every streamed token). */
+private val blockCache = java.util.WeakHashMap<Part, Pair<String, List<MdBlock>>>()
+
+private fun blocksOf(p: Part): List<MdBlock> {
+    val text = p.text
+    blockCache[p]?.let { if (it.first == text) return it.second }
+    return markdownBlocks(text).also { blockCache[p] = text to it }
+}
+
+private fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean): List<TRow> {
+    val rows = ArrayList<TRow>()
+    for (m in t.items) {
+        when (m.type) {
+            "user" -> rows.add(TRow.User(m))
+            "assistant" -> {
+                var i = 0
+                val parts = m.parts
+                while (i < parts.size) {
+                    val p = parts[i]
+                    when (p.kind) {
+                        "text" -> if (p.text.isBlank()) { if (!p.done) rows.add(TRow.Say(m, p, i)) } else blocksOf(p).forEachIndexed { n, b -> rows.add(TRow.Block(m, b, i, n)) }
+                        "reasoning" -> if (showThinking || !p.done) rows.add(TRow.Think(m, p, i))
+                        "tool" -> {
+                            val start = i
+                            val group = ArrayList<Part>()
+                            while (i < parts.size && parts[i].kind == "tool") { group.add(parts[i]); i++ }
+                            i--
+                            rows.add(TRow.Tools(m, group, start))
+                        }
+                    }
+                    i++
+                }
+                if (m.json["error"].obj != null) rows.add(TRow.Failure(m))
+            }
+            "idle" -> if (m.json["outcome"].text != "succeeded") rows.add(TRow.Note(m))
+            "system" -> if (verbose) rows.add(TRow.Note(m))
+            else -> rows.add(TRow.Note(m))
+        }
+    }
+    return rows
+}
+
+// ------------------------------------------------------------------- screen
+
+/** Reading position per conversation; kept in memory and on disk so it outlives navigation and app restarts. */
+data class SessionView(
+    val follow: Boolean = true,
+    val key: String = "",
+    val offset: Int = 0,
+    val verbose: Boolean = false,
+    val expanded: androidx.compose.runtime.snapshots.SnapshotStateList<String> = mutableStateListOf(),
+)
+
+object SessionViews {
+    private val live = LinkedHashMap<String, SessionView>()
+    private const val KEEP = 60
+
+    private fun prefs(ctx: android.content.Context) = ctx.applicationContext.getSharedPreferences("session_views", android.content.Context.MODE_PRIVATE)
+
+    fun get(ctx: android.content.Context, id: String): SessionView = live[id] ?: run {
+        val raw = prefs(ctx).getString(id, null)
+        val parts = raw?.split('\u0001')
+        val v = if (parts != null && parts.size >= 3) SessionView(follow = parts[0] == "1", key = parts[1], offset = parts[2].toIntOrNull() ?: 0) else SessionView()
+        v.also { live[id] = it }
+    }
+
+    fun put(ctx: android.content.Context, id: String, v: SessionView) {
+        live.remove(id); live[id] = v
+        while (live.size > KEEP) live.remove(live.keys.first())
+        val p = prefs(ctx)
+        val e = p.edit().putString(id, listOf(if (v.follow) "1" else "0", v.key, v.offset.toString()).joinToString("\u0001"))
+        // Forget the oldest conversations so the file stays small.
+        val all = p.all.keys
+        if (all.size > KEEP) all.filter { it !in live.keys }.take(all.size - KEEP).forEach { e.remove(it) }
+        e.apply()
+    }
+}
+
+@Composable
+fun SessionScreen(sessionId: String) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val t = remember(sessionId) { store.transcript(sessionId) }
+    val info = store.session(sessionId)
+    val busy = store.busy.containsKey(sessionId)
+    val permission = store.permissions.firstOrNull { it["sessionID"].text == sessionId }
+    val form = store.forms.firstOrNull { it["sessionID"].text == sessionId }
+    val state = rememberTransformingLazyColumnState()
+    val spec = rememberTransformationSpec()
+    // Where the wearer was reading, kept per conversation: coming back from a link, a file or the terminal,
+    // or opening the conversation again later, continues from the same place instead of jumping to the end.
+    val view = remember(sessionId) { SessionViews.get(ctx, sessionId) }
+    var verbose by remember { mutableStateOf(view.verbose) }
+    val expanded = view.expanded
+
+    LaunchedEffect(sessionId) { store.loadTranscript(t) }
+
+    val rows by remember(t) { derivedStateOf { buildRows(t, app.ui.showThinking, verbose) } }
+
+    // Follow the newest content only while the wearer is at the end of the transcript.
+    var follow by remember { mutableStateOf(view.follow) }
+    // Saveable, so true when this page is returned to from another one: the list then kept its own place.
+    var placed by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var restored by remember { mutableStateOf(view.follow || placed) }
+    fun saveView() {
+        val i = state.anchorItemIndex
+        val key = if (i >= 1 && i <= rows.size) rows[i - 1].key else if (i == 0) "head" else ""
+        SessionViews.put(ctx, sessionId, view.copy(follow = follow, key = key, offset = state.anchorItemScrollOffset, verbose = verbose))
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { state.isScrollInProgress to (state.layoutInfo.visibleItems.lastOrNull()?.index ?: -1) }.collectLatest { (scrolling, last) ->
+            if (scrolling && last >= 0) follow = last >= state.layoutInfo.totalItemsCount - 2
+            if (!scrolling && restored) saveView()
+        }
+    }
+    DisposableEffect(sessionId) { onDispose { if (restored) saveView() } }
+    // Opening the conversation again: go back to the row that was being read, fetching older pages if it is in one.
+    LaunchedEffect(t.loaded) {
+        if (!t.loaded || restored) return@LaunchedEffect
+        fun find() = if (view.key == "head") 0 else rows.indexOfFirst { it.key == view.key }.let { if (it < 0) -1 else it + 1 }
+        var idx = find()
+        var tries = 0
+        while (idx < 0 && view.key.isNotEmpty() && t.olderCursor != null && tries++ < 6) {
+            runCatching { store.loadOlder(t) }
+            idx = find()
+        }
+        if (idx >= 0) runCatching { state.scrollToItem(idx, view.offset) }
+        else { follow = true; runCatching { state.scrollToItem(rows.size + 1) } }
+        placed = true
+        restored = true
+    }
+    LaunchedEffect(t.loaded, rows.size, restored) {
+        if (t.loaded && restored && follow) runCatching { state.scrollToItem(rows.size + 1) }
+        if (restored) placed = true
+    }
+    LaunchedEffect(t) {
+        snapshotFlow { t.items.lastOrNull()?.parts?.lastOrNull()?.let { it.text.length + it.inputText.length } ?: 0 }.collectLatest {
+            if (follow && restored && t.loaded) runCatching { state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
+        }
+    }
+
+    val title = info?.title?.ifEmpty { "新会话" } ?: "会话"
+    val linkBase = info?.directory?.ifEmpty { null }
+    androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { target -> openLink(app, nav, target, linkBase) }) {
+    Box(Modifier.fillMaxSize().background(T.c.bg)) {
+        ScreenScaffold(
+            scrollState = state,
+            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 30.dp),
+            timeText = {},
+            edgeButton = {
+                EdgeButton(
+                    onClick = {
+                        Haptics.click(ctx)
+                        if (busy) store.act("停止") { store.interrupt(sessionId) } else nav.go("compose", ComposeArgs(sessionId))
+                    },
+                    buttonSize = EdgeButtonSize.Small,
+                    colors = if (busy) ButtonDefaults.buttonColors(containerColor = T.c.red, contentColor = Color(0xFF2A0B0E))
+                    else ButtonDefaults.buttonColors(containerColor = T.c.accent, contentColor = T.c.onAccent),
+                ) {
+                    Icon(if (busy) Ic.Stop else Ic.Mic, null, Modifier.size(18.dp), tint = if (busy) Color(0xFF2A0B0E) else T.c.onAccent)
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (busy) "停止" else "回复", style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = if (busy) Color(0xFF2A0B0E) else T.c.onAccent)
+                }
+            },
+        ) { padding ->
+            TransformingLazyColumn(
+                state = state, contentPadding = padding, modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(7.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                item(key = "head") {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(title, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 14.dp))
+                        Text(shortPath(info?.directory ?: ""), style = T.t.tiny, color = T.c.muted, maxLines = 1)
+                        if (t.olderCursor != null) {
+                            Spacer(Modifier.height(5.dp))
+                            PillButton(if (t.loading) "载入中…" else "更早的消息", primary = false, icon = Ic.Up) { scope.launch { store.loadOlder(t) } }
+                        }
+                        if (!t.loaded && t.error.isEmpty()) { Spacer(Modifier.height(8.dp)); Dots() }
+                        if (t.error.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(t.error, style = T.t.small, color = T.c.red, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(4.dp))
+                            PillButton("重试", primary = false, icon = Ic.Refresh) { scope.launch { store.loadTranscript(t, force = true) } }
+                        }
+                    }
+                }
+                items(rows.size, key = { rows[it].key }) { i ->
+                    // Every row follows the curve of the dial: it shrinks and fades towards the top and bottom edge
+                    // instead of being cut off by it.
+                    Box(morph(spec)) {
+                    when (val r = rows[i]) {
+                        is TRow.User -> UserBubble(r.msg) { nav.go("message", MessageArgs(sessionId, r.msg)) }
+                        is TRow.Block -> MarkdownBlock(r.block, Modifier.padding(horizontal = 4.dp))
+                        is TRow.Say -> AssistantText(r.part)
+                        is TRow.Think -> ThinkRow(r.part, expanded.contains(r.key)) { if (!expanded.remove(r.key)) expanded.add(r.key) }
+                        is TRow.Tools -> ToolGroup(r, expanded.contains(r.key), onToggle = { if (!expanded.remove(r.key)) expanded.add(r.key) }) { p -> nav.go("tool", p) }
+                        is TRow.Note -> NoteRow(r.msg) { nav.go("note", r.msg) }
+                        is TRow.Failure -> ErrorCard(r.msg.json.path("error", "message").text.ifEmpty { "模型请求失败" })
+                    }
+                    }
+                }
+                item(key = "foot") {
+                    SessionFooter(sessionId, t, busy, onMenu = { nav.go("sessionMenu", sessionId) }, onVerbose = { verbose = !verbose }, verbose = verbose)
+                }
+            }
+        }
+        val usage = if (t.contextWindow > 0) t.contextUsed.toFloat() / t.contextWindow else 0f
+        TopFade()
+        SessionTitle(title)
+        Bezel(progress = usage, busy = busy, attention = permission != null || form != null)
+        // Reading further up while new content arrives: one tap back to the latest.
+        if (!follow && restored && state.canScrollForward && permission == null && form == null) Box(
+            Modifier.align(Alignment.BottomCenter).offset(x = 56.dp).padding(bottom = 26.dp).size(30.dp).clip(CircleShape).background(T.c.surfaceHi)
+                .clickable { Haptics.tick(ctx); follow = true; scope.launch { runCatching { state.animateScrollToItem(rows.size + 1) } } },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Ic.ArrowDown, "回到最新", Modifier.size(16.dp), tint = T.c.accent) }
+        if (permission != null) PermissionSheet(permission)
+        else if (form != null) FormSheet(form)
+    }
+    }
+}
+
+/** Session title and the time, curved along the top of the dial. */
+@Composable
+private fun SessionTitle(title: String) {
+    val style = CurvedTextStyle(T.t.tiny)
+    val accent = T.c.accent
+    TimeText { time ->
+        timeTextCurvedText(title.take(9) + if (title.length > 9) "…" else "", style.copy(color = accent))
+        timeTextSeparator(style)
+        timeTextCurvedText(time, style)
+    }
+}
+
+@Composable
+private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMenu: () -> Unit, onVerbose: () -> Unit, verbose: Boolean) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    val info = store.session(sessionId)
+    Column(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (busy) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Dots()
+                Spacer(Modifier.width(6.dp))
+                Text(t.queue.ifEmpty { "运行中" }, style = T.t.tiny, color = T.c.accent)
+            }
+            Spacer(Modifier.height(5.dp))
+        }
+        if (t.inbox.isNotEmpty()) {
+            Tag("${t.inbox.size} 条指令排队中", T.c.blue, Modifier.clickable { nav.go("queue", sessionId) })
+            Spacer(Modifier.height(5.dp))
+        }
+        // Shortcuts only for what is not already in reach: Reply/Stop is the edge button, model and the rest live in 选项.
+        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            RoundAction(Ic.Sliders, size = 34.dp, label = "选项", onClick = onMenu)
+            RoundAction(Ic.Stack, size = 34.dp, label = "工作台") { nav.go("workbench", sessionId) }
+            if (busy) RoundAction(Ic.Keyboard, size = 34.dp, label = "插话", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", ComposeArgs(sessionId)) }
+        }
+        Spacer(Modifier.height(4.dp))
+        val model = info?.modelId.orEmpty()
+        val line = listOf(model, info?.variant.orEmpty(), info?.agent.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
+        if (line.isNotEmpty()) Text(line, style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 20.dp))
+        if (t.contextWindow > 0) Text(
+            "上下文 ${compactNumber(t.contextUsed)} / ${compactNumber(t.contextWindow)}", style = T.t.tiny, color = T.c.faint, maxLines = 1,
+            modifier = Modifier.clickable { nav.go("context", sessionId) },
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+// -------------------------------------------------------------------- rows
+
+@Composable
+private fun UserBubble(msg: Msg, onClick: () -> Unit) {
+    val j = msg.json
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Column(
+            Modifier.widthIn(max = 168.dp).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp)).background(T.c.accentDim.copy(alpha = 0.7f))
+                .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            // A long instruction is folded: the transcript is for reading the answer; tap to see all of it.
+            Text(j["text"].text, style = T.t.body, color = T.c.text, maxLines = 7, overflow = TextOverflow.Ellipsis)
+            val files = j["files"].arr
+            for (f in files) {
+                val uri = f["uri"].text
+                if (isImageUri(uri, f["mime"].text)) RemoteImage(uri, Modifier.padding(top = 4.dp).fillMaxWidth().heightIn(max = 110.dp).clip(RoundedCornerShape(8.dp)))
+                else Tag("@" + (f["name"].text.ifEmpty { uri.substringAfterLast('/') }), T.c.blue, Modifier.padding(top = 3.dp))
+            }
+            for (a in j["agents"].arr) Tag("@" + a["name"].text, T.c.purple, Modifier.padding(top = 3.dp))
+            for (s in j["skills"].arr) Tag("/" + s["id"].text.ifEmpty { s["name"].text }, T.c.cyan, Modifier.padding(top = 3.dp))
+        }
+    }
+}
+
+@Composable
+private fun AssistantText(part: Part) {
+    Column(Modifier.fillMaxWidth()) {
+        if (part.text.isEmpty() && !part.done) Dots(modifier = Modifier.padding(vertical = 4.dp))
+        else Markdown(part.text)
+    }
+}
+
+@Composable
+private fun ThinkRow(part: Part, open: Boolean, onToggle: () -> Unit) {
+    val secs = if (part.ended > part.started && part.started > 0) (part.ended - part.started) / 1000 else 0
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onToggle).padding(vertical = 2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Ic.Thought, null, Modifier.size(13.dp), tint = T.c.purple)
+            Spacer(Modifier.width(5.dp))
+            Text(if (!part.done) "思考中" else if (secs > 0) "思考了 ${secs} 秒" else "思考", style = T.t.tiny, color = T.c.purple)
+            if (!part.done) { Spacer(Modifier.width(6.dp)); Dots(T.c.purple) }
+        }
+        if (open || !part.done) {
+            val text = if (open) part.text else part.text.takeLast(160).let { if (part.text.length > 160) "…$it" else it }
+            if (text.isNotBlank()) Text(text.trim(), style = T.t.small.copy(fontStyle = FontStyle.Italic), color = T.c.muted, modifier = Modifier.padding(start = 18.dp, top = 2.dp))
+        }
+    }
+}
+
+data class ToolLook(val icon: ImageVector, val label: String, val detail: String)
+
+fun toolLook(p: Part): ToolLook {
+    val input = p.input.obj
+    fun arg(vararg keys: String): String {
+        for (k in keys) {
+            val v = input?.get(k)
+            if (v is JsonPrimitive && v.content.isNotBlank()) return v.content
+        }
+        return ""
+    }
+    val n = p.name
+    val file = arg("filePath", "file_path", "path", "file").let { shortPath(it) }
+    return when {
+        n == "shell" || n == "bash" -> ToolLook(Ic.Terminal, "终端", arg("command", "description"))
+        n == "read" -> ToolLook(Ic.File, "读取", file)
+        n == "write" -> ToolLook(Ic.Pencil, "写入", file)
+        n == "edit" || n == "multiedit" -> ToolLook(Ic.Pencil, "编辑", file)
+        n == "patch" || n == "apply_patch" -> ToolLook(Ic.Diff, "补丁", file.ifEmpty { arg("description") })
+        n == "glob" -> ToolLook(Ic.Search, "查找文件", arg("pattern"))
+        n == "grep" -> ToolLook(Ic.Search, "搜索", arg("pattern", "query"))
+        n == "webfetch" -> ToolLook(Ic.Globe, "抓取网页", arg("url").removePrefix("https://"))
+        n == "websearch" -> ToolLook(Ic.Globe, "网络搜索", arg("query"))
+        n == "task" || n == "subagent" -> ToolLook(Ic.Agent, "子代理", arg("description", "prompt", "agent"))
+        n == "execute" -> ToolLook(Ic.Bolt, "执行", arg("description", "title").ifEmpty { arg("code").lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty() })
+        n == "question" -> ToolLook(Ic.Form, "提问", arg("title", "question"))
+        n == "next_step" -> ToolLook(Ic.Forward, "下一步", arg("title", "summary"))
+        n == "skill" -> ToolLook(Ic.Book, "技能", arg("name", "skill"))
+        n == "review" -> ToolLook(Ic.Eye, "审查", arg("title", "description"))
+        n.startsWith("todo") -> ToolLook(Ic.Check, "待办", "")
+        n.startsWith("trace_") -> ToolLook(Ic.Target, "Trace", n.removePrefix("trace_"))
+        n.startsWith("kernel_") -> ToolLook(Ic.Stack, "Kernel", n.removePrefix("kernel_"))
+        n.startsWith("engineering_memory") -> ToolLook(Ic.Book, "记忆", arg("query", "text"))
+        n.startsWith("deep-research") -> ToolLook(Ic.Globe, "深度研究", arg("query", "topic", "question"))
+        n.startsWith("supertask") || n.startsWith("supervisor") -> ToolLook(Ic.Stack, "任务", n.substringAfter('_'))
+        else -> ToolLook(Ic.Wrench, n.replace('_', ' '), arg("description", "title", "query", "command", "path", "url", "name"))
+    }
+}
+
+@Composable
+private fun ToolGroup(row: TRow.Tools, open: Boolean, onToggle: () -> Unit, onOpen: (Part) -> Unit) {
+    val parts = row.parts
+    val collapse = parts.size > 3 && !open && parts.all { it.done }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        if (collapse) {
+            val failed = parts.count { it.status == "error" }
+            val kinds = parts.groupingBy { toolLook(it).label }.eachCount().entries.sortedByDescending { it.value }.take(3).joinToString(" ") { "${it.key}×${it.value}" }
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).clickable(onClick = onToggle).padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Ic.Wrench, null, Modifier.size(14.dp), tint = if (failed > 0) T.c.red else T.c.muted)
+                Spacer(Modifier.width(7.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("${parts.size} 次工具调用" + if (failed > 0) " · $failed 失败" else "", style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1)
+                    Text(kinds, style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Icon(Ic.Down, null, Modifier.size(13.dp), tint = T.c.faint)
+            }
+        } else {
+            for (p in parts) ToolLine(p) { onOpen(p) }
+            if (parts.size > 3 && parts.all { it.done }) Text("收起", style = T.t.tiny, color = T.c.faint, modifier = Modifier.align(Alignment.CenterHorizontally).clickable(onClick = onToggle).padding(4.dp))
+        }
+    }
+}
+
+@Composable
+private fun ToolLine(p: Part, onClick: () -> Unit) {
+    val look = toolLook(p)
+    val color = when (p.status) { "error" -> T.c.red; "completed" -> T.c.muted; else -> T.c.accent }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(look.icon, null, Modifier.size(14.dp), tint = color)
+            Spacer(Modifier.width(7.dp))
+            Text(look.label, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = if (p.status == "error") T.c.red else T.c.text, maxLines = 1)
+            Spacer(Modifier.width(6.dp))
+            Text(look.detail.replace('\n', ' '), style = T.t.monoSmall, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (!p.done) { Spacer(Modifier.width(5.dp)); Dots() }
+        }
+        val images = p.content.filter { it["type"].text == "file" && isImageUri(it["uri"].text, it["mime"].text) }
+        for (img in images.take(2)) {
+            RemoteImage(img["uri"].text, Modifier.padding(top = 5.dp).fillMaxWidth().heightIn(max = 120.dp).clip(RoundedCornerShape(8.dp)))
+        }
+        if (p.status == "error" && p.error.isNotEmpty()) Text(p.error, style = T.t.tiny, color = T.c.red, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
+@Composable
+private fun NoteRow(msg: Msg, onClick: () -> Unit) {
+    val j = msg.json
+    val (icon, text, color) = when (msg.type) {
+        "model-switched" -> Triple(Ic.Model, "模型 → " + j.path("model", "id").text + j.path("model", "variant").text.let { if (it.isEmpty()) "" else " · $it" }, T.c.muted)
+        "agent-switched" -> Triple(Ic.Agent, "代理 → " + j["agent"].text, T.c.muted)
+        "location-switched" -> Triple(Ic.Folder, "目录 → " + shortPath(j.path("location", "directory").text), T.c.muted)
+        "context-compressed" -> Triple(Ic.Compact, "上下文已压缩" + j["contextTokens"].long.let { if (it > 0) " · ${compactNumber(it)}" else "" }, T.c.muted)
+        "compaction" -> Triple(Ic.Compact, when (j["status"].text) { "running" -> "正在压缩上下文…"; "failed" -> "压缩失败"; else -> "已压缩上下文" }, T.c.muted)
+        "idle" -> Triple(Ic.Warn, if (j["outcome"].text == "interrupted") "已停止" else j.path("error", "message").text.ifEmpty { "任务失败" }, if (j["outcome"].text == "interrupted") T.c.muted else T.c.red)
+        "shell" -> Triple(Ic.Terminal, "! " + j["command"].text, T.c.cyan)
+        "synthetic" -> Triple(Ic.Info, j["description"].text.ifEmpty { "系统注入" }, T.c.faint)
+        "skill" -> Triple(Ic.Book, "技能 " + j["name"].text, T.c.cyan)
+        "system" -> Triple(Ic.Info, j["description"].text.ifEmpty { j.path("metadata", "notice").text.ifEmpty { "系统消息" } }, T.c.faint)
+        else -> Triple(Ic.Info, msg.type, T.c.faint)
+    }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, null, Modifier.size(12.dp), tint = color)
+        Spacer(Modifier.width(5.dp))
+        Text(text, style = T.t.tiny, color = color, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun ErrorCard(text: String) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF2A1215)).border(1.dp, T.c.red.copy(alpha = 0.4f), RoundedCornerShape(12.dp)).padding(8.dp)) {
+        Icon(Ic.Warn, null, Modifier.size(14.dp), tint = T.c.red)
+        Spacer(Modifier.width(6.dp))
+        Text(text, style = T.t.small, color = T.c.text, maxLines = 6, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// ------------------------------------------------------------------ images
+
+fun isImageUri(uri: String, mime: String = ""): Boolean {
+    if (mime.startsWith("image/")) return true
+    if (uri.startsWith("data:image/")) return true
+    val p = uri.substringBefore('?').lowercase()
+    return p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") || p.endsWith(".webp") || p.endsWith(".gif") || p.endsWith(".bmp")
+}
+
+/** Decoded pictures, bounded by memory rather than count: a document page is far larger than a thumbnail. */
+private val imageCache = object : LruCache<String, ImageBitmap>(28 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
+}
+
+suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? = withContext(Dispatchers.IO) {
+    val key = if (uri.length > 200) uri.hashCode().toString() + uri.length else uri
+    imageCache.get("$key@$size")?.let { return@withContext it }
+    val bytes: ByteArray? = runCatching {
+        when {
+            uri.startsWith("data:") -> {
+                val raw = Base64.decode(uri.substringAfter("base64,", ""), Base64.DEFAULT)
+                // Large screenshots are downscaled on the PC: cheaper than decoding megapixels on the watch.
+                if (raw.size > 400_000) app.api.postBytes("/watch/thumb", raw, mapOf("size" to size.toString())) else raw
+            }
+            // A picture the gateway serves directly, e.g. a workbench page: "gw:/watch/wb/page?..."
+            uri.startsWith("gw:") -> app.api.bytes(uri.removePrefix("gw:"))
+            uri.startsWith("file://") || uri.startsWith("/") -> app.api.bytes("/watch/thumb", mapOf("path" to uri.removePrefix("file://"), "size" to size.toString()))
+            else -> null
+        }
+    }.getOrNull()
+    val bmp = bytes?.let {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(it, 0, it.size, opts)
+        var sample = 1
+        while (opts.outWidth / sample > size * 2 || opts.outHeight / sample > size * 2) sample *= 2
+        BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }?.asImageBitmap()
+    if (bmp != null) imageCache.put("$key@$size", bmp)
+    bmp
+}
+
+@Composable
+fun RemoteImage(uri: String, modifier: Modifier = Modifier, size: Int = 420, scale: ContentScale = ContentScale.Fit, zoomUri: String? = null) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, size) }
+    val b = bmp
+    if (b != null) Image(b, null, modifier.clickable { nav.go("image", zoomUri ?: uri) }, contentScale = scale)
+    else Box(modifier.height(40.dp).background(T.c.surfaceHi), contentAlignment = Alignment.Center) { Icon(Ic.Image, null, Modifier.size(16.dp), tint = T.c.faint) }
+}
+
+// -------------------------------------------------------- pretty JSON text
+
+fun prettyJson(e: JsonElement?, indent: String = ""): String = when (e) {
+    null, is JsonNull -> "null"
+    is JsonPrimitive -> if (e.isString) e.content else e.content
+    is JsonArray -> if (e.isEmpty()) "[]" else e.joinToString("\n") { "$indent- " + prettyJson(it, "$indent  ").trimStart() }
+    is JsonObject -> if (e.isEmpty()) "{}" else e.entries.joinToString("\n") { (k, v) ->
+        if (v is JsonPrimitive || (v is JsonArray && v.isEmpty()) || (v is JsonObject && v.isEmpty())) "$indent$k: ${prettyJson(v)}"
+        else "$indent$k:\n" + prettyJson(v, "$indent  ")
+    }
+}

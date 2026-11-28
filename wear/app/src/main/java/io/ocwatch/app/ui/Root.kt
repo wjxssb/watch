@@ -1,0 +1,177 @@
+package io.ocwatch.app.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.navigation.NavHostController
+import androidx.wear.compose.material3.AppScaffold
+import androidx.compose.ui.platform.LocalView
+import androidx.wear.compose.navigation.SwipeDismissableNavHost
+import androidx.wear.compose.navigation.composable
+import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
+import io.ocwatch.app.App
+import io.ocwatch.app.data.Store
+
+/** Navigation with in-memory arguments: detail screens receive live objects, not strings. */
+class Nav(private val controller: NavHostController) {
+    private val args = HashMap<String, Any?>()
+    private var seq = 0
+
+    fun go(route: String, arg: Any? = null) {
+        val key = "a${seq++}"
+        args[key] = arg
+        controller.navigate("$route/$key") { launchSingleTop = false }
+    }
+
+    fun back() {
+        controller.popBackStack()
+    }
+
+    fun home() {
+        var guard = 0
+        while (controller.previousBackStackEntry != null && guard++ < 50) controller.popBackStack()
+    }
+
+    fun raw(key: String?): Any? = args[key]
+
+    /** The argument for a screen, or null when it is missing or of another type. */
+    inline fun <reified A> arg(key: String?): A? = raw(key) as? A
+}
+
+val LocalNav = staticCompositionLocalOf<Nav> { error("no nav") }
+val LocalApp = staticCompositionLocalOf<App> { error("no app") }
+
+@Composable
+fun Root(app: App) {
+    val ui = app.ui
+    OcwTheme(ui.accent, ui.textScale) {
+        CompositionLocalProvider(LocalApp provides app) {
+            AppScaffold {
+                Box(Modifier.fillMaxSize()) {
+                    Gate(app) { Main(app) }
+                    var toast by remember { mutableStateOf<String?>(null) }
+                    LaunchedEffect(Unit) { app.store.toasts.collect { toast = it } }
+                    ToastHost(toast) { toast = null }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Main(app: App) {
+    val store = app.store
+    val controller = rememberSwipeDismissableNavController()
+    val nav = remember(controller) { Nav(controller) }
+    val ctx = LocalContext.current
+
+    DisposableEffect(Unit) {
+        store.connect()
+        onDispose { }
+    }
+    LaunchedEffect(Unit) {
+        store.alerts.collect { a ->
+            when (a) {
+                is Store.Alert.Permission, is Store.Alert.Form -> Haptics.attention(ctx)
+                is Store.Alert.Finished -> if (a.ok) Haptics.done(ctx) else Haptics.fail(ctx)
+            }
+        }
+    }
+    val view = LocalView.current
+    val awake = app.ui.keepAwake && store.busy.isNotEmpty()
+    DisposableEffect(awake) {
+        view.keepScreenOn = awake
+        onDispose { view.keepScreenOn = false }
+    }
+
+    LaunchedEffect(app.pendingRoute.value) {
+        val (route, arg) = app.pendingRoute.value ?: return@LaunchedEffect
+        app.pendingRoute.value = null
+        nav.home()
+        if (route != "home" && Routes.containsKey(route)) nav.go(route, arg)
+    }
+
+    CompositionLocalProvider(LocalNav provides nav, LocalLinks provides { target -> openLink(app, nav, target, app.ui.directory.ifEmpty { null }) }) {
+        SwipeDismissableNavHost(navController = controller, startDestination = "home/root") {
+            composable("home/{k}") { Home() }
+            for ((route, screen) in Routes) {
+                composable("$route/{k}") { entry -> screen(entry.arguments?.getString("k")) }
+            }
+        }
+    }
+}
+
+/** route name -> screen taking the argument key. */
+val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
+    "session" to { k -> SessionScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "compose" to { k -> LocalNav.current.arg<ComposeArgs>(k)?.let { ComposeScreen(it) } },
+    "composeMore" to { k -> LocalNav.current.arg<ComposeMore>(k)?.let { ComposeMoreScreen(it) } },
+    "sessionMenu" to { k -> SessionMenu(LocalNav.current.arg<String>(k) ?: "") },
+    "models" to { k -> ModelsScreen(LocalNav.current.arg<Any>(k)) },
+    "agents" to { k -> AgentsScreen(LocalNav.current.arg<Any>(k)) },
+    "variants" to { k -> LocalNav.current.arg<VariantArgs>(k)?.let { VariantsScreen(it) } },
+    "commands" to { k -> LocalNav.current.arg<Draft>(k)?.let { CommandsScreen(it) } },
+    "attach" to { k -> LocalNav.current.arg<Draft>(k)?.let { AttachScreen(it) } },
+    "directories" to { k -> DirectoriesScreen(LocalNav.current.arg<Any>(k)) },
+    "browse" to { k -> BrowseScreen(LocalNav.current.arg<BrowseArgs>(k) ?: BrowseArgs("")) },
+    "file" to { k -> FileScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "search" to { _ -> SearchScreen() },
+    "tool" to { k -> LocalNav.current.arg<io.ocwatch.app.data.Part>(k)?.let { ToolScreen(it) } },
+    "note" to { k -> LocalNav.current.arg<io.ocwatch.app.data.Msg>(k)?.let { NoteScreen(it) } },
+    "message" to { k -> LocalNav.current.arg<MessageArgs>(k)?.let { MessageScreen(it) } },
+    "image" to { k -> ImageScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "workbench" to { k -> WorkbenchScreen(LocalNav.current.arg<String>(k)) },
+    "wbFiles" to { k -> WbFilesScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "open" to { k ->
+        val nav = LocalNav.current
+        (nav.arg<OpenArgs>(k) ?: nav.arg<String>(k)?.let { OpenArgs(it) })?.let { OpenScreen(it) }
+    },
+    "docText" to { k -> LocalNav.current.arg<DocFind>(k)?.let { DocTextScreen(it) } },
+    "docFind" to { k -> LocalNav.current.arg<DocFind>(k)?.let { DocFindScreen(it) } },
+    "apps" to { k -> AppsScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "card" to { k -> LocalNav.current.arg<String>(k)?.let { CardScreen(it) } },
+    "web" to { k -> LocalNav.current.arg<String>(k)?.let { WebScreen(it) } },
+    "reader" to { k -> LocalNav.current.arg<String>(k)?.let { WebReaderScreen(it) } },
+    "code" to { k -> LocalNav.current.arg<CodeArgs>(k)?.let { CodeScreen(it) } },
+    "table" to { k -> LocalNav.current.arg<List<List<String>>>(k)?.let { TableScreen(it) } },
+    "text" to { k -> LocalNav.current.arg<TextArgs>(k)?.let { TextScreen(it) } },
+    "patch" to { k -> LocalNav.current.arg<TextArgs>(k)?.let { PatchScreen(it) } },
+    "queue" to { k -> QueueScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "context" to { k -> ContextScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "children" to { k -> ChildrenScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "timeline" to { k -> TimelineScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "diff" to { k -> DiffScreen(LocalNav.current.arg<DiffArgs>(k) ?: DiffArgs()) },
+    "running" to { k -> RunningScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "shell" to { k -> LocalNav.current.arg<kotlinx.serialization.json.JsonObject>(k)?.let { ShellScreen(it) } },
+    "goal" to { k -> GoalScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "terminals" to { k -> TerminalsScreen(LocalNav.current.arg<String>(k)) },
+    "terminal" to { k ->
+        val nav = LocalNav.current
+        (nav.arg<TermArgs>(k) ?: nav.arg<String>(k)?.let { TermArgs(it, "终端") })?.let { TerminalScreen(it) }
+    },
+    "computer" to { _ -> ComputerScreen() },
+    "hub" to { _ -> HubScreen() },
+    "mcp" to { _ -> McpScreen() },
+    "plugins" to { _ -> PluginsScreen() },
+    "skills" to { _ -> SkillsScreen() },
+    "providers" to { _ -> ProvidersScreen() },
+    "integrations" to { _ -> IntegrationsScreen() },
+    "saved" to { _ -> SavedPermissionsScreen() },
+    "stats" to { _ -> StatsScreen() },
+    "worktrees" to { _ -> WorktreesScreen() },
+    "requests" to { _ -> RequestsScreen() },
+    "controls" to { _ -> ControlsScreen() },
+    "modelRef" to { k -> LocalNav.current.arg<ModelRefArgs>(k)?.let { ModelRefScreen(it) } },
+    "vcs" to { _ -> VcsScreen() },
+    "settings" to { _ -> SettingsScreen() },
+)

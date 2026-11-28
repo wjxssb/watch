@@ -1,0 +1,850 @@
+#!/usr/bin/env bun
+// OpenCode Watch gateway.
+//
+// Sits between the watch app and the local OpenCode service:
+//   watch (embedded Tailscale node) --tailnet--> gateway --loopback--> opencode serve
+//
+// - Listens on loopback and on this machine's Tailscale address only.
+// - A tailnet peer must belong to the same Tailscale user as this machine and
+//   must present a device token that was approved once on this machine.
+// - Proxies /api/*, /auth/*, /openapi.json (HTTP, SSE, WebSocket) to OpenCode and
+//   injects the OpenCode service password, so the watch never holds it.
+// - /watch/* are small helpers shaped for a watch (host status, thumbnails).
+
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, chmodSync } from "node:fs"
+import { homedir, hostname, loadavg, totalmem, freemem, uptime, cpus } from "node:os"
+import { join, extname } from "node:path"
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto"
+import type { Server, ServerWebSocket } from "bun"
+import { handleDocs } from "./docs"
+
+export const VERSION = "0.1.0"
+
+const HOME = homedir()
+const STATE_DIR = process.env.OCW_STATE_DIR ?? join(HOME, ".local/state/opencode-watch")
+const CONFIG_PATH = process.env.OCW_CONFIG ?? join(HOME, ".config/opencode-watch/gateway.json")
+const SERVICE_JSON = process.env.OCW_OPENCODE_SERVICE ?? join(HOME, ".config/opencode/service.json")
+
+type Config = {
+  port: number
+  requireSameUser: boolean
+  pairingTtlSeconds: number
+  thumbMaxBytes: number
+  /** Terminals the watch used are closed after this long with nothing running and nobody connected. 0 = never. */
+  terminalIdleMinutes: number
+}
+
+function loadConfig(): Config {
+  const base: Config = { port: 29380, requireSameUser: true, pairingTtlSeconds: 600, thumbMaxBytes: 64 * 1024 * 1024, terminalIdleMinutes: 30 }
+  try {
+    return { ...base, ...JSON.parse(readFileSync(CONFIG_PATH, "utf8")) }
+  } catch {
+    return base
+  }
+}
+const config = loadConfig()
+if (process.env.OCW_PORT) config.port = Number(process.env.OCW_PORT)
+
+mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 })
+
+function log(...parts: unknown[]) {
+  console.log(new Date().toISOString(), ...parts)
+}
+
+// ---------------------------------------------------------------- state files
+
+function writePrivate(path: string, text: string) {
+  const tmp = `${path}.tmp-${process.pid}`
+  writeFileSync(tmp, text, { mode: 0o600 })
+  renameSync(tmp, path)
+  chmodSync(path, 0o600)
+}
+
+const ADMIN_KEY_PATH = join(STATE_DIR, "admin.key")
+if (!existsSync(ADMIN_KEY_PATH)) writePrivate(ADMIN_KEY_PATH, randomBytes(32).toString("hex") + "\n")
+const adminKey = readFileSync(ADMIN_KEY_PATH, "utf8").trim()
+
+type Device = {
+  id: string
+  name: string
+  model?: string
+  secretHash: string
+  createdAt: number
+  approvedAt: number
+  lastSeen?: number
+  lastAddress?: string
+}
+type Pending = {
+  id: string
+  name: string
+  model?: string
+  secretHash: string
+  code: string
+  createdAt: number
+  expiresAt: number
+  address: string
+}
+
+const DEVICES_PATH = join(STATE_DIR, "devices.json")
+let devices: Record<string, Device> = {}
+try {
+  devices = JSON.parse(readFileSync(DEVICES_PATH, "utf8")).devices ?? {}
+} catch {}
+const pending = new Map<string, Pending>()
+
+function saveDevices() {
+  writePrivate(DEVICES_PATH, JSON.stringify({ devices }, null, 1) + "\n")
+}
+let lastSeenDirty = false
+setInterval(() => {
+  if (lastSeenDirty) {
+    lastSeenDirty = false
+    saveDevices()
+  }
+}, 60_000).unref()
+
+function sha256hex(text: string) {
+  return createHash("sha256").update(text).digest("hex")
+}
+function safeEqualHex(a: string, b: string) {
+  if (a.length !== b.length) return false
+  try {
+    return timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"))
+  } catch {
+    return false
+  }
+}
+/** Requests denied at the desktop prompt: deviceId -> secretHash and when the denial lapses. */
+const rejected = new Map<string, { secretHash: string; until: number }>()
+/** Devices whose desktop prompt is on screen right now. */
+const prompting = new Set<string>()
+
+function approvePending(id: string): Pending | undefined {
+  const p = pending.get(id)
+  if (!p) return undefined
+  pending.delete(id)
+  devices[p.id] = { id: p.id, name: p.name, model: p.model, secretHash: p.secretHash, createdAt: p.createdAt, approvedAt: Date.now() }
+  saveDevices()
+  log("device approved", { id: p.id, name: p.name })
+  return p
+}
+
+/**
+ * Asks the person at this computer. A window with the code and Approve / Deny is
+ * harder to miss and quicker than typing a command; the CLI stays as a fallback.
+ */
+async function promptDesktop(p: Pending, origin: string) {
+  if (process.env.OCW_NO_NOTIFY || prompting.has(p.id)) return
+  prompting.add(p.id)
+  try {
+    const script = join(import.meta.dir, "..", "approve-dialog.py")
+    const icon = join(import.meta.dir, "..", "..", "design", "icon.svg")
+    const args = ["python3", "-I", script, "--code", p.code, "--name", p.name, "--origin", origin, "--expires", String(Math.max(5, Math.round((p.expiresAt - Date.now()) / 1000)))]
+    if (p.model) args.push("--model", p.model)
+    if (existsSync(icon)) args.push("--icon", icon)
+    let code = 1
+    try {
+      const proc = Bun.spawn(args, { stdout: "ignore", stderr: "ignore", stdin: "ignore" })
+      code = await proc.exited
+    } catch {}
+    const current = pending.get(p.id)
+    const same = current !== undefined && current.code === p.code
+    if (code === 0 && same) approvePending(p.id)
+    else if (code === 3 && same) {
+      pending.delete(p.id)
+      rejected.set(p.id, { secretHash: p.secretHash, until: Date.now() + 10 * 60_000 })
+      log("device denied at desktop prompt", { id: p.id, name: p.name })
+    } else if (code !== 0 && code !== 2 && code !== 3) {
+      // No usable desktop (headless session, missing GTK): fall back to a plain notification.
+      void notifyDesktop("OpenCode Watch 配对请求", `${p.name}${p.model ? ` (${p.model})` : ""}\n配对码 ${p.code}\n在终端运行: opencode-watch approve ${p.code}`)
+    }
+  } finally {
+    prompting.delete(p.id)
+  }
+}
+
+function isRejected(id: string, secretHash: string) {
+  const r = rejected.get(id)
+  if (!r) return false
+  if (r.until < Date.now()) {
+    rejected.delete(id)
+    return false
+  }
+  return safeEqualHex(r.secretHash, secretHash)
+}
+
+function prunePending() {
+  const now = Date.now()
+  for (const [id, p] of pending) if (p.expiresAt < now) pending.delete(id)
+}
+
+// ------------------------------------------------------------------ tailscale
+
+async function run(cmd: string[], timeoutMs = 4000): Promise<{ ok: boolean; out: string }> {
+  try {
+    const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", stdin: "ignore" })
+    const timer = setTimeout(() => proc.kill(), timeoutMs)
+    const out = await new Response(proc.stdout).text()
+    const code = await proc.exited
+    clearTimeout(timer)
+    return { ok: code === 0, out }
+  } catch {
+    return { ok: false, out: "" }
+  }
+}
+
+type TailscaleSelf = { ip4?: string; userID?: number; dnsName?: string; running: boolean; hostName?: string }
+let tsSelf: TailscaleSelf = { running: false }
+
+async function refreshTailscale() {
+  const res = await run(["tailscale", "status", "--json", "--peers=false"])
+  if (!res.ok) {
+    tsSelf = { running: false }
+    return
+  }
+  try {
+    const st = JSON.parse(res.out)
+    const ips: string[] = st.TailscaleIPs ?? st.Self?.TailscaleIPs ?? []
+    tsSelf = {
+      running: st.BackendState === "Running",
+      ip4: ips.find((ip) => ip.includes(".")),
+      userID: st.Self?.UserID,
+      dnsName: (st.Self?.DNSName ?? "").replace(/\.$/, ""),
+      hostName: st.Self?.HostName,
+    }
+  } catch {
+    tsSelf = { running: false }
+  }
+}
+
+const whoisCache = new Map<string, { at: number; userID?: number; node?: string; tags?: string[] }>()
+async function whois(ip: string) {
+  const hit = whoisCache.get(ip)
+  if (hit && Date.now() - hit.at < 60_000) return hit
+  const res = await run(["tailscale", "whois", "--json", ip])
+  let entry: { at: number; userID?: number; node?: string; tags?: string[] } = { at: Date.now() }
+  if (res.ok) {
+    try {
+      const w = JSON.parse(res.out)
+      entry = { at: Date.now(), userID: w.UserProfile?.ID, node: w.Node?.ComputedName ?? w.Node?.Name, tags: w.Node?.Tags }
+    } catch {}
+  }
+  whoisCache.set(ip, entry)
+  return entry
+}
+
+function isLoopback(ip: string) {
+  return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1"
+}
+function isTailnet(ip: string) {
+  const v4 = ip.startsWith("::ffff:") ? ip.slice(7) : ip
+  const m = v4.match(/^(\d+)\.(\d+)\.\d+\.\d+$/)
+  if (m) return Number(m[1]) === 100 && Number(m[2]) >= 64 && Number(m[2]) <= 127
+  return ip.toLowerCase().startsWith("fd7a:115c:a1e0:")
+}
+
+// ------------------------------------------------------------------- upstream
+
+type Upstream = { port: number; password: string; mtime: number }
+let upstream: Upstream | undefined
+function getUpstream(): Upstream {
+  const mtime = statSync(SERVICE_JSON).mtimeMs
+  if (!upstream || upstream.mtime !== mtime) {
+    const svc = JSON.parse(readFileSync(SERVICE_JSON, "utf8"))
+    upstream = { port: Number(svc.port), password: String(svc.password ?? ""), mtime }
+  }
+  return upstream
+}
+function upstreamAuth(u: Upstream) {
+  return "Basic " + Buffer.from(`opencode:${u.password}`).toString("base64")
+}
+
+const HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "host",
+  "authorization",
+  "origin",
+  "referer",
+  "cookie",
+  "content-length",
+  "accept-encoding",
+])
+
+async function proxyHttp(req: Request, url: URL, server: Server): Promise<Response> {
+  let u: Upstream
+  try {
+    u = getUpstream()
+  } catch {
+    return json({ error: "opencode_service_config_unreadable" }, 502)
+  }
+  const headers = new Headers()
+  req.headers.forEach((value, key) => {
+    if (!HOP_HEADERS.has(key.toLowerCase()) && !key.toLowerCase().startsWith("x-ocw-")) headers.set(key, value)
+  })
+  headers.set("authorization", upstreamAuth(u))
+  const target = `http://127.0.0.1:${u.port}${url.pathname}${url.search}`
+  const hasBody = !["GET", "HEAD"].includes(req.method)
+  // Streams (SSE, long polls) must not be cut by the idle timer.
+  server.timeout(req, 0)
+  try {
+    const res = await fetch(target, {
+      method: req.method,
+      headers,
+      body: hasBody ? await req.arrayBuffer() : undefined,
+      redirect: "manual",
+      signal: req.signal,
+      decompress: false,
+    } as RequestInit)
+    const out = new Headers()
+    res.headers.forEach((value, key) => {
+      const k = key.toLowerCase()
+      if (k === "set-cookie" || k === "www-authenticate" || k === "connection" || k === "keep-alive") return
+      out.set(key, value)
+    })
+    out.set("x-ocw-gateway", VERSION)
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers: out })
+  } catch (err) {
+    if (req.signal.aborted) return new Response(null, { status: 499 })
+    return json({ error: "opencode_unreachable", detail: String(err) }, 502)
+  }
+}
+
+// ------------------------------------------------------------------ terminals
+
+// Terminals opened from a watch are easy to forget: the wearer lowers the wrist and the shell stays.
+// The gateway sees every terminal connection the watch makes, so it knows which terminals the watch
+// used and when they were last touched, and can close the ones that are doing nothing.
+type PtySeen = { lastActive: number; attached: number }
+const PTYS_PATH = join(STATE_DIR, "ptys.json")
+const ptySeen = new Map<string, PtySeen>()
+try {
+  for (const [id, at] of Object.entries(JSON.parse(readFileSync(PTYS_PATH, "utf8")) as Record<string, number>)) ptySeen.set(id, { lastActive: at, attached: 0 })
+} catch {}
+let ptysDirty = false
+function touchPty(id: string, attach = 0) {
+  const p = ptySeen.get(id) ?? { lastActive: 0, attached: 0 }
+  p.lastActive = Date.now()
+  p.attached = Math.max(0, p.attached + attach)
+  ptySeen.set(id, p)
+  ptysDirty = true
+}
+setInterval(() => {
+  if (!ptysDirty) return
+  ptysDirty = false
+  writePrivate(PTYS_PATH, JSON.stringify(Object.fromEntries([...ptySeen].map(([id, p]) => [id, p.lastActive]))))
+}, 30_000).unref()
+
+const SHELLS = /(^|\/)(ba|z|fi|da)?sh$/
+
+/** True when something is running in the terminal: a shell with a child process, or any program that is not a shell. */
+async function ptyBusy(pty: any): Promise<boolean> {
+  if (pty.status !== "running") return false
+  const args: string[] = pty.args ?? []
+  const plainShell = SHELLS.test(String(pty.command ?? "")) && !args.includes("-c") && !args.includes("-lc")
+  if (!plainShell) return true
+  const res = await run(["pgrep", "-P", String(pty.pid)], 2000)
+  return res.ok && res.out.trim().length > 0
+}
+
+async function listPtys(dirs: string[]): Promise<any[]> {
+  const u = getUpstream()
+  const seen = new Map<string, any>()
+  for (const dir of [undefined, ...dirs]) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${u.port}/api/pty${dir ? `?location[directory]=${encodeURIComponent(dir)}` : ""}`, { headers: { authorization: upstreamAuth(u) }, signal: AbortSignal.timeout(5000) })
+      if (!res.ok) continue
+      const body: any = await res.json()
+      for (const p of body.data ?? []) if (!seen.has(p.id)) seen.set(p.id, { ...p, directory: body.location?.directory })
+    } catch {}
+  }
+  return [...seen.values()]
+}
+
+async function deletePty(pty: any) {
+  const u = getUpstream()
+  const q = pty.directory ? `?location[directory]=${encodeURIComponent(pty.directory)}` : ""
+  await fetch(`http://127.0.0.1:${u.port}/api/pty/${pty.id}${q}`, { method: "DELETE", headers: { authorization: upstreamAuth(u) }, signal: AbortSignal.timeout(5000) }).catch(() => {})
+  ptySeen.delete(pty.id)
+  ptysDirty = true
+}
+
+/** Closes watch-used terminals that have exited, or that sit idle with nobody connected. */
+async function reapPtys() {
+  if (ptySeen.size === 0) return
+  let ptys: any[]
+  try {
+    ptys = await listPtys([])
+  } catch {
+    return
+  }
+  const live = new Set(ptys.map((p) => p.id))
+  for (const id of [...ptySeen.keys()]) if (!live.has(id) && Date.now() - ptySeen.get(id)!.lastActive > 60_000) { ptySeen.delete(id); ptysDirty = true }
+  const limit = config.terminalIdleMinutes * 60_000
+  for (const p of ptys) {
+    const s = ptySeen.get(p.id)
+    if (!s || s.attached > 0) continue
+    if (p.status !== "running") {
+      await deletePty(p)
+      log("terminal removed (exited)", { id: p.id, title: p.title })
+    } else if (limit > 0 && Date.now() - s.lastActive > limit && !(await ptyBusy(p))) {
+      await deletePty(p)
+      log("terminal closed (idle)", { id: p.id, title: p.title, idleMinutes: Math.round((Date.now() - s.lastActive) / 60_000) })
+    }
+  }
+}
+
+// ------------------------------------------------------------------ websocket
+
+type WsData = { target: string; auth: string; up?: WebSocket; queue: (string | ArrayBuffer | Uint8Array)[]; closed?: boolean; pty?: string; lastTouch?: number }
+
+const websocket = {
+  idleTimeout: 0,
+  maxPayloadLength: 16 * 1024 * 1024,
+  open(ws: ServerWebSocket<WsData>) {
+    const data = ws.data
+    if (data.pty) touchPty(data.pty, +1)
+    const up = new WebSocket(data.target, { headers: { authorization: data.auth } } as any)
+    up.binaryType = "arraybuffer"
+    data.up = up
+    up.onopen = () => {
+      for (const m of data.queue) up.send(m as any)
+      data.queue.length = 0
+    }
+    up.onmessage = (ev) => {
+      if (!data.closed) ws.send(ev.data as any)
+    }
+    up.onclose = (ev) => {
+      if (!data.closed) {
+        data.closed = true
+        try {
+          ws.close(ev.code >= 1000 && ev.code < 5000 && ev.code !== 1005 && ev.code !== 1006 ? ev.code : 1011, ev.reason)
+        } catch {}
+      }
+    }
+    up.onerror = () => {
+      if (!data.closed) {
+        data.closed = true
+        try {
+          ws.close(1011, "upstream error")
+        } catch {}
+      }
+    }
+  },
+  message(ws: ServerWebSocket<WsData>, message: string | Buffer) {
+    const data = ws.data
+    // What the wearer types counts as activity (at most one note per 10 s).
+    if (data.pty && Date.now() - (data.lastTouch ?? 0) > 10_000) { data.lastTouch = Date.now(); touchPty(data.pty) }
+    const payload = typeof message === "string" ? message : new Uint8Array(message)
+    if (data.up && data.up.readyState === WebSocket.OPEN) data.up.send(payload as any)
+    else data.queue.push(payload)
+  },
+  close(ws: ServerWebSocket<WsData>) {
+    if (ws.data.pty) touchPty(ws.data.pty, -1)
+    ws.data.closed = true
+    try {
+      ws.data.up?.close()
+    } catch {}
+  },
+}
+
+// -------------------------------------------------------------------- helpers
+
+function json(body: unknown, status = 200, extra?: Record<string, string>) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra },
+  })
+}
+
+async function readJson(req: Request): Promise<any> {
+  try {
+    return await req.json()
+  } catch {
+    return undefined
+  }
+}
+
+function bearer(req: Request): { id: string; secret: string } | undefined {
+  const h = req.headers.get("authorization") ?? ""
+  const m = h.match(/^Bearer\s+([A-Za-z0-9_-]{8,64})\.([A-Za-z0-9_-]{20,128})$/)
+  return m ? { id: m[1], secret: m[2] } : undefined
+}
+
+function authorizedDevice(req: Request, address: string): Device | undefined {
+  const b = bearer(req)
+  if (!b) return undefined
+  const dev = devices[b.id]
+  if (!dev) return undefined
+  if (!safeEqualHex(sha256hex(b.secret), dev.secretHash)) return undefined
+  const now = Date.now()
+  if (!dev.lastSeen || now - dev.lastSeen > 30_000 || dev.lastAddress !== address) {
+    dev.lastSeen = now
+    dev.lastAddress = address
+    lastSeenDirty = true
+  }
+  return dev
+}
+
+async function notifyDesktop(title: string, body: string) {
+  if (process.env.OCW_NO_NOTIFY) return
+  await run(["notify-send", "-a", "OpenCode Watch", "-u", "critical", title, body], 3000)
+}
+
+async function gpuSummary() {
+  const res = await run(
+    ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"],
+    2500,
+  )
+  if (!res.ok) return []
+  return res.out
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [name, util, used, total, temp] = line.split(",").map((s) => s.trim())
+      return { name, util: Number(util), memUsedMiB: Number(used), memTotalMiB: Number(total), tempC: Number(temp) }
+    })
+}
+
+const IMAGE_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+  ".svg": "image/svg+xml",
+}
+
+// Returns a JPEG no larger than `size` px on its long edge. The watch decodes
+// a 480 px image far faster than a full screenshot and it travels in one or two
+// packets over a relayed tailnet path.
+async function thumbnail(source: { path?: string; bytes?: Uint8Array }, size: number): Promise<Response> {
+  const arg = source.path ? `${source.path}[0]` : "-"
+  const proc = Bun.spawn(
+    ["convert", arg, "-auto-orient", "-background", "#101014", "-flatten", "-resize", `${size}x${size}>`, "-quality", "82", "jpeg:-"],
+    { stdin: source.bytes ? "pipe" : "ignore", stdout: "pipe", stderr: "ignore" },
+  )
+  if (source.bytes && proc.stdin) {
+    ;(proc.stdin as any).write(source.bytes)
+    ;(proc.stdin as any).end()
+  }
+  const timer = setTimeout(() => proc.kill(), 15_000)
+  const out = await new Response(proc.stdout).arrayBuffer()
+  const code = await proc.exited
+  clearTimeout(timer)
+  if (code !== 0 || out.byteLength === 0) return json({ error: "thumbnail_failed" }, 422)
+  return new Response(out, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=3600" } })
+}
+
+// --------------------------------------------------------------------- routes
+
+async function handle(req: Request, server: Server): Promise<Response | undefined> {
+  const url = new URL(req.url)
+  const address = server.requestIP(req)?.address ?? ""
+  const local = isLoopback(address)
+  const path = url.pathname
+
+  if (!local && !isTailnet(address)) return json({ error: "forbidden_network" }, 403)
+
+  // Unauthenticated discovery: lets the watch find which tailnet machine runs a gateway.
+  if (path === "/watch/hello" && req.method === "GET") {
+    return json({ app: "opencode-watch-gateway", version: VERSION, host: hostname() })
+  }
+
+  // Local administration (CLI on this machine).
+  if (path.startsWith("/admin/")) {
+    if (!local) return json({ error: "forbidden" }, 403)
+    const key = req.headers.get("x-ocw-admin") ?? ""
+    if (key.length !== adminKey.length || !timingSafeEqual(Buffer.from(key), Buffer.from(adminKey))) return json({ error: "forbidden" }, 403)
+    return admin(req, path)
+  }
+
+  // Same-user check for tailnet peers.
+  if (!local && config.requireSameUser) {
+    const who = await whois(address)
+    if (who.userID === undefined || tsSelf.userID === undefined || who.userID !== tsSelf.userID) {
+      return json({ error: "forbidden_tailnet_user" }, 403)
+    }
+  }
+
+  // Pairing.
+  if (path === "/watch/pair" && req.method === "POST") {
+    const body = await readJson(req)
+    const id = String(body?.deviceId ?? "")
+    const secretHash = String(body?.secretHash ?? "").toLowerCase()
+    const name = String(body?.name ?? "Watch").slice(0, 48)
+    const model = body?.model ? String(body.model).slice(0, 48) : undefined
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(id) || !/^[0-9a-f]{64}$/.test(secretHash)) return json({ error: "invalid_request" }, 400)
+    const existing = devices[id]
+    if (existing && safeEqualHex(existing.secretHash, secretHash)) return json({ state: "approved" })
+    if (isRejected(id, secretHash)) {
+      // The wearer may ask again, but not in a tight loop that would keep popping the prompt.
+      const r = rejected.get(id)!
+      if (body?.retry === true && Date.now() > r.until - 10 * 60_000 + 20_000) rejected.delete(id)
+      else return json({ state: "rejected" })
+    }
+    prunePending()
+    const again = pending.get(id)
+    if (again && safeEqualHex(again.secretHash, secretHash)) {
+      return json({ state: "pending", code: again.code, expiresIn: Math.max(0, Math.round((again.expiresAt - Date.now()) / 1000)) })
+    }
+    if (pending.size >= 8) return json({ error: "too_many_pending" }, 429)
+    const code = String(randomInt(0, 1_000_000)).padStart(6, "0")
+    const now = Date.now()
+    pending.set(id, { id, name, model, secretHash, code, createdAt: now, expiresAt: now + config.pairingTtlSeconds * 1000, address })
+    log("pairing requested", { id, name, model, address, code })
+    const node = local ? "" : (await whois(address)).node ?? ""
+    const origin = local ? "本机回环（模拟器或本机测试）" : `${node ? node.replace(/\..*$/, "") + " · " : ""}${address}（Tailscale）`
+    // Loopback requests come from this machine itself (an emulator or a local test): no window for
+    // those, they are approved with `opencode-watch approve`. The window is for real devices.
+    if (!local) void promptDesktop(pending.get(id)!, origin)
+    return json({ state: "pending", code, expiresIn: config.pairingTtlSeconds })
+  }
+  if (path === "/watch/pair" && req.method === "GET") {
+    const b = bearer(req)
+    if (!b) return json({ state: "unknown" })
+    const dev = devices[b.id]
+    if (dev && safeEqualHex(sha256hex(b.secret), dev.secretHash)) return json({ state: "approved" })
+    if (isRejected(b.id, sha256hex(b.secret))) return json({ state: "rejected" })
+    prunePending()
+    const p = pending.get(b.id)
+    if (p && safeEqualHex(sha256hex(b.secret), p.secretHash)) {
+      return json({ state: "pending", code: p.code, expiresIn: Math.max(0, Math.round((p.expiresAt - Date.now()) / 1000)) })
+    }
+    return json({ state: "unknown" })
+  }
+
+  // Everything below needs an approved device.
+  const device = authorizedDevice(req, address)
+  if (!device) return json({ error: "unauthorized" }, 401)
+
+  if (path === "/watch/status" && req.method === "GET") {
+    let opencode: unknown = null
+    try {
+      const u = getUpstream()
+      const res = await fetch(`http://127.0.0.1:${u.port}/api/info`, { headers: { authorization: upstreamAuth(u) }, signal: AbortSignal.timeout(3000) })
+      if (res.ok) {
+        const info: any = await res.json()
+        opencode = { version: info.version, pid: info.pid }
+      }
+    } catch {}
+    return json({
+      gateway: VERSION,
+      host: hostname(),
+      device: { id: device.id, name: device.name },
+      opencode,
+      system: {
+        load: loadavg(),
+        cpus: cpus().length,
+        memTotal: totalmem(),
+        memFree: freemem(),
+        uptime: uptime(),
+        gpus: await gpuSummary(),
+      },
+      tailscale: { running: tsSelf.running, ip4: tsSelf.ip4, dnsName: tsSelf.dnsName },
+      time: Date.now(),
+    })
+  }
+
+  // Every terminal on this machine's OpenCode, with what the watch needs to decide what to keep:
+  // is something running in it, is anyone connected, how long since it was last touched.
+  if (path === "/watch/ptys" && req.method === "GET") {
+    const dirs = url.searchParams.getAll("dir").filter((d) => d.startsWith("/")).slice(0, 12)
+    const ptys = await listPtys(dirs)
+    const now = Date.now()
+    const out = []
+    for (const p of ptys) {
+      const s = ptySeen.get(p.id)
+      // Exited terminals hold nothing worth keeping: drop the ones the watch used right away.
+      if (p.status !== "running" && s && s.attached === 0) { await deletePty(p); continue }
+      out.push({ ...p, busy: await ptyBusy(p), attached: s?.attached ?? 0, fromWatch: !!s, idleSeconds: s ? Math.round((now - s.lastActive) / 1000) : null })
+    }
+    return json({ data: out, idleMinutes: config.terminalIdleMinutes })
+  }
+  if (path.startsWith("/watch/ptys/") && req.method === "DELETE") {
+    const id = path.slice("/watch/ptys/".length)
+    const pty = (await listPtys(url.searchParams.getAll("dir"))).find((p) => p.id === id)
+    if (!pty) return json({ error: "not_found" }, 404)
+    await deletePty(pty)
+    log("terminal closed from watch", { id, title: pty.title })
+    return json({ closed: id })
+  }
+
+  // Memory chip (read-only). The TUI reads these two local files directly; a remote
+  // client cannot, so the gateway relays the same facts: pinned model and health.
+  if (path === "/watch/memory" && req.method === "GET") {
+    const config = process.env.XDG_CONFIG_HOME || join(HOME, ".config")
+    const state = process.env.XDG_STATE_HOME || join(HOME, ".local/state")
+    let model = ""
+    let status = "未知"
+    let healthy = false
+    try {
+      const controls = JSON.parse(readFileSync(join(config, "opencode/memory/controls.json"), "utf8"))
+      if (typeof controls.model === "string") model = controls.model
+    } catch {}
+    try {
+      const sel = JSON.parse(readFileSync(join(state, "engineering-memory/model-selection.json"), "utf8"))
+      const fresh = typeof sel.expiresAtUnixMs !== "number" || sel.expiresAtUnixMs > Date.now() - 120_000
+      const h = sel.health?.state
+      healthy = fresh && h === "ok" && sel.availability === "AVAILABLE"
+      status = !fresh
+        ? "状态已过期"
+        : h === "ok"
+          ? sel.availability === "AVAILABLE" ? "正常" : String(sel.availability ?? "不可用")
+          : h === "backlog" ? `积压 ${sel.health?.backlog ?? ""}`.trim()
+          : h === "verifying" ? "校验中"
+          : h === "unverified" ? "未校验"
+          : h === "error" ? `异常 ${sel.health?.reason ?? ""}`.trim()
+          : "未知"
+      if (!model && typeof sel.authorization?.model === "string") model = sel.authorization.model
+    } catch {}
+    return json({ model, status, healthy })
+  }
+
+  // Thumbnail of a file on this machine (images that sessions reference by path).
+  if (path === "/watch/thumb" && req.method === "GET") {
+    const file = url.searchParams.get("path") ?? ""
+    const size = Math.min(1024, Math.max(64, Number(url.searchParams.get("size") ?? 480) || 480))
+    if (!file.startsWith("/") || !IMAGE_TYPES[extname(file).toLowerCase()]) return json({ error: "unsupported" }, 400)
+    try {
+      const st = statSync(file)
+      if (!st.isFile() || st.size > config.thumbMaxBytes) return json({ error: "unsupported" }, 400)
+    } catch {
+      return json({ error: "not_found" }, 404)
+    }
+    return thumbnail({ path: file }, size)
+  }
+  // Thumbnail of posted image bytes (data: URIs inside messages).
+  if (path === "/watch/thumb" && req.method === "POST") {
+    const size = Math.min(1024, Math.max(64, Number(url.searchParams.get("size") ?? 480) || 480))
+    const bytes = new Uint8Array(await req.arrayBuffer())
+    if (bytes.byteLength === 0 || bytes.byteLength > config.thumbMaxBytes) return json({ error: "unsupported" }, 400)
+    return thumbnail({ bytes }, size)
+  }
+
+  if (path.startsWith("/watch/wb/") || path === "/watch/feed" || path.startsWith("/watch/web/") || path === "/watch/open") {
+    server.timeout(req, 0)
+    const res = await handleDocs(req, url, () => {
+      const u = getUpstream()
+      return { port: u.port, auth: upstreamAuth(u) }
+    })
+    if (res) return res
+  }
+
+  if (path.startsWith("/api/") || path.startsWith("/auth/") || path === "/openapi.json") {
+    if ((req.headers.get("upgrade") ?? "").toLowerCase() === "websocket") {
+      let u: Upstream
+      try {
+        u = getUpstream()
+      } catch {
+        return json({ error: "opencode_service_config_unreadable" }, 502)
+      }
+      const data: WsData = { target: `ws://127.0.0.1:${u.port}${path}${url.search}`, auth: upstreamAuth(u), queue: [], pty: path.match(/^\/api\/pty\/(pty_[^/]+)\/connect$/)?.[1] }
+      if (server.upgrade(req, { data })) return undefined
+      return json({ error: "upgrade_failed" }, 400)
+    }
+    return proxyHttp(req, url, server)
+  }
+
+  return json({ error: "not_found" }, 404)
+}
+
+async function admin(req: Request, path: string): Promise<Response> {
+  if (path === "/admin/state" && req.method === "GET") {
+    prunePending()
+    return json({
+      version: VERSION,
+      port: config.port,
+      listening: [...listeners.keys()],
+      tailscale: tsSelf,
+      devices: Object.values(devices).map(({ secretHash, ...d }) => d),
+      pending: [...pending.values()].map(({ secretHash, ...p }) => p),
+    })
+  }
+  if (path === "/admin/approve" && req.method === "POST") {
+    const body = await readJson(req)
+    prunePending()
+    const code = String(body?.code ?? "")
+    const match = [...pending.values()].filter((p) => p.code === code)
+    if (match.length !== 1) return json({ error: "no_pending_request_with_that_code" }, 404)
+    const p = approvePending(match[0].id)!
+    return json({ approved: { id: p.id, name: p.name, model: p.model } })
+  }
+  if (path === "/admin/revoke" && req.method === "POST") {
+    const body = await readJson(req)
+    const id = String(body?.deviceId ?? "")
+    if (!devices[id]) return json({ error: "unknown_device" }, 404)
+    const name = devices[id].name
+    delete devices[id]
+    saveDevices()
+    log("device revoked", { id, name })
+    return json({ revoked: { id, name } })
+  }
+  return json({ error: "not_found" }, 404)
+}
+
+// ------------------------------------------------------------------ listeners
+
+const listeners = new Map<string, Server>()
+
+function listen(host: string) {
+  if (listeners.has(host)) return
+  try {
+    const server = Bun.serve<WsData, {}>({
+      hostname: host,
+      port: config.port,
+      idleTimeout: 120,
+      maxRequestBodySize: 64 * 1024 * 1024,
+      async fetch(req, srv) {
+        try {
+          return await handle(req, srv)
+        } catch (err) {
+          log("handler error", String(err))
+          return json({ error: "internal" }, 500)
+        }
+      },
+      websocket: websocket as any,
+    })
+    listeners.set(host, server)
+    log(`listening on ${host}:${config.port}`)
+  } catch (err) {
+    log(`cannot listen on ${host}:${config.port}: ${String(err)}`)
+  }
+}
+function unlisten(host: string) {
+  const s = listeners.get(host)
+  if (!s) return
+  s.stop(true)
+  listeners.delete(host)
+  log(`stopped listening on ${host}`)
+}
+
+async function syncListeners() {
+  await refreshTailscale()
+  const want = new Set<string>(["127.0.0.1"])
+  if (tsSelf.running && tsSelf.ip4) want.add(tsSelf.ip4)
+  for (const host of [...listeners.keys()]) if (!want.has(host)) unlisten(host)
+  for (const host of want) listen(host)
+}
+
+if (import.meta.main) {
+  log(`opencode-watch gateway ${VERSION} starting`)
+  await syncListeners()
+  setInterval(() => void syncListeners(), 10_000)
+  setInterval(() => void reapPtys(), 5 * 60_000)
+  const stop = () => {
+    if (lastSeenDirty) saveDevices()
+    for (const s of listeners.values()) s.stop(true)
+    process.exit(0)
+  }
+  process.on("SIGTERM", stop)
+  process.on("SIGINT", stop)
+}

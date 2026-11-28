@@ -1,0 +1,538 @@
+package io.ocwatch.app.ui
+
+import android.app.RemoteInput
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.inputmethod.EditorInfo
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
+import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.EdgeButton
+import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.SurfaceTransformation
+import androidx.wear.compose.material3.RevealValue
+import androidx.wear.compose.material3.SwipeToReveal
+import androidx.wear.compose.material3.rememberRevealState
+import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.TransformationSpec
+import androidx.wear.compose.material3.lazy.rememberTransformationSpec
+import androidx.wear.compose.material3.lazy.transformedHeight
+import androidx.wear.input.RemoteInputIntentHelper
+import androidx.wear.input.wearableExtender
+import kotlinx.coroutines.delay
+
+// ------------------------------------------------------------------- haptics
+
+object Haptics {
+    var enabled = true
+    private fun vibrator(ctx: Context): Vibrator? =
+        if (Build.VERSION.SDK_INT >= 31) (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        else @Suppress("DEPRECATION") (ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator)
+
+    private fun play(ctx: Context, effect: VibrationEffect) {
+        if (!enabled) return
+        runCatching { vibrator(ctx)?.vibrate(effect) }
+    }
+
+    fun tick(ctx: Context) = play(ctx, VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+    fun click(ctx: Context) = play(ctx, VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
+    fun done(ctx: Context) = play(ctx, VibrationEffect.createWaveform(longArrayOf(0, 40, 70, 60), -1))
+    fun attention(ctx: Context) = play(ctx, VibrationEffect.createWaveform(longArrayOf(0, 70, 90, 70, 90, 120), -1))
+    fun fail(ctx: Context) = play(ctx, VibrationEffect.createWaveform(longArrayOf(0, 160, 80, 160), -1))
+}
+
+// --------------------------------------------------------------------- bezel
+
+/**
+ * The ring at the edge of the round screen. It carries state that would cost a
+ * whole row on a rectangular UI: how full the context is (arc length), whether
+ * the model is working (a comet travelling round the bezel) and whether the
+ * session needs the wearer (pulsing colour).
+ */
+@Composable
+fun Bezel(
+    progress: Float = 0f,
+    busy: Boolean = false,
+    attention: Boolean = false,
+    color: Color = T.c.accent,
+    track: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val p by animateFloatAsState(progress.coerceIn(0f, 1f), tween(600), label = "bezel")
+    val infinite = rememberInfiniteTransition(label = "bezel")
+    val angle by if (busy) infinite.animateFloat(0f, 360f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "sweep")
+    else remember { mutableStateOf(0f) }
+    val pulse by if (attention) infinite.animateFloat(0.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "pulse")
+    else remember { mutableStateOf(1f) }
+    val trackColor = T.c.line
+    val warn = T.c.yellow
+    Canvas(modifier.fillMaxSize()) {
+        val w = 3.dp.toPx()
+        val inset = w / 2 + 1.dp.toPx()
+        val topLeft = Offset(inset, inset)
+        val arc = Size(size.width - inset * 2, size.height - inset * 2)
+        val stroke = Stroke(w, cap = StrokeCap.Round)
+        if (attention) {
+            drawArc(warn.copy(alpha = pulse), -90f, 360f, false, topLeft, arc, style = stroke)
+            return@Canvas
+        }
+        if (track && (p > 0f)) drawArc(trackColor, -90f, 360f, false, topLeft, arc, style = Stroke(w))
+        if (p > 0f) {
+            val c = if (p > 0.9f) Color(0xFFE06C75) else if (p > 0.75f) warn else color
+            drawArc(c.copy(alpha = if (busy) 0.45f else 0.9f), -90f, 360f * p, false, topLeft, arc, style = stroke)
+        }
+        if (busy) {
+            rotate(angle) {
+                drawArc(
+                    Brush.sweepGradient(0f to Color.Transparent, 0.18f to color.copy(alpha = 0.15f), 0.25f to color, 0.2501f to Color.Transparent, 1f to Color.Transparent),
+                    0f, 90f, false, topLeft, arc, style = stroke,
+                )
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------------------- lists
+
+class ListCtx(val state: TransformingLazyColumnState, val spec: TransformationSpec)
+
+/** Shrinks and fades a row as it nears the curved top and bottom of the screen. */
+@Composable
+fun TransformingLazyColumnItemScope.morph(spec: TransformationSpec): Modifier {
+    val st = SurfaceTransformation(spec)
+    return Modifier
+        .transformedHeight(this, spec)
+        .graphicsLayer { with(st) { applyContainerTransformation() } }
+}
+
+/**
+ * For rows meant to be read (prose, code, pictures): the row follows the curve of the dial like any
+ * other, and gets extra side room so that, in the middle band where reading happens, nothing is cut.
+ */
+@Composable
+fun TransformingLazyColumnItemScope.reading(ctx: ListCtx): Modifier = morph(ctx.spec).padding(horizontal = 5.dp)
+
+@Composable
+fun ListScreen(
+    edgeLabel: String? = null,
+    edgeIcon: ImageVector? = null,
+    onEdge: (() -> Unit)? = null,
+    edgeEnabled: Boolean = true,
+    state: TransformingLazyColumnState = rememberTransformingLazyColumnState(),
+    snap: Boolean = false,
+    overlay: @Composable BoxScope.() -> Unit = {},
+    content: TransformingLazyColumnScope.(ListCtx) -> Unit,
+) {
+    val spec = rememberTransformationSpec()
+    val ctx = remember(state, spec) { ListCtx(state, spec) }
+    Box(Modifier.fillMaxSize().background(T.c.bg)) {
+        val body: @Composable (PaddingValues) -> Unit = { padding ->
+            // snap: the list comes to rest with one row centred (used for slide decks).
+            if (snap) TransformingLazyColumn(
+                state = state,
+                contentPadding = padding,
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                flingBehavior = androidx.wear.compose.foundation.lazy.TransformingLazyColumnDefaults.snapFlingBehavior(state),
+            ) { content(ctx) }
+            else TransformingLazyColumn(
+                state = state,
+                contentPadding = padding,
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) { content(ctx) }
+        }
+        if (onEdge != null) {
+            ScreenScaffold(
+                scrollState = state,
+                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 26.dp),
+                edgeButton = {
+                    EdgeButton(
+                        onClick = onEdge, enabled = edgeEnabled, buttonSize = EdgeButtonSize.Small,
+                        colors = ButtonDefaults.buttonColors(containerColor = T.c.accent, contentColor = T.c.onAccent),
+                    ) {
+                        if (edgeIcon != null) Icon(edgeIcon, null, Modifier.size(18.dp), tint = T.c.onAccent)
+                        if (edgeIcon != null && edgeLabel != null) Spacer(Modifier.width(4.dp))
+                        if (edgeLabel != null) Text(edgeLabel, style = T.t.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = T.c.onAccent, maxLines = 1)
+                    }
+                },
+            ) { padding -> body(padding) }
+        } else {
+            ScreenScaffold(scrollState = state, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 26.dp)) { padding -> body(padding) }
+        }
+        TopFade()
+        if (onEdge == null) BottomFade()
+        overlay()
+    }
+}
+
+/** The same at the bottom, lighter: rows leave the dial gradually instead of being sliced by its edge. */
+@Composable
+fun BoxScope.BottomFade() {
+    val bg = T.c.bg
+    Box(
+        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(24.dp)
+            .background(Brush.verticalGradient(0f to Color.Transparent, 1f to bg)),
+    )
+}
+
+/** Darkens the strip under the clock so scrolled content never tangles with the curved time text. */
+@Composable
+fun BoxScope.TopFade() {
+    val bg = T.c.bg
+    Box(
+        Modifier.align(Alignment.TopCenter).fillMaxWidth().height(34.dp)
+            .background(Brush.verticalGradient(0f to bg, 0.62f to bg.copy(alpha = 0.92f), 1f to Color.Transparent)),
+    )
+}
+
+/**
+ * A row with one action behind it. Swipe left to bring the action out and tap it, or keep swiping
+ * to do it in one move; swipe back to put it away. This is the watch's own gesture for acting on
+ * a list row, so it needs no extra button taking up room on the dial.
+ */
+@Composable
+fun SwipeRow(
+    label: String,
+    icon: ImageVector,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+    destructive: Boolean = true,
+    /** Change this to slide the row shut again, e.g. after the action was refused. */
+    resetKey: Any? = null,
+    content: @Composable () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val container = if (destructive) Color(0xFFE5484D) else T.c.accent
+    val onContainer = if (destructive) Color.White else T.c.onAccent
+    val reveal = rememberRevealState()
+    LaunchedEffect(resetKey) { if (resetKey != null) runCatching { reveal.animateTo(RevealValue.Covered) } }
+    SwipeToReveal(
+        revealState = reveal,
+        primaryAction = {
+            PrimaryActionButton(
+                onClick = { Haptics.click(ctx); onAction() },
+                icon = { Icon(icon, label, Modifier.size(20.dp), tint = onContainer) },
+                text = { Text(label, style = T.t.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = onContainer, maxLines = 1) },
+                containerColor = container,
+                contentColor = onContainer,
+            )
+        },
+        onSwipePrimaryAction = { Haptics.click(ctx); onAction() },
+        modifier = modifier,
+    ) { content() }
+}
+
+@Composable
+fun Heading(text: String, modifier: Modifier = Modifier, sub: String? = null) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(text, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (!sub.isNullOrEmpty()) Text(sub, style = T.t.tiny, color = T.c.muted, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun Section(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text, style = T.t.tiny, color = T.c.faint, maxLines = 1,
+        modifier = modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 1.dp),
+    )
+}
+
+/** An icon on a soft disc of its own colour: the way the watch's own apps mark a row. */
+@Composable
+fun IconDisc(icon: ImageVector, tint: Color, modifier: Modifier = Modifier, size: Dp = 30.dp) {
+    Box(modifier.size(size).clip(CircleShape).background(tint.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+        Icon(icon, null, Modifier.size(size * 0.56f), tint = tint)
+    }
+}
+
+/** The standard tappable row: icon, title, optional second line, optional trailing mark. */
+@Composable
+fun Item(
+    title: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    sub: String? = null,
+    trailing: String? = null,
+    trailingIcon: ImageVector? = null,
+    tint: Color = T.c.accent,
+    titleColor: Color = T.c.text,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    maxTitleLines: Int = 2,
+    onClick: (() -> Unit)? = null,
+) {
+    val ctx = LocalContext.current
+    val shape = RoundedCornerShape(24.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .clip(shape)
+            .background(if (selected) T.c.accentDim.copy(alpha = 0.55f) else T.c.surface)
+            .then(if (selected) Modifier.border(1.dp, T.c.accent.copy(alpha = 0.6f), shape) else Modifier)
+            .then(if (onClick != null && enabled) Modifier.clickable { Haptics.tick(ctx); onClick() } else Modifier)
+            .padding(start = if (icon != null) 8.dp else 14.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.4f },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            IconDisc(icon, tint)
+            Spacer(Modifier.width(9.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = T.t.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = titleColor, maxLines = maxTitleLines, overflow = TextOverflow.Ellipsis)
+            if (!sub.isNullOrEmpty()) Text(sub, style = T.t.tiny, color = T.c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(6.dp))
+            Text(trailing, style = T.t.tiny, color = T.c.muted, maxLines = 1)
+        }
+        if (trailingIcon != null) {
+            Spacer(Modifier.width(4.dp))
+            Icon(trailingIcon, null, Modifier.size(14.dp), tint = if (selected) T.c.accent else T.c.faint)
+        }
+    }
+}
+
+@Composable
+fun Toggle(title: String, checked: Boolean, modifier: Modifier = Modifier, icon: ImageVector? = null, sub: String? = null, onChange: (Boolean) -> Unit) {
+    val ctx = LocalContext.current
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(24.dp)).background(T.c.surface)
+            .clickable { Haptics.click(ctx); onChange(!checked) }.padding(start = if (icon != null) 8.dp else 14.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            IconDisc(icon, T.c.accent)
+            Spacer(Modifier.width(9.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = T.t.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!sub.isNullOrEmpty()) Text(sub, style = T.t.tiny, color = T.c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(6.dp))
+        val x by animateFloatAsState(if (checked) 1f else 0f, tween(160), label = "toggle")
+        Box(Modifier.size(30.dp, 18.dp).clip(CircleShape).background(if (checked) T.c.accent else T.c.line)) {
+            Box(Modifier.padding(2.dp).size(14.dp).graphicsLayer { translationX = x * 12.dp.toPx() }.clip(CircleShape).background(if (checked) T.c.onAccent else T.c.muted))
+        }
+    }
+}
+
+@Composable
+fun Tag(text: String, color: Color = T.c.muted, modifier: Modifier = Modifier) {
+    Text(
+        text, style = T.t.tiny, color = color, maxLines = 1,
+        modifier = modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.14f)).padding(horizontal = 6.dp, vertical = 1.5.dp),
+    )
+}
+
+@Composable
+fun RoundAction(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 40.dp, container: Color = T.c.surfaceHi, tint: Color = T.c.text, label: String? = null, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(size).clip(CircleShape).background(container).clickable { Haptics.tick(ctx); onClick() },
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, label, Modifier.size(size * 0.48f), tint = tint) }
+        if (label != null) {
+            Spacer(Modifier.height(2.dp))
+            Text(label, style = T.t.tiny, color = T.c.muted, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+fun Dots(color: Color = T.c.accent, modifier: Modifier = Modifier) {
+    val t = rememberInfiniteTransition(label = "dots")
+    val phase by t.animateFloat(0f, 3f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "phase")
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        repeat(3) { i ->
+            val d = kotlin.math.abs(((phase - i + 3f) % 3f) - 1f).coerceIn(0f, 1f)
+            Box(Modifier.size(5.dp).graphicsLayer { alpha = 1f - d * 0.75f }.clip(CircleShape).background(color))
+        }
+    }
+}
+
+@Composable
+fun Centered(icon: ImageVector? = null, title: String, sub: String? = null, busy: Boolean = false, action: String? = null, onAction: (() -> Unit)? = null) {
+    Column(
+        Modifier.fillMaxSize().background(T.c.bg).padding(horizontal = 26.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(26.dp), tint = T.c.accent)
+            Spacer(Modifier.height(6.dp))
+        }
+        Text(title, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center)
+        if (!sub.isNullOrEmpty()) {
+            Spacer(Modifier.height(3.dp))
+            Text(sub, style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center)
+        }
+        if (busy) {
+            Spacer(Modifier.height(9.dp))
+            Dots()
+        }
+        if (action != null && onAction != null) {
+            Spacer(Modifier.height(9.dp))
+            PillButton(action, onClick = onAction)
+        }
+    }
+}
+
+@Composable
+fun PillButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, primary: Boolean = true, color: Color? = null, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val bg = color ?: if (primary) T.c.accent else T.c.surfaceHi
+    val fg = if (color != null) Color(0xFF0B0B0E) else if (primary) T.c.onAccent else T.c.text
+    Row(
+        modifier.heightIn(min = 36.dp).clip(CircleShape).background(bg).clickable { Haptics.click(ctx); onClick() }.padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+    ) {
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(16.dp), tint = fg)
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(text, style = T.t.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = fg, maxLines = 1)
+    }
+}
+
+/** A short message that floats above everything for a moment. */
+@Composable
+fun ToastHost(message: String?, onDone: () -> Unit) {
+    if (message == null) return
+    LaunchedEffect(message) {
+        delay(2600)
+        onDone()
+    }
+    Box(Modifier.fillMaxSize().padding(bottom = 30.dp, start = 30.dp, end = 30.dp), contentAlignment = Alignment.BottomCenter) {
+        Text(
+            message, style = T.t.small, color = T.c.text, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(T.c.surfaceHi).border(1.dp, T.c.line, RoundedCornerShape(16.dp))
+                .clickable(remember { MutableInteractionSource() }, null) { onDone() }.padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+    }
+}
+
+// ---------------------------------------------------------------- text input
+
+/**
+ * Opens the watch's own input sheet (dictation or keyboard)
+ * and returns the text. A watch has no room for an inline keyboard.
+ */
+@Composable
+fun rememberTextInput(onText: (String) -> Unit): (label: String, initial: String?) -> Unit {
+    var pending by remember { mutableStateOf(onText) }
+    pending = onText
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val text = result.data?.let { RemoteInput.getResultsFromIntent(it)?.getCharSequence("text")?.toString() }
+        if (!text.isNullOrBlank()) pending(text.trim())
+    }
+    return { label, _ ->
+        val input = RemoteInput.Builder("text").setLabel(label)
+            .wearableExtender {
+                // Only voice and keyboard: emoji are already reachable from the keyboard itself.
+                setEmojisAllowed(false)
+                setInputActionType(EditorInfo.IME_ACTION_SEND)
+            }.build()
+        val intent: Intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
+        RemoteInputIntentHelper.putRemoteInputsExtra(intent, listOf(input))
+        runCatching { launcher.launch(intent) }
+    }
+}
+
+fun relativeTime(ms: Long, now: Long = System.currentTimeMillis()): String {
+    if (ms <= 0) return ""
+    val s = (now - ms) / 1000
+    return when {
+        s < 60 -> "刚刚"
+        s < 3600 -> "${s / 60} 分钟前"
+        s < 86400 -> "${s / 3600} 小时前"
+        s < 86400 * 30 -> "${s / 86400} 天前"
+        else -> java.text.SimpleDateFormat("M月d日", java.util.Locale.CHINA).format(java.util.Date(ms))
+    }
+}
+
+fun compactNumber(n: Long): String = when {
+    n >= 1_000_000_000 -> String.format("%.1fB", n / 1e9)
+    n >= 1_000_000 -> String.format("%.1fM", n / 1e6)
+    n >= 1_000 -> String.format("%.1fk", n / 1e3)
+    else -> n.toString()
+}
+
+fun shortPath(path: String, home: String = "/home/"): String {
+    if (path.isEmpty()) return ""
+    val p = path.replace(Regex("^/home/[^/]+"), "~")
+    val parts = p.split('/')
+    return if (parts.size <= 3) p else "…/" + parts.takeLast(2).joinToString("/")
+}
+
+@Suppress("unused")
+@Composable
+fun RowScope.Flex() = Spacer(Modifier.weight(1f))

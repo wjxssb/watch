@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A prompt and cursor inside a bezel ring: the ring is the same progress arc the app draws round the dial. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#FF2A211B" android:strokeWidth="5"
+        android:pathData="M54,27 A27,27 0 1,1 53.99,27 Z" />
+    <path android:strokeWidth="5" android:strokeLineCap="round"
+        android:pathData="M65.84,78.27 A27,27 0 1,1 80.59,58.69">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:type="linear" android:startX="33" android:startY="30" android:endX="76" android:endY="80">
+                <item android:offset="0" android:color="#FFFFD0AB" />
+                <item android:offset="0.5" android:color="#FFFAB283" />
+                <item android:offset="1" android:color="#FFEE8A57" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFE2C8" android:pathData="M76.39,58.69 a4.2,4.2 0 1,0 8.4,0 a4.2,4.2 0 1,0 -8.4,0 Z" />
+    <path android:strokeColor="#FFF4EFEA" android:strokeWidth="5.2" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M43.5,44 L53.5,54 L43.5,64" />
+    <path android:strokeColor="#FFFAB283" android:strokeWidth="5.2" android:strokeLineCap="round"
+        android:pathData="M57.5,64 H66.5" />
+</vector>

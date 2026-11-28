@@ -1,0 +1,10 @@
+wear/.gradle/
+wear/build/
+wear/app/build/
+wear/local.properties
+wear/.kotlin/
+node_modules/
+# built from tsnode/ (see README); not committed
+wear/app/libs/
+# screenshots of a real desktop session
+design/screens*.png

@@ -1,0 +1,144 @@
+package io.ocwatch.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import io.ocwatch.app.data.Store
+import io.ocwatch.app.net.get
+import io.ocwatch.app.net.text
+
+/**
+ * Keeps the link to the PC alive after the wearer leaves the app, but only
+ * while something is actually happening: a session is running or a request is
+ * waiting. It stops itself shortly after everything goes quiet, so an idle
+ * watch spends no battery on it.
+ */
+class LinkService : Service() {
+    private val handler = Handler(Looper.getMainLooper())
+    private var quietSince = 0L
+
+    private val tick = object : Runnable {
+        override fun run() {
+            val store = (application as App).store
+            val active = store.busy.size
+            val waiting = store.permissions.size + store.forms.size
+            if (active == 0 && waiting == 0) {
+                if (quietSince == 0L) quietSince = System.currentTimeMillis()
+                if (System.currentTimeMillis() - quietSince > QUIET_MS) {
+                    stopSelf()
+                    return
+                }
+            } else quietSince = 0L
+            Notifier.manager(this@LinkService).notify(STATUS_ID, status(active, waiting))
+            handler.postDelayed(this, 15_000)
+        }
+    }
+
+    private fun status(active: Int, waiting: Int): Notification {
+        val text = when {
+            waiting > 0 -> "$waiting 个请求在等你"
+            active > 0 -> "$active 个会话运行中"
+            else -> "已连接"
+        }
+        return Notification.Builder(this, Notifier.STATUS)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("OpenCode")
+            .setContentText(text)
+            .setOngoing(true)
+            .setContentIntent(Notifier.open(this, "home", null, 1))
+            .build()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Notifier.channels(this)
+        val store = (application as App).store
+        val n = status(store.busy.size, store.permissions.size + store.forms.size)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) startForeground(STATUS_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(STATUS_ID, n)
+        } catch (e: Exception) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        handler.removeCallbacks(tick)
+        handler.postDelayed(tick, 15_000)
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(tick)
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val STATUS_ID = 1
+        const val QUIET_MS = 90_000L
+
+        fun startIfNeeded(context: Context, store: Store) {
+            if (store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty()) return
+            runCatching { context.startForegroundService(Intent(context, LinkService::class.java)) }
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, LinkService::class.java))
+        }
+    }
+}
+
+/** Alerts shown when the app is not on screen. */
+object Notifier {
+    const val STATUS = "status"
+    const val ALERTS = "alerts"
+
+    fun manager(context: Context) = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    fun channels(context: Context) {
+        val m = manager(context)
+        m.createNotificationChannel(NotificationChannel(STATUS, "连接状态", NotificationManager.IMPORTANCE_LOW))
+        m.createNotificationChannel(
+            NotificationChannel(ALERTS, "需要你处理", NotificationManager.IMPORTANCE_HIGH).apply {
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 70, 90, 70, 90, 120)
+            },
+        )
+    }
+
+    fun open(context: Context, route: String, arg: String?, requestCode: Int): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("ocw_route", route)
+        if (arg != null) intent.putExtra("ocw_arg", arg)
+        return PendingIntent.getActivity(context, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    fun alert(context: Context, store: Store, alert: Store.Alert) {
+        channels(context)
+        val (sid, title, text) = when (alert) {
+            is Store.Alert.Permission -> {
+                val req = store.permissions.lastOrNull { it["sessionID"].text == alert.sessionId }
+                Triple(alert.sessionId, "需要你的许可", req?.get("title").text.ifEmpty { req?.get("action").text.ifEmpty { "点按查看" } })
+            }
+            is Store.Alert.Form -> Triple(alert.sessionId, "有问题要问你", store.forms.lastOrNull { it["sessionID"].text == alert.sessionId }?.get("title").text.ifEmpty { "点按回答" })
+            is Store.Alert.Finished -> Triple(alert.sessionId, if (alert.ok) "任务完成" else "任务失败", store.session(alert.sessionId)?.title?.ifEmpty { "会话" } ?: "会话")
+        }
+        val n = Notification.Builder(context, ALERTS)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setContentIntent(open(context, "session", sid, sid.hashCode()))
+            .build()
+        runCatching { manager(context).notify(sid.hashCode(), n) }
+    }
+}
