@@ -884,6 +884,7 @@ fun WebScreen(url: String, navKey: String? = null) {
     LaunchedEffect(url) {
         if (page.id != null || page.opening) return@LaunchedEffect // already open (back from a screen on top)
         page.opening = true
+        page.error = "" // a retry shows the spinner, then whichever result arrives
         try {
             // Opened at desktop size with the page at 80 %: the whole site fits its window (a narrow window made
             // wide sites cut themselves off and scroll sideways). The watch shows the window whole and the wearer
