@@ -86,7 +86,7 @@ fun MarkScreen(a: MarkArgs) {
                     ?: throw IllegalStateException("没有保存成功")
                 // Just the marked picture, like any attached image; the wearer's own words go with it.
                 val draft = Drafts.forSession(a.sessionId)
-                draft.draft.files.add(path)
+                draft.draft.addFile(path)
                 nav.back()
                 nav.go("compose", draft)
             } catch (e: kotlinx.coroutines.CancellationException) {

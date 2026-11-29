@@ -128,6 +128,26 @@ class QuoteTest {
     }
 
     @Test
+    fun linkPathsResolve() {
+        fun eq(a: String?, b: String?) = org.junit.Assert.assertEquals(a, b)
+        eq("/home/u/p/src/a.kt", pcPath("src/a.kt:12", "/home/u/p", null))
+        eq("/home/u/notes.md", pcPath("~/notes.md", null, "/home/u/work"))
+        eq(null, pcPath("~/notes.md", null, ""))
+        eq(null, pcPath("a.md", null, "/home/u"))
+        eq("/x/论文 模板.pdf", pcPath("file:///x/%E8%AE%BA%E6%96%87%20%E6%A8%A1%E6%9D%BF.pdf", null, null))
+    }
+
+    @Test
+    fun copyAndOriginAreOneFile() {
+        val d = Draft()
+        org.junit.Assert.assertTrue(d.addFile("/c/ab-r_final.pdf", origin = "/home/u/r final.pdf"))
+        org.junit.Assert.assertFalse(d.addFile("/home/u/r final.pdf"))
+        org.junit.Assert.assertTrue(d.hasFile("/home/u/r final.pdf"))
+        d.removeFile("/home/u/r final.pdf")
+        org.junit.Assert.assertTrue(d.files.isEmpty())
+    }
+
+    @Test
     fun sameWordsQuotedOnce() {
         val d = Draft()
         org.junit.Assert.assertTrue(d.addQuote(Quote("梯度  下降\n公式", "对话")))

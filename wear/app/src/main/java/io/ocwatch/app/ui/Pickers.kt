@@ -247,7 +247,7 @@ fun AttachScreen(draft: Draft) {
         for (f in draft.files.toList()) item(key = "has-f$f") {
             val pdf = f.endsWith(".pdf", true)
             Item(
-                displayName(f), sub = if (f.contains("/.cache/opencode-watch/")) "来自对话" else shortPath(f.substringBeforeLast('/')),
+                displayName(f), sub = if (draft.origins.containsKey(f) || f.contains("/.cache/opencode-watch/")) "来自对话" else shortPath(f.substringBeforeLast('/')),
                 icon = when { isImageUri(f) -> Ic.Image; pdf -> Ic.Book; else -> Ic.File }, tint = if (pdf) T.c.red else T.c.blue,
                 trailingIcon = Ic.Close, maxTitleLines = 1, modifier = morph(ctx.spec),
             ) {
@@ -277,11 +277,11 @@ fun AttachScreen(draft: Draft) {
             val full = if (p.startsWith("/")) p else "$base/$p"
             val path = full.trimEnd('/')
             // Already attached shows as selected; tapping it again takes it off (and stays here).
-            Item(p.trimEnd('/').substringAfterLast('/'), sub = p, icon = if (results[i]["type"].text == "directory") Ic.Folder else Ic.File, tint = T.c.blue, selected = path in draft.files, modifier = morph(ctx.spec)) {
+            Item(p.trimEnd('/').substringAfterLast('/'), sub = p, icon = if (results[i]["type"].text == "directory") Ic.Folder else Ic.File, tint = T.c.blue, selected = draft.hasFile(path), modifier = morph(ctx.spec)) {
                 Haptics.tick(ctxA)
-                if (path in draft.files) draft.files.remove(path)
+                if (draft.hasFile(path)) draft.removeFile(path)
                 else {
-                    draft.files.add(path)
+                    draft.addFile(path)
                     nav.back()
                 }
             }

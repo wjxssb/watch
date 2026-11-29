@@ -328,7 +328,7 @@ fun askAbout(nav: Nav, path: String) {
     val a = Drafts.forSession(null)
     // A file saved from a message lives in the watch cache, which is no place to work in.
     if (a.isEmpty() && !path.contains("/.cache/opencode-watch/")) { a.draft.directory = path.substringBeforeLast('/'); a.draft.directoryChosen = true }
-    if (path !in a.draft.files) a.draft.files.add(path)
+    a.draft.addFile(path)
     nav.go("compose", a)
 }
 
@@ -447,7 +447,7 @@ private fun WbTextScreen(d: JsonObject) {
     val lang = remember(path) { languageForPath(path) }
     val blocks = remember(text, markdown) { if (markdown) markdownBlocks(text) else emptyList() }
     val chunks = remember(text, markdown) { if (markdown) emptyList() else text.lines().chunked(12).map { it.joinToString("\n") } }
-    androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { t -> openLink(app, nav, t, dir) }, LocalLinkQuote provides { t -> quoteLink(app, t, dir) }) {
+    LinksIn(dir) {
         ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = { askAbout(nav, path) }) { ctx ->
             item { Heading(d["name"].text, sub = shortPath(dir) + " · " + humanBytes(d["bytes"].long), modifier = morph(ctx.spec)) }
             if (markdown) markdownItems("f", blocks, ctx)
@@ -483,7 +483,7 @@ private fun WbTableScreen(d: JsonObject) {
                 }
             }
             item { TableBlock(rows) }
-            item { PillButton("逐行查看", primary = false, icon = Ic.Stack) { nav.go("table", rows) } }
+            item { PillButton("逐行查看", primary = false, icon = Ic.Stack) { nav.go("table", TableArgs(rows, path.substringBeforeLast('/'))) } }
             if (first > 0) item { Item("上一段", icon = Ic.Up, tint = T.c.muted, modifier = morph(ctx.spec)) { first = (first - 40).coerceAtLeast(0) } }
             if (first + body.size < total) item { Item("下一段", sub = "第 ${first + body.size + 1} 行起", icon = Ic.Down, tint = T.c.muted, modifier = morph(ctx.spec)) { first += 40 } }
         }

@@ -92,11 +92,15 @@ internal object NavCodec {
 
     fun encode(arg: Any?): String? = when (arg) {
         null -> "n" // a screen that needs no argument
+        is TableArgs -> "L" + kotlinx.serialization.json.JsonObject(mapOf(
+            "b" to kotlinx.serialization.json.JsonPrimitive(arg.base),
+            "r" to kotlinx.serialization.json.JsonArray(arg.rows.map { row -> kotlinx.serialization.json.JsonArray(row.map { kotlinx.serialization.json.JsonPrimitive(it) }) }),
+        ))
         is List<*> -> if (arg.all { row -> row is List<*> && row.all { it is String } }) "T" + kotlinx.serialization.json.JsonArray(arg.map { row -> kotlinx.serialization.json.JsonArray((row as List<*>).map { kotlinx.serialization.json.JsonPrimitive(it as String) }) }) else null
         // Bounded by MAX_ONE in Nav.go: saved state travels through a binder transaction.
         is String -> "s$arg"
         is kotlinx.serialization.json.JsonObject -> "J$arg"
-        is CodeArgs -> if (arg.code.length <= 16_000) "c" + io.ocwatch.app.net.jsonOf("t" to arg.code, "l" to arg.lang) else null
+        is CodeArgs -> if (arg.code.length <= 16_000) "c" + io.ocwatch.app.net.jsonOf("t" to arg.code, "l" to arg.lang, "b" to arg.base) else null
         is OpenArgs -> "o" + io.ocwatch.app.net.jsonOf("t" to arg.target, "b" to arg.baseDir)
         is TermArgs -> "t" + io.ocwatch.app.net.jsonOf("p" to arg.ptyId, "n" to arg.title, "c" to arg.cols, "d" to arg.directory)
         is PagesArgs -> "p" + io.ocwatch.app.net.jsonOf("p" to arg.path, "d" to arg.digest, "n" to arg.pages, "s" to arg.start, "t" to arg.trim)
@@ -124,7 +128,11 @@ internal object NavCodec {
             'f' -> DocFind(str("p") ?: return null, str("d") ?: "", str("q") ?: "")
             'd' -> DiffArgs(str("s"), str("r"), str("m") ?: "working")
             'b' -> BrowseArgs(str("p") ?: return null, str("k") == "true")
-            'c' -> CodeArgs(str("t") ?: return null, str("l") ?: "")
+            'c' -> CodeArgs(str("t") ?: return null, str("l") ?: "", str("b"))
+            'L' -> TableArgs(
+                (o["r"] as? kotlinx.serialization.json.JsonArray)?.map { row -> (row as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content } } ?: return null,
+                str("b"),
+            )
             'x' -> TextArgs(str("n") ?: "", str("t") ?: "", str("m") == "true")
             else -> null
         }
@@ -229,7 +237,7 @@ private fun Main(app: App) {
         // "问问" gathers the quote and stays on the page, so the wearer can keep reading and picking; the capsule
         // at the top ("↪ n · 去问") opens the message when they are ready.
         AskCapsule(askToolbar, sourceOf = { controller.currentBackStackEntry?.id }) { q ->
-            val draft = AskState.gather(store.lastSessionId)
+            val draft = AskState.gather(store.lastSessionId, app.ui.directory)
             // The same words quoted again are recorded once.
             store.toast(if (draft.draft.addQuote(q)) "已引用" else "已引用过")
         }
@@ -276,7 +284,13 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "web" to { k -> LocalNav.current.arg<String>(k)?.let { WebScreen(it) } },
     "reader" to { k -> LocalNav.current.arg<String>(k)?.let { WebReaderScreen(it) } },
     "code" to { k -> LocalNav.current.arg<CodeArgs>(k)?.let { CodeScreen(it) } },
-    "table" to { k -> LocalNav.current.arg<List<List<String>>>(k)?.let { TableScreen(it) } },
+    "table" to { k ->
+        when (val a = LocalNav.current.arg<Any>(k)) {
+            is TableArgs -> TableScreen(a)
+            is List<*> -> @Suppress("UNCHECKED_CAST") TableScreen(TableArgs(a as List<List<String>>))
+            else -> Unit
+        }
+    },
     "text" to { k -> LocalNav.current.arg<TextArgs>(k)?.let { TextScreen(it) } },
     "patch" to { k -> LocalNav.current.arg<TextArgs>(k)?.let { PatchScreen(it) } },
     "queue" to { k -> QueueScreen(LocalNav.current.arg<String>(k) ?: "") },

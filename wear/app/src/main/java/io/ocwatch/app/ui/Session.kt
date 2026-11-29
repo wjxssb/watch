@@ -253,7 +253,7 @@ fun SessionScreen(sessionId: String) {
     val title = info?.title?.ifEmpty { "新会话" } ?: "会话"
     val linkBase = info?.directory?.ifEmpty { null }
     QuoteSource("这段对话")
-    androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { target -> openLink(app, nav, target, linkBase) }, LocalLinkQuote provides { target -> quoteLink(app, target, linkBase) }) {
+    LinksIn(linkBase) {
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ScreenScaffold(
             scrollState = state,
@@ -833,7 +833,8 @@ suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? = wi
  */
 fun quoteImage(app: App, uri: String, shown: ImageBitmap) {
     val store = app.store
-    val target = store.lastSessionId // decided at the long-press, not when the save finishes
+    val target = store.lastSessionId
+    val here = app.ui.directory // both decided at the long-press, not when the save finishes // decided at the long-press, not when the save finishes
     store.act("引用图片") {
         val path = when {
             uri.startsWith("file://") -> android.net.Uri.decode(uri.removePrefix("file://"))
@@ -850,7 +851,7 @@ fun quoteImage(app: App, uri: String, shown: ImageBitmap) {
             }
         }
         if (path.isEmpty()) { store.toast("这张图片引用不了"); return@act }
-        val draft = AskState.gather(target)
+        val draft = AskState.gather(target, here)
         store.toast(if (draft.draft.addFile(path)) "已引用图片" else "已引用过")
     }
 }
@@ -864,43 +865,55 @@ fun quoteLink(app: App, raw: String, baseDir: String?) {
     val target = store.lastSessionId
     val t = raw.trim().trim('<', '>')
     fun file(path: String) {
-        val draft = AskState.gather(target)
+        val draft = AskState.gather(target, app.ui.directory)
         store.toast(if (draft.draft.addFile(path)) "已引用 ${displayName(path)}" else "已引用过")
     }
     when {
         t.startsWith("http://") || t.startsWith("https://") ->
-            store.toast(if (AskState.gather(target).draft.addQuote(Quote(t, "链接"))) "已引用链接" else "已引用过")
+            store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "链接"))) "已引用链接" else "已引用过")
         t.startsWith("opencode://file") -> t.substringAfter('?', "").split('&').firstOrNull { it.startsWith("path=") }
-            ?.let { file(java.net.URLDecoder.decode(it.removePrefix("path="), "UTF-8")) } ?: store.toast("这个链接引用不了")
+            ?.let { java.net.URLDecoder.decode(it.removePrefix("path="), "UTF-8") }?.let { pcPath(it, baseDir, app.ui.directory) }
+            ?.let { file(it) } ?: store.toast("这个链接引用不了")
         t.startsWith("opencode://") || t.startsWith("ssh://") || t.startsWith("mailto:") || t.startsWith("tel:") || t.startsWith("#") ->
-            store.toast(if (AskState.gather(target).draft.addQuote(Quote(t, "链接"))) "已引用链接" else "已引用过")
+            store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "链接"))) "已引用链接" else "已引用过")
         else -> {
-            var p = if (t.startsWith("file://")) java.net.URLDecoder.decode(t.removePrefix("file://"), "UTF-8") else t
-            p = p.substringBefore('#').replace(Regex(":\\d+(:\\d+)?$"), "")
-            val abs = when {
-                p.startsWith("/") -> p
-                p.startsWith("~/") -> p // the PC resolves home
-                !baseDir.isNullOrEmpty() -> baseDir.trimEnd('/') + "/" + p.removePrefix("./")
-                else -> null
-            }
-            // A relative path with nowhere to resolve it: quote the words rather than attach a guess.
-            if (abs != null) file(abs) else store.toast(if (AskState.gather(target).draft.addQuote(Quote(t, "路径"))) "已引用" else "已引用过")
+            val abs = pcPath(t, baseDir, app.ui.directory)
+            // A path with nowhere to resolve it: quote the words rather than attach a guess.
+            if (abs != null) file(abs) else store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "路径"))) "已引用" else "已引用过")
         }
     }
+}
+
+/**
+ * A link's path as an absolute path on the PC: file URLs decoded, a ":line" or "#anchor" dropped, a relative path
+ * taken from [base], and "~" from the home folder seen in [base] or [here]. Null when it cannot be known.
+ */
+fun pcPath(raw: String, base: String?, here: String?): String? {
+    var p = if (raw.startsWith("file://")) java.net.URLDecoder.decode(raw.removePrefix("file://"), "UTF-8") else raw
+    p = p.substringBefore('#').replace(Regex(":\\d+(:\\d+)?$"), "").trim()
+    if (p.isEmpty()) return null
+    val homeRe = Regex("^/(home/[^/]+|root)(?=/|$)")
+    return when {
+        p.startsWith("/") -> p
+        p == "~" || p.startsWith("~/") -> listOfNotNull(base, here).firstNotNullOfOrNull { homeRe.find(it)?.value }?.let { it + p.drop(1) }
+        !base.isNullOrEmpty() && base.startsWith("/") -> base.trimEnd('/') + "/" + p.removePrefix("./")
+        else -> null
+    }?.trimEnd('/')
 }
 
 /** Long-press on a file in a message: the file itself is attached (bytes kept in the message are saved on the PC first). */
 fun quoteAttachment(app: App, a: Attachment) {
     val store = app.store
     val target = store.lastSessionId
+    val here = app.ui.directory // both decided at the long-press, not when the save finishes
     store.act("引用附件") {
         val path = a.ref?.let { ref ->
             val q = ref.split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }
             app.api.get("/watch/attachment", q + ("save" to "1"))["path"].text.ifEmpty { null }
         } ?: a.path
         if (path == null) { store.toast("这个附件引用不了"); return@act }
-        val draft = AskState.gather(target)
-        store.toast(if (draft.draft.addFile(path)) "已引用 ${a.name}" else "已引用过")
+        val draft = AskState.gather(target, here)
+        store.toast(if (draft.draft.addFile(path, origin = a.path?.takeIf { it != path })) "已引用 ${a.name}" else "已引用过")
     }
 }
 

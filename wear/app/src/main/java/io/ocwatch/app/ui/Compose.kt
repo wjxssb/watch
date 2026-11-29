@@ -61,12 +61,17 @@ class Draft {
         quotes.add(q); return true
     }
     /**
-     * Adds a file unless it is already attached. A copy the watch had saved on the PC from a message counts as the
-     * same file as the original of that name, so quoting a document and its link records it once.
+     * Where a file came from, when it is a copy the watch had saved on the PC from a message: copy -> the original
+     * path the message named. A copy and its original are one file here (quoting a document and its link adds it once).
      */
-    fun addFile(path: String): Boolean {
-        fun cached(p: String) = p.contains("/.cache/opencode-watch/")
-        if (files.any { it == path || (displayName(it) == displayName(path) && (cached(it) || cached(path))) }) return false
+    val origins = HashMap<String, String>()
+    private fun same(a: String, b: String) = a == b || origins[a] == b || origins[b] == a || (origins[a] != null && origins[a] == origins[b])
+    fun hasFile(path: String): Boolean = files.any { same(it, path) }
+    fun removeFile(path: String) { files.removeAll { same(it, path) } }
+    /** Adds a file unless it (or a copy of it) is already attached; [origin] is the original a copy was saved from. */
+    fun addFile(path: String, origin: String? = null): Boolean {
+        if (origin != null && origin != path) origins[path] = origin
+        if (hasFile(path)) return false
         files.add(path); return true
     }
     /** Screens editing this draft right now (pickers): a merge waits until they are closed. */
@@ -105,6 +110,15 @@ class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: B
     var onScreen by mutableStateOf(false)
     /** Merged into another draft (after a failed send): its composer switches to that one. */
     var mergedInto by mutableStateOf<ComposeArgs?>(null)
+
+    /**
+     * A new conversation's folder follows where the wearer is until the draft holds something (or it was picked on
+     * purpose), then stays: called when the composer opens and whenever something is gathered into it.
+     */
+    fun followFolder(here: String) {
+        if (sessionId != null || draft.directoryChosen) return
+        if (isEmpty() || !draft.directoryInit) { draft.directory = here; draft.directoryInit = true }
+    }
 
     fun isEmpty() = draft.text.isBlank() && draft.files.isEmpty() && draft.quotes.isEmpty() && draft.agents.isEmpty() && draft.skills.isEmpty() && draft.command == null
 }
@@ -204,7 +218,8 @@ object Drafts {
         val o = a.draft; val n = newer.draft
         n.text = listOf(o.text.trim(), n.text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
         n.quotes.addAll(0, o.quotes.filter { q -> n.quotes.none { quoteKey(it.text) == quoteKey(q.text) } })
-        o.files.forEach { f -> if (f !in n.files) n.files.add(f) }
+        o.origins.forEach { (k, v) -> n.origins.putIfAbsent(k, v) }
+        o.files.forEach { f -> n.addFile(f) }
         o.agents.forEach { g -> if (g !in n.agents) n.agents.add(g) }
         o.skills.forEach { k -> if (k !in n.skills) n.skills.add(k) }
         if (n.agent == null) n.agent = o.agent
@@ -213,6 +228,9 @@ object Drafts {
         if (AskState.target === a) AskState.target = newer
     }
 }
+
+/** A PC path as a file URL, each part encoded (spaces, '#', '?' and non-ASCII names stay intact). */
+fun fileUri(path: String): String = "file://" + path.split('/').joinToString("/") { android.net.Uri.encode(it) }
 
 private val QUICK = listOf("继续", "好的，按你的方案做", "先停一下，说明你现在在做什么", "总结当前进度")
 
@@ -232,9 +250,7 @@ fun ComposeScreen(args: ComposeArgs) {
     LaunchedEffect(Unit) {
         // A new conversation's folder follows where the wearer is, until the draft holds something (or the folder
         // was picked on purpose): a draft in progress never moves to another project behind the wearer's back.
-        if (sid == null && !d.directoryChosen && (args.isEmpty() || !d.directoryInit)) {
-            d.directory = app.ui.directory; d.directoryInit = true
-        }
+        args.followFolder(app.ui.directory)
         if (!args.prompted && d.text.isEmpty()) {
             args.prompted = true
             input(if (d.shell) "命令" else "对 OpenCode 说", null)
@@ -261,7 +277,7 @@ fun ComposeScreen(args: ComposeArgs) {
         val directory = d.directory
         val agentPick = d.agent
         val modelPick = d.model
-        val files: List<JsonObject> = d.files.map { jsonOf("uri" to "file://$it", "name" to it.substringAfterLast('/')) }
+        val files: List<JsonObject> = d.files.map { jsonOf("uri" to fileUri(it), "name" to displayName(it)) }
         val delivery = if (busy) d.delivery else null
         store.act("发送") {
             var ok = false
@@ -305,7 +321,7 @@ fun ComposeScreen(args: ComposeArgs) {
                         // trying again continues there instead of starting yet another conversation.
                         val moved = ComposeArgs(made, startedAt = args.created)
                         val o = args.draft; val n = moved.draft
-                        n.text = o.text; n.quotes.addAll(o.quotes); n.files.addAll(o.files); n.agents.addAll(o.agents); n.skills.addAll(o.skills)
+                        n.text = o.text; n.quotes.addAll(o.quotes); n.files.addAll(o.files); n.origins.putAll(o.origins); n.agents.addAll(o.agents); n.skills.addAll(o.skills)
                         n.command = o.command; n.shell = o.shell; n.delivery = o.delivery
                         // Setup that did not happen yet travels with it (and is shown), so the retry completes it.
                         if (!agentDone) n.agent = agentPick

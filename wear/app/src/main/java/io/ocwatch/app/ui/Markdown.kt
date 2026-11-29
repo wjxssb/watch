@@ -211,6 +211,22 @@ class MdColors(val strong: Color, val emph: Color, val code: Color, val codeBg: 
 
 /** What happens when a link, URL or file path in text is tapped. */
 val LocalLinks = staticCompositionLocalOf<(String) -> Unit> { {} }
+/** The folder relative links on this screen mean (a conversation's or a file's), carried to tables and code opened from it. */
+val LocalLinkBase = staticCompositionLocalOf<String?> { null }
+
+/** Links on [content] open and quote relative to [base]. */
+@Composable
+fun LinksIn(base: String?, content: @Composable () -> Unit) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalLinks provides { t -> openLink(app, nav, t, base ?: app.ui.directory.ifEmpty { null }) },
+        LocalLinkQuote provides { t -> quoteLink(app, t, base ?: app.ui.directory.ifEmpty { null }) },
+        LocalLinkBase provides base,
+        content = content,
+    )
+}
+
 /** Long-press on a link: the whole link (a page, a file, a document) goes into the message being gathered. */
 val LocalLinkQuote = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
@@ -521,12 +537,13 @@ private fun cellWidth(text: String): Int = text.sumOf { ch -> (if (ch.code > 0x2
 fun TableBlock(rows: List<List<String>>, modifier: Modifier = Modifier) {
     if (rows.isEmpty()) return
     val nav = LocalNav.current
+    val base = LocalLinkBase.current
     val mc = mdColors()
     val colCount = rows.maxOf { it.size }
     val widths = remember(rows) { (0 until colCount).map { c -> rows.maxOf { cellWidth(stripInline(it.getOrNull(c) ?: "")) }.coerceIn(3, 22) } }
     val unit = 5.9.dp * T.t.scale
     Column(
-        modifier.clip(RoundedCornerShape(10.dp)).border(1.dp, T.c.line, RoundedCornerShape(10.dp)).clickable { nav.go("table", rows) }
+        modifier.clip(RoundedCornerShape(10.dp)).border(1.dp, T.c.line, RoundedCornerShape(10.dp)).clickable { nav.go("table", TableArgs(rows, base)) }
             .horizontalScroll(rememberScrollState()),
     ) {
         rows.forEachIndexed { r, row ->
@@ -551,7 +568,10 @@ fun stripInline(s: String): String = s.replace(Regex("[*_`~]"), "").replace(Rege
 
 /** A table opened on its own: every row becomes a card with labelled values. */
 @Composable
-fun TableScreen(rows: List<List<String>>) {
+fun TableScreen(args: TableArgs) = LinksIn(args.base) { TableBody(args.rows) }
+
+@Composable
+private fun TableBody(rows: List<List<String>>) {
     val header = rows.firstOrNull() ?: emptyList()
     val body = rows.drop(1)
     val mc = mdColors()
@@ -583,6 +603,7 @@ fun TableScreen(rows: List<List<String>>) {
 fun CodeBlock(code: String, lang: String = "", modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE, piece: Int = 0) {
     val syntax = T.c.syntax
     val nav = LocalNav.current
+    val base = LocalLinkBase.current
     val links = LocalLinks.current
     val linkColor = T.c.mdLink
     val shown = if (maxLines == Int.MAX_VALUE) code else code.lineSequence().take(maxLines).joinToString("\n")
@@ -599,7 +620,7 @@ fun CodeBlock(code: String, lang: String = "", modifier: Modifier = Modifier, ma
     }
     Column(
         modifier.fillMaxWidth().clip(shape).background(T.c.surface)
-            .then(if (lang != "math") Modifier.clickable { nav.go("code", CodeArgs(code, lang)) } else Modifier)
+            .then(if (lang != "math") Modifier.clickable { nav.go("code", CodeArgs(code, lang, base)) } else Modifier)
             .padding(horizontal = 8.dp, vertical = if (piece == 2 || piece == 3) 1.dp else 6.dp),
     ) {
         if (lang.isNotEmpty() && lang != "math") Text(lang, style = T.t.tiny, color = T.c.faint)
@@ -612,11 +633,17 @@ fun CodeBlock(code: String, lang: String = "", modifier: Modifier = Modifier, ma
     }
 }
 
-class CodeArgs(val code: String, val lang: String)
+class CodeArgs(val code: String, val lang: String, val base: String? = null)
+
+/** A table opened on its own, with the folder its links are relative to. */
+class TableArgs(val rows: List<List<String>>, val base: String? = null)
 
 /** Code at its real width: drag to pan, turn the bezel to change the size. */
 @Composable
-fun CodeScreen(args: CodeArgs) {
+fun CodeScreen(args: CodeArgs) = LinksIn(args.base) { CodeBody(args) }
+
+@Composable
+private fun CodeBody(args: CodeArgs) {
     val syntax = T.c.syntax
     val links = LocalLinks.current
     val linkColor = T.c.mdLink

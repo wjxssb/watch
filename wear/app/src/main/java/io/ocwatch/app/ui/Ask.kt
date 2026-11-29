@@ -145,7 +145,8 @@ fun BoxScope.AskCapsule(toolbar: AskToolbar, sourceOf: () -> String?, onAsk: (Qu
 object AskState {
     var target by mutableStateOf<ComposeArgs?>(null)
 
-    fun gather(sessionId: String?): ComposeArgs = Drafts.forSession(sessionId).also { target = it }
+    /** The draft the next quote goes into; a new conversation's draft takes the folder the wearer is in ([here]). */
+    fun gather(sessionId: String?, here: String): ComposeArgs = Drafts.forSession(sessionId).also { it.followFolder(here); target = it }
 }
 
 /** Quotes compare by their words, ignoring spacing and line breaks. */
