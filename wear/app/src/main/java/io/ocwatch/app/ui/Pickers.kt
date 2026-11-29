@@ -62,6 +62,13 @@ fun <T> Loaded(key: Any?, title: String, load: suspend () -> T, content: @Compos
 
 private fun sessionDir(sessionId: String?): String? = sessionId?.let { LocalAppHolder.dir(it) }
 
+/** The folder a conversation works in: from the recent list, else asked of the PC (the list holds only recent ones). */
+suspend fun conversationDir(store: io.ocwatch.app.data.Store, sid: String?): String? {
+    if (sid == null) return null
+    store.session(sid)?.directory?.ifEmpty { null }?.let { return it }
+    return runCatching { store.api.data("/api/session/$sid").path("location", "directory").text.ifEmpty { null } }.getOrNull()
+}
+
 /** Non-composable access for helpers. */
 object LocalAppHolder {
     fun dir(sessionId: String): String? = io.ocwatch.app.App.instance.store.session(sessionId)?.directory?.ifEmpty { null }
@@ -80,8 +87,8 @@ fun ModelsScreen(target: Any?) {
     val current = sid?.let { store.session(it) }
     var filter by remember { mutableStateOf("") }
     val search = rememberTextInput { filter = it }
-    val dir = sessionDir(sid ?: draft?.sessionId) ?: draft?.directory?.ifEmpty { null }
-    Loaded("models$sid:$dir", "模型", load = { store.api.data("/api/model", store.api.loc(dir)).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
+    // The conversation's own folder (asked of the PC when it is not among the recent ones), else the draft's.
+    Loaded("models$sid:${draft?.sessionId}:${draft?.directory}", "模型", load = { store.api.data("/api/model", store.api.loc(conversationDir(store, sid ?: draft?.sessionId) ?: draft?.directory?.ifEmpty { null })).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
         fun pick(m: JsonObject, variant: String) {
             val provider = m["providerID"].text
             val id = m["id"].text
@@ -147,8 +154,7 @@ fun AgentsScreen(target: Any?) {
     val sid = target as? String
     val draft = target as? Draft
     val current = sid?.let { store.session(it)?.agent }
-    val dir = sessionDir(sid ?: draft?.sessionId) ?: draft?.directory?.ifEmpty { null }
-    Loaded("agents$sid:$dir", "代理", load = { store.api.data("/api/agent", store.api.loc(dir)).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "subagent" } }) { agents, _ ->
+    Loaded("agents$sid:${draft?.sessionId}:${draft?.directory}", "代理", load = { store.api.data("/api/agent", store.api.loc(conversationDir(store, sid ?: draft?.sessionId) ?: draft?.directory?.ifEmpty { null })).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "subagent" } }) { agents, _ ->
         ListScreen { ctx ->
             item { Heading("代理", sub = "决定它能做什么、怎么做", modifier = morph(ctx.spec)) }
             items(agents.size) { i ->
@@ -218,11 +224,13 @@ fun AttachScreen(draft: Draft) {
     var searching by remember { mutableStateOf(false) }
     val search = rememberTextInput { query = it }
     // The conversation's own folder (an existing conversation), else the new conversation's chosen folder.
-    val dir = draft.sessionId?.let { sessionDir(it) } ?: draft.directory.ifEmpty { null }
-    LaunchedEffect(Unit) {
+    var dir by remember(draft) { mutableStateOf(draft.sessionId?.let { sessionDir(it) } ?: draft.directory.ifEmpty { null }) }
+    // Not among the recent conversations: its folder is asked of the PC; the lists below reload with it.
+    LaunchedEffect(draft.sessionId) { draft.sessionId?.let { sid -> conversationDir(store, sid)?.let { dir = it } } }
+    LaunchedEffect(dir) {
         agents = runCatching { store.api.data("/api/agent", store.api.loc(dir)).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "primary" } }.getOrDefault(emptyList())
     }
-    LaunchedEffect(query) {
+    LaunchedEffect(query, dir) {
         if (query.isBlank()) { results = emptyList(); return@LaunchedEffect }
         searching = true
         try {

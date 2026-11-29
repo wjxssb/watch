@@ -92,6 +92,8 @@ fun ZoomableImage(
 
         Box(
             Modifier.fillMaxSize()
+                // Zoomed in, dragging moves the picture; swiping back then starts only at the left edge.
+                .then(if (scale > 1.01f) Modifier.edgeBackOnly() else Modifier)
                 .onRotaryScrollEvent { e -> zoomAt(center, scale * (1f + e.verticalScrollPixels / 500f)); true }
                 .focusRequester(focus).focusable()
                 .pointerInput(resetKey, b, onLongPress) {
@@ -100,8 +102,11 @@ fun ZoomableImage(
                     val slop = viewConfiguration.touchSlop
                     var lastTapAt = 0L
                     var lastTapPos = Offset.Zero
+                    val edge = 24.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        // Zoomed in, a touch at the very left edge is "go back", not a pan.
+                        if (scale > 1.01f && down.position.x < edge) return@awaitEachGesture
                         var travel = Offset.Zero
                         var moved = false
                         var pinched = false

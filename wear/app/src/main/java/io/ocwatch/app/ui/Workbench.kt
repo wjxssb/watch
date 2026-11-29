@@ -9,6 +9,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -875,8 +883,10 @@ fun WebReaderScreen(url: String) {
 }
 
 /**
- * One application or web window, live. Tap to click, turn the bezel to scroll the page,
- * double-tap to zoom, drag to move around when zoomed. Typing and the rarer actions are below.
+ * One application or web window, live. Tap to click; pinch (or double-tap) to zoom into a part of it and drag to
+ * move around; locked, drags scroll the program right where the finger is. Long-press then move for a precise
+ * drag (select text, move a slider), long-press alone for a right-click. The bezel scrolls the part in view.
+ * Typing and the rarer actions are in ⋯.
  */
 @Composable
 fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
@@ -911,12 +921,15 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         act(jsonOf("op" to "navigate", "card" to cardId, "url" to if (t.startsWith("http")) t else if (t.contains('.') && !t.contains(' ')) "https://$t" else "https://www.google.com/search?q=" + enc(t)))
     }
 
-    LaunchedEffect(cardId) {
-        runCatching { focus.requestFocus() }
+    // Zoomed in, the window comes at its full resolution (sharp details for fine work); otherwise dial-sized.
+    val sharp = zoom > 1.3f
+    LaunchedEffect(cardId) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(cardId, sharp) {
         var stamp: Long? = null
         while (isActive) {
             try {
-                val (meta, bytes) = app.api.feed(jsonOf("op" to "card", "card" to cardId, "max" to listOf(680, 900), "since" to stamp, "wait" to if (stamp == null) null else 20, "quality" to 72))
+                val max = if (sharp) listOf(1800, 1800) else listOf(680, 900)
+                val (meta, bytes) = app.api.feed(jsonOf("op" to "card", "card" to cardId, "max" to max, "since" to stamp, "wait" to if (stamp == null) null else 20, "quality" to if (sharp) 80 else 72))
                 if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()?.let { frame = it }
                 stamp = meta["stamp"].long.takeIf { it > 0 } ?: stamp
                 meta["size"].arr.getOrNull(1).long.toInt().takeIf { it > 0 }?.let { cardHeight = it }
@@ -971,7 +984,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     RoundAction(Ic.Text, size = 40.dp, label = "字大") { pageZoom = (pageZoom + 25).coerceAtMost(300); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
                 }
             }
-            item { Item(if (zoom > 1.01f) "看全貌" else "放大画面", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2f; pan = Offset.Zero; menu = false } }
+            item { Item(if (zoom > 1.01f) "看全貌" else "放大画面", sub = if (zoom > 1.01f) null else "也可双指捏合或双击", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2.5f; pan = Offset.Zero; menu = false } }
             item { Item("退格", icon = Ic.Undo, tint = T.c.muted, modifier = morph(lc.spec)) { act(jsonOf("op" to "key", "card" to cardId, "key" to "BackSpace")) } }
             item {
                 Item("关闭这个窗口", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
@@ -990,80 +1003,178 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         val w = with(density) { maxWidth.toPx() }
         val h = with(density) { maxHeight.toPx() }
         val b = frame
-        // The window is drawn to fill the dial's width, starting below the clock.
-        val scale0 = if (b != null) w / b.width else 1f
-        val imgW = (b?.width ?: 1) * scale0 * zoom
-        val imgH = (b?.height ?: 1) * scale0 * zoom
+        val bw = b?.width ?: 0
+        val bh = b?.height ?: 0
+        // The window is drawn to fill the dial's width, starting below the clock; [zoom] magnifies it from there.
+        val scale0 = if (bw > 0) w / bw else 1f
         val top0 = h * 0.12f
-        fun clampPan(p: Offset): Offset {
-            val minX = (w - imgW).coerceAtMost(0f)
-            val minY = (h * 0.80f - imgH - top0).coerceAtMost(0f)
+        fun imgW(z: Float = zoom) = (if (bw > 0) bw else 1) * scale0 * z
+        fun imgH(z: Float = zoom) = (if (bh > 0) bh else 1) * scale0 * z
+        fun clampPan(p: Offset, z: Float = zoom): Offset {
+            val minX = (w - imgW(z)).coerceAtMost(0f)
+            val minY = (h * 0.80f - imgH(z) - top0).coerceAtMost(0f)
             return Offset(p.x.coerceIn(minX, 0f), p.y.coerceIn(minY, 0f))
+        }
+        /** Zoom to [z] keeping the window's point under [c] where it is (pinch, double-tap). */
+        fun zoomAt(c: Offset, z: Float) {
+            val n = z.coerceIn(1f, 6f)
+            val u = (c.x - pan.x) / imgW()
+            val v = (c.y - top0 - pan.y) / imgH()
+            zoom = n
+            pan = if (n <= 1.01f) Offset.Zero else clampPan(Offset(c.x - u * imgW(n), c.y - top0 - v * imgH(n)), n)
+            if (n <= 1.01f) zoom = 1f
         }
         // A browser window starts with its own tab strip and address bar on top. Start below them: the page
         // is what the wearer came for, and the bars are a drag away.
         if (b != null && !placed && kind == "web" && cardHeight > 0) {
             placed = true
-            pan = clampPan(Offset(0f, -imgH * (92f / cardHeight)))
+            pan = clampPan(Offset(0f, -imgH() * (92f / cardHeight)))
         }
+        /** Where on the window (as fractions of it) a point on the dial is, at the current zoom and position. */
         fun fractionAt(p: Offset): Offset? {
-            val x = (p.x - pan.x) / imgW
-            val y = (p.y - top0 - pan.y) / imgH
+            val x = (p.x - pan.x) / imgW()
+            val y = (p.y - top0 - pan.y) / imgH()
             return if (x in 0f..1f && y in 0f..1f) Offset(x, y) else null
         }
+        fun pointer(action: String, f: Offset, extra: Map<String, Any?> = emptyMap()) =
+            act(jsonOf("op" to "pointer", "card" to cardId, "action" to action, "x" to f.x, "y" to f.y, "unit" to "fraction", *extra.toList().toTypedArray()))
+        // A precise press-and-drag in progress (long-press, then move): drawn on the dial, sent when the finger lifts.
+        var dragPath by remember { mutableStateOf<List<Offset>>(emptyList()) }
         Box(
             Modifier.fillMaxSize()
+                .edgeBackOnly() // a drag across the window is the program's (or the view's), not "go back"
                 .onRotaryScrollEvent { e ->
-                    act(jsonOf("op" to "pointer", "card" to cardId, "action" to "scroll", "x" to 0.5, "y" to 0.5, "unit" to "fraction", "amount" to if (e.verticalScrollPixels > 0) 3 else -3))
+                    // The bezel scrolls what is in the middle of the dial (the part being looked at when zoomed in).
+                    val f = fractionAt(Offset(w / 2, h / 2)) ?: Offset(0.5f, 0.5f)
+                    pointer("scroll", f, mapOf("amount" to if (e.verticalScrollPixels > 0) 3 else -3))
                     true
                 }
                 .focusRequester(focus).focusable()
-                .pointerInput(cardId, imgW, imgH) {
-                    detectTapGestures(
-                        onTap = { p ->
-                            fractionAt(p)?.let { f ->
+                .pointerInput(cardId, bw, bh, locked, w, h) {
+                    // One handler for every gesture, so they never fight:
+                    //  tap = click · double-tap = zoom in there / back out · two fingers = zoom and move the view
+                    //  drag = move the view (unlocked) or scroll the program right where the finger is (locked)
+                    //  long-press = a precise drag on the program (select text, move a slider, drag a file); lifting
+                    //  without moving = right-click.
+                    val slop = viewConfiguration.touchSlop
+                    val longPress = viewConfiguration.longPressTimeoutMillis
+                    val step = 46f
+                    var lastTapAt = 0L
+                    var lastTapPos = Offset.Zero
+                    var pendingClick: kotlinx.coroutines.Job? = null
+                    val edge = 24.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        // A touch at the very left edge is "go back" (the dial's swipe), not the window's.
+                        if (down.position.x < edge) return@awaitEachGesture
+                        val startF = fractionAt(down.position)
+                        var travel = Offset.Zero
+                        var moved = false
+                        var multi = false
+                        var held = false
+                        var accY = 0f
+                        var accX = 0f
+                        val path = ArrayList<Offset>()
+                        while (true) {
+                            val waitFor = if (!held && !moved && !multi) longPress - (android.os.SystemClock.uptimeMillis() - down.uptimeMillis) else -1L
+                            val event = if (waitFor >= 0) withTimeoutOrNull(waitFor.coerceAtLeast(1)) { awaitPointerEvent() } else awaitPointerEvent()
+                            if (event == null) {
+                                // Long-press: from here the finger is the mouse with its button held.
+                                if (startF != null) { held = true; Haptics.click(ctx); path.add(down.position); dragPath = path.toList() }
+                                continue
+                            }
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size > 1 && !held) {
+                                multi = true
+                                val z = event.calculateZoom()
+                                val c = event.calculateCentroid(useCurrent = true)
+                                if (z != 1f && c != Offset.Unspecified) zoomAt(c, zoom * z)
+                                pan = clampPan(pan + event.calculatePan())
+                                event.changes.forEach { it.consume() }
+                            } else if (pressed.size == 1 && !multi) {
+                                val ch = pressed[0]
+                                val d = ch.position - ch.previousPosition
+                                travel += d
+                                if (!moved && travel.getDistance() > slop) moved = true
+                                if (held) {
+                                    // Drawing the drag's way, a point every few pixels (the program gets all of them at the end).
+                                    if (path.isEmpty() || (ch.position - path.last()).getDistance() > 6f) { path.add(ch.position); if (path.size <= 400) dragPath = path.toList() }
+                                } else if (moved) {
+                                    val before = pan
+                                    if (!locked) pan = clampPan(pan + d)
+                                    // What moving the view could not use scrolls the program, at the finger; locked, all of it.
+                                    accY += d.y - (pan.y - before.y)
+                                    accX += if (locked) d.x else 0f
+                                    val at = fractionAt(ch.position) ?: startF ?: Offset(0.5f, 0.5f)
+                                    val ny = (accY / step).toInt()
+                                    val nx = (accX / step).toInt()
+                                    if (ny != 0 || nx != 0) {
+                                        accY -= ny * step; accX -= nx * step
+                                        pointer("scroll", at, mapOf("amount" to -ny, "dx" to -nx))
+                                    }
+                                }
+                                ch.consume()
+                            }
+                            if (event.changes.none { it.pressed }) break
+                        }
+                        if (held) {
+                            val pts = path.mapNotNull { fractionAt(it) }
+                            dragPath = emptyList()
+                            val first = pts.firstOrNull() ?: return@awaitEachGesture
+                            if (!moved || pts.size < 2) {
+                                // Held without moving: the other button (a context menu).
+                                Haptics.tick(ctx); lastTap = down.position
+                                pointer("click", first, mapOf("button" to 3, "clicks" to 1, "take" to true))
+                            } else {
                                 Haptics.tick(ctx)
-                                lastTap = p
-                                act(jsonOf("op" to "pointer", "card" to cardId, "action" to "click", "x" to f.x, "y" to f.y, "unit" to "fraction", "button" to 1, "clicks" to 1, "take" to true))
+                                pointer("drag", first, mapOf("button" to 1, "take" to true, "to" to pts.drop(1).take(400).map { listOf(it.x, it.y) }))
                             }
-                        },
-                        onDoubleTap = { p ->
-                            if (zoom > 1.01f) { zoom = 1f; pan = Offset.Zero } else {
-                                val f = fractionAt(p)
-                                zoom = 2f
-                                if (f != null) pan = clampPan(Offset(w / 2 - f.x * imgW * 2, h / 2 - top0 - f.y * imgH * 2))
+                            return@awaitEachGesture
+                        }
+                        if (moved || multi || startF == null) return@awaitEachGesture
+                        // A tap: wait a moment for a second one (double-tap zooms), else it is a click.
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - lastTapAt < 300 && (down.position - lastTapPos).getDistance() < slop * 4) {
+                            pendingClick?.cancel(); lastTapAt = 0L
+                            Haptics.tick(ctx)
+                            if (zoom > 1.01f) { zoom = 1f; pan = Offset.Zero } else zoomAt(down.position, 2.5f)
+                        } else {
+                            lastTapAt = now; lastTapPos = down.position
+                            val p = down.position
+                            pendingClick = scope.launch {
+                                delay(300)
+                                fractionAt(p)?.let { f ->
+                                    Haptics.tick(ctx); lastTap = p
+                                    pointer("click", f, mapOf("button" to 1, "clicks" to 1, "take" to true))
+                                }
                             }
-                        },
-                        onLongPress = { menu = true },
-                    )
-                }
-                .pointerInput(cardId, imgW, imgH, locked) {
-                    var acc = 0f
-                    detectDragGestures(onDragStart = { acc = 0f }) { change, drag ->
-                        change.consume()
-                        val before = pan
-                        if (!locked) pan = clampPan(pan + drag)
-                        // What panning could not use scrolls the page itself, like dragging a touch screen.
-                        // Locked, that is all of it.
-                        val unused = drag.y - (pan.y - before.y)
-                        acc += unused
-                        val step = 46f
-                        if (kotlin.math.abs(acc) >= step) {
-                            val n = (acc / step).toInt()
-                            acc -= n * step
-                            act(jsonOf("op" to "pointer", "card" to cardId, "action" to "scroll", "x" to 0.5, "y" to 0.5, "unit" to "fraction", "amount" to -n))
                         }
                     }
                 },
         ) {
+            // Laid out at its true size (not squeezed into the dial, which would happen to anything larger than it),
+            // then magnified and moved by the GPU: smooth while pinching.
             if (b != null) Image(
                 b, null, contentScale = ContentScale.FillBounds,
-                modifier = Modifier.graphicsLayer { translationX = pan.x; translationY = top0 + pan.y }
-                    .size(with(density) { imgW.toDp() }, with(density) { imgH.toDp() }),
+                modifier = Modifier.wrapContentSize(Alignment.TopStart, unbounded = true)
+                    .requiredSize(with(density) { imgW(1f).toDp() }, with(density) { imgH(1f).toDp() })
+                    .graphicsLayer {
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                        scaleX = zoom; scaleY = zoom
+                        translationX = pan.x; translationY = top0 + pan.y
+                    },
             ) else Dots(modifier = Modifier.align(Alignment.Center))
             lastTap?.let { p ->
                 LaunchedEffect(p) { delay(350); lastTap = null }
                 Box(Modifier.graphicsLayer { translationX = p.x - 9.dp.toPx(); translationY = p.y - 9.dp.toPx() }.size(18.dp).clip(CircleShape).border(2.dp, T.c.accent, CircleShape))
+            }
+            // The drag being drawn: its way, and a ring where the button is held.
+            val accent = T.c.accent
+            if (dragPath.isNotEmpty()) androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val pts = dragPath
+                for (i in 1 until pts.size) drawLine(accent, pts[i - 1], pts[i], strokeWidth = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                drawCircle(accent, radius = 10.dp.toPx(), center = pts.last(), style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+                drawCircle(accent, radius = 3.dp.toPx(), center = pts.first())
             }
         }
         TopFade()

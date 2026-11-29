@@ -72,15 +72,19 @@ class Draft {
      * from), else the registry's, only when that is unambiguous. A copy shared by several originals is never
      * equated with all of them, so distinct originals stay distinct (also when drafts are merged).
      */
-    private fun originsOf(p: String): Set<String> = setOfNotNull(origins[p] ?: SavedCopies.originOf(p))
-    private fun same(x: String, y: String): Boolean {
+    private fun originsOf(p: String, proposed: Pair<String, String>? = null): Set<String> =
+        setOfNotNull(origins[p] ?: proposed?.takeIf { it.first == p }?.second ?: SavedCopies.originOf(p))
+
+    /** Whether [x] and [y] are one file here: the same path, or a copy and the original it stands for. */
+    fun sameFile(x: String, y: String, proposed: Pair<String, String>? = null): Boolean {
         val a = normPath(x); val b = normPath(y)
         if (a == b) return true
         // Copy <-> original only: two different copies (two versions of one file) stay two files, and two
         // different originals stay two files, even when one copy stands for both.
-        return b in originsOf(a) || a in originsOf(b)
+        return b in originsOf(a, proposed) || a in originsOf(b, proposed)
     }
-    fun hasFile(path: String): Boolean = files.any { same(it, path) }
+    fun hasFile(path: String): Boolean = files.any { sameFile(it, path) }
+
     /**
      * Removes the attachment [path] means: that exact file, else the one copy of it. When several distinct copies
      * stand for it (versions of one original), nothing is removed (returns false): which one is the wearer's call.
@@ -88,20 +92,31 @@ class Draft {
     fun removeFile(path: String): Boolean {
         val p = normPath(path)
         if (files.removeAll { normPath(it) == p }) return true
-        val matches = files.filter { same(it, p) }
+        val matches = files.filter { sameFile(it, p) }
         if (matches.size != 1) return false
         files.remove(matches.single()); return true
     }
+
     /**
      * Adds a file unless it (or a copy of it) is already attached. [origin] is the original a copy was saved from;
      * when not given, a copy the watch saved itself is recognised (see [SavedCopies]). Paths are kept normalised.
+     * The origin is recorded only when the file is actually added (a rejected repeat changes nothing).
      */
     fun addFile(path: String, origin: String? = null): Boolean {
         val p = normPath(path)
-        val o = (origin ?: SavedCopies.originOf(p))?.let { normPath(it) }
-        if (o != null && o != p) origins[p] = o
-        if (hasFile(p)) return false
+        val o = (origin ?: SavedCopies.originOf(p))?.let { normPath(it) }?.takeIf { it != p }
+        val proposed = o?.let { p to it }
+        if (files.any { sameFile(it, p, proposed) }) return false
+        if (o != null) origins[p] = o
         files.add(p); return true
+    }
+
+    /** Adds [path] as it is, even beside an equivalent one (used when reconciling two drafts as a whole). */
+    fun addFileAsIs(path: String, origin: String?) {
+        val p = normPath(path)
+        if (files.any { normPath(it) == p }) return
+        origin?.let { normPath(it) }?.takeIf { it != p }?.let { origins.putIfAbsent(p, it) }
+        files.add(p)
     }
     /** Screens editing this draft right now (pickers): a merge waits until they are closed. */
     var editors by mutableStateOf(0)
@@ -261,8 +276,15 @@ object Drafts {
         val o = a.draft; val n = newer.draft
         n.text = listOf(o.text.trim(), n.text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
         n.quotes.addAll(0, o.quotes.filter { q -> n.quotes.none { quoteKey(it.text) == quoteKey(q.text) } })
-        o.origins.forEach { (k, v) -> n.origins.putIfAbsent(k, v) }
-        o.files.forEach { f -> n.addFile(f) }
+        // Attachments are reconciled as a whole: a file is dropped only when it is the same path, or when it and one
+        // attachment of the newer draft are each other's only match (one copy and its original). Distinct versions or
+        // originals that happen to match one attachment are all kept.
+        for (f in o.files.toList()) {
+            if (n.files.any { normPath(it) == normPath(f) }) continue
+            val there = n.files.filter { n.sameFile(it, f) || o.sameFile(it, f) }
+            val onlyMatch = there.size == 1 && o.files.count { o.sameFile(it, there[0]) || n.sameFile(it, there[0]) } == 1
+            if (!onlyMatch) n.addFileAsIs(f, o.origins[normPath(f)])
+        }
         o.agents.forEach { g -> if (g !in n.agents) n.agents.add(g) }
         o.skills.forEach { k -> if (k !in n.skills) n.skills.add(k) }
         if (n.agent == null) n.agent = o.agent

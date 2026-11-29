@@ -17,6 +17,7 @@ import androidx.navigation.NavHostController
 import androidx.wear.compose.material3.AppScaffold
 import androidx.compose.ui.platform.LocalView
 import androidx.wear.compose.navigation.SwipeDismissableNavHost
+import androidx.wear.compose.foundation.edgeSwipeToDismiss
 import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import io.ocwatch.app.App
@@ -140,6 +141,16 @@ internal object NavCodec {
 }
 
 val LocalNav = staticCompositionLocalOf<Nav> { error("no nav") }
+
+/** The navigation's swipe-to-go-back state (see [edgeBackOnly]). */
+val LocalSwipeBox = staticCompositionLocalOf<androidx.wear.compose.foundation.SwipeToDismissBoxState?> { null }
+
+/** On content that drags sideways itself, swiping back starts only at the left edge. */
+@Composable
+fun Modifier.edgeBackOnly(): Modifier {
+    val box = LocalSwipeBox.current ?: return this
+    return this.edgeSwipeToDismiss(box)
+}
 val LocalApp = staticCompositionLocalOf<App> { error("no app") }
 
 @Composable
@@ -209,7 +220,11 @@ private fun Main(app: App) {
 
     // Selecting text anywhere shows "问问 OpenCode" (instead of the system copy menu), which quotes it in a new message.
     val askToolbar = remember { AskToolbar() }
+    // Shared with screens that drag sideways themselves (a live window, a zoomed picture): there, swiping back
+    // starts only at the left edge, so a drag in the middle is theirs.
+    val swipeBox = androidx.wear.compose.foundation.rememberSwipeToDismissBoxState()
     CompositionLocalProvider(
+        LocalSwipeBox provides swipeBox,
         LocalNav provides nav, LocalLinks provides { target -> openLink(app, nav, target, app.ui.directory.ifEmpty { null }) }, LocalLinkQuote provides { target -> quoteLink(app, target, app.ui.directory.ifEmpty { null }) },
         androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider provides askToolbar, LocalAskToolbar provides askToolbar,
         // Selection kept quiet: neutral grey handles, a soft highlight (the handles' size is fixed by Compose).
@@ -218,7 +233,10 @@ private fun Main(app: App) {
         ),
     ) {
       Box(Modifier.fillMaxSize()) {
-        SwipeDismissableNavHost(navController = controller, startDestination = "home/root") {
+        SwipeDismissableNavHost(
+            navController = controller, startDestination = "home/root",
+            state = androidx.wear.compose.navigation.rememberSwipeDismissableNavHostState(swipeBox),
+        ) {
             composable("home/{k}") { Home() }
             for ((route, screen) in Routes) {
                 composable("$route/{k}") { entry ->

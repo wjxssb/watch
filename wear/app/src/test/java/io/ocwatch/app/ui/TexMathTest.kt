@@ -191,6 +191,13 @@ class QuoteTest {
         org.junit.Assert.assertTrue(g.removeFile("/c/v1-w.pdf"))
         org.junit.Assert.assertTrue(g.removeFile("/work/w.pdf")) // now one copy left: that one
         org.junit.Assert.assertTrue(g.files.isEmpty())
+        // A rejected re-quote does not change the original an attached copy stands for.
+        SavedCopies.put("/c/x2-r.pdf", "/a2/r.pdf"); SavedCopies.put("/c/x2-r.pdf", "/b2/r.pdf")
+        val h = Draft()
+        org.junit.Assert.assertTrue(h.addFile("/c/x2-r.pdf", origin = "/a2/r.pdf"))
+        org.junit.Assert.assertTrue(h.addFile("/b2/r.pdf"))
+        org.junit.Assert.assertFalse(h.addFile("/c/x2-r.pdf", origin = "/b2/r.pdf"))
+        org.junit.Assert.assertFalse(h.addFile("/a2/r.pdf"))
     }
 
     @Test
