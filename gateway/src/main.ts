@@ -942,7 +942,7 @@ async function attachment(url: URL): Promise<Response> {
   } else f = Array.isArray(msg?.files) ? msg.files[index] : undefined
   if (!f) return json({ error: "not_found" }, 404)
   const mime = String(f.mime ?? "application/octet-stream")
-  const sourcePath = f.source?.type === "uri" && typeof f.source.uri === "string" && f.source.uri.startsWith("file://") ? decodeURIComponent(f.source.uri.slice(7)) : undefined
+  const sourcePath = f.source?.type === "uri" && typeof f.source.uri === "string" && f.source.uri.startsWith("file://") ? filePathOfUrl(f.source.uri) : undefined
   const bytes = typeof f.data === "string" && f.data.length > 0 ? new Uint8Array(Buffer.from(f.data, "base64")) : undefined
   const size = Number(url.searchParams.get("size") ?? "0")
   if (size > 0 && mime.startsWith("image/")) {
@@ -974,6 +974,19 @@ async function attachment(url: URL): Promise<Response> {
 }
 
 const EXPLAINER_MAX_BYTES = 4 * 1024 * 1024
+
+/**
+ * The file a file:// URL names, by the watch's rules: query, fragment and a ":line" suffix come off while still
+ * encoded, then %XX is decoded (a "%23" or "%3A" in the name stays in the name). Undefined if it is not decodable.
+ */
+function filePathOfUrl(u: string): string | undefined {
+  const raw = u.slice("file://".length).split("?")[0].split("#")[0].replace(/:\d+(:\d+)?$/, "")
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return undefined
+  }
+}
 
 /** A file's identity by content: changes whenever its bytes do (a timestamp-preserving copy included). */
 function contentVersion(bytes: Uint8Array): string {

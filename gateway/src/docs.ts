@@ -37,8 +37,16 @@ async function run(cmd: string[], timeoutMs: number, input?: Uint8Array): Promis
 /** Resolves a link target the watch was shown to a real path on this machine. */
 export function resolvePath(target: string, base?: string): string {
   let p = target.trim()
-  if (p.startsWith("file://")) p = decodeURIComponent(p.slice(7))
-  p = p.replace(/[#?].*$/, "").replace(/:\d+(:\d+)?$/, "")
+  // A file URL: query, fragment and ":line" come off while still encoded, then it is decoded (an encoded '#',
+  // '?' or ':' belongs to the name). Plain link text: a trailing "#anchor" and ":line" are not part of the name.
+  if (p.startsWith("file://")) {
+    const raw = p.slice(7).split("?")[0].split("#")[0].replace(/:\d+(:\d+)?$/, "")
+    try {
+      p = decodeURIComponent(raw)
+    } catch {
+      p = raw
+    }
+  } else p = p.replace(/#[^/#]*$/, "").replace(/:\d+(:\d+)?$/, "")
   if (p === "~" || p.startsWith("~/")) p = join(HOME, p.slice(1))
   if (!isAbsolute(p)) p = resolve(base && isAbsolute(base) ? base : HOME, p)
   return resolve(p)

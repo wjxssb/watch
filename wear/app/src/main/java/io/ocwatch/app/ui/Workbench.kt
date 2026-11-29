@@ -195,8 +195,8 @@ fun OpenScreen(args: OpenArgs) {
         }
         error.isNotEmpty() -> Centered(Ic.Warn, wanted.substringAfterLast('/'), error, action = "在文件里找", onAction = { nav.go("wbFiles", args.baseDir ?: "") })
         d == null -> Centered(Ic.File, wanted.substringAfterLast('/'), "正在打开", busy = true)
-        d["pending"].bool -> Centered(Ic.File, d["name"].text, "正在转换成可以翻看的页面…", busy = true)
-        d["problem"].text.isNotEmpty() -> Centered(Ic.Warn, d["name"].text, d["problem"].text)
+        d["pending"].bool -> Centered(Ic.File, shownName(d), "正在转换成可以翻看的页面…", busy = true)
+        d["problem"].text.isNotEmpty() -> Centered(Ic.Warn, shownName(d), d["problem"].text)
         // Whichever way it was reached (a link, a file list), an explainer is shown as one.
         isExplainerFile(d["path"].text) -> ExplainerScreen(d["path"].text)
         else -> when (d["kind"].text) {
@@ -311,7 +311,7 @@ fun DocScreen(d: JsonObject) {
         item {
             Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(if (slides) Ic.Image else Ic.Book, null, Modifier.size(18.dp), tint = if (slides) T.c.yellow else T.c.red)
-                Text(d["title"].text.ifEmpty { d["name"].text }, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp))
+                Text(d["title"].text.ifEmpty { shownName(d) }, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp))
                 Text("${d["name"].text.substringAfterLast('.', "").uppercase()} · $pages ${if (slides) "张" else "页"} · ${humanBytes(d["bytes"].long)}", style = T.t.tiny, color = T.c.muted)
             }
         }
@@ -336,6 +336,12 @@ class DocFind(val path: String, val digest: String, val query: String)
 
 /** A file's name as the wearer knows it (attachments saved from messages carry a digest prefix on the PC). */
 fun displayName(path: String): String = path.substringAfterLast('/').replace(Regex("^[0-9a-f]{24}-"), "")
+
+/** A file's name as the wearer knows it: a copy saved from a message shows its original name, not the store's prefix. */
+fun shownName(d: JsonObject): String {
+    val name = d["name"].text
+    return if (SavedCopies.isCopy(d["path"].text)) displayName(name) else name
+}
 
 /**
  * "问它" on a file: the file goes into the unsent new-conversation draft (kept like any other draft). That
@@ -471,7 +477,7 @@ private fun WbTextScreen(d: JsonObject) {
     val chunks = remember(text, markdown) { if (markdown) emptyList() else text.lines().chunked(12).map { it.joinToString("\n") } }
     LinksIn(dir) {
         ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = { askAbout(nav, path, copyOf) }) { ctx ->
-            item { Heading(d["name"].text, sub = shortPath(dir) + " · " + humanBytes(d["bytes"].long), modifier = morph(ctx.spec)) }
+            item { Heading(shownName(d), sub = shortPath(dir) + " · " + humanBytes(d["bytes"].long), modifier = morph(ctx.spec)) }
             if (markdown) markdownItems("f", blocks, ctx)
             else items(chunks.size, key = { "c$it" }) { i -> CodeBlock(chunks[i], if (i == 0) lang else lang, reading(ctx), piece = if (chunks.size == 1) 0 else if (i == 0) 1 else if (i == chunks.lastIndex) 3 else 2) }
             if (loading) item { Dots(modifier = Modifier.padding(8.dp)) }
@@ -498,7 +504,7 @@ private fun WbTableScreen(d: JsonObject) {
         val lettered = columns.isNotEmpty() && columns.all { it.length <= 2 && it.all { c -> c in 'A'..'Z' } }
         val rows = if (lettered && first == 0) body else listOf(columns) + body
         ListScreen { ctx ->
-            item { Heading(d["name"].text, sub = listOf(t["sheet"].text, "$total 行 · ${columns.size} 列").filter { it.isNotEmpty() }.joinToString(" · "), modifier = morph(ctx.spec)) }
+            item { Heading(shownName(d), sub = listOf(t["sheet"].text, "$total 行 · ${columns.size} 列").filter { it.isNotEmpty() }.joinToString(" · "), modifier = morph(ctx.spec)) }
             if (sheets.size > 1) item {
                 Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
                     for (s in sheets.take(4)) Tag(s, if (s == t["sheet"].text) T.c.accent else T.c.muted, Modifier.clickable { sheet = s })

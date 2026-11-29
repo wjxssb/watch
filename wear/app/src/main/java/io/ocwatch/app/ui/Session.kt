@@ -383,7 +383,7 @@ fun attachmentsOf(j: JsonObject): List<Attachment> = j["files"].arr.mapNotNull {
     val mime = f["mime"].text
     val src = f.path("source", "uri").text.ifEmpty { f["uri"].text }
     val path = when {
-        src.startsWith("file://") -> android.net.Uri.decode(src.removePrefix("file://"))
+        src.startsWith("file://") -> pcPath(src, null, null) // suffixes off before decoding, as for links
         src.startsWith("/") -> src
         else -> null
     }
@@ -414,7 +414,7 @@ fun toolFile(e: JsonElement): Attachment {
         "session=${r["session"].text}&message=${r["message"].text}&" + (if (call.isNotEmpty()) "call=${android.net.Uri.encode(call)}" else "part=${r["part"].long}") + "&item=${r["item"].long}"
     }
     val path = when {
-        uri.startsWith("file://") -> android.net.Uri.decode(uri.removePrefix("file://"))
+        uri.startsWith("file://") -> pcPath(uri, null, null) // suffixes off before decoding, as for links
         uri.startsWith("/") -> uri
         else -> null
     }
@@ -845,7 +845,7 @@ fun quoteImage(app: App, uri: String, shown: ImageBitmap, origin: String? = null
     // The destination is decided at the long-press, not when the save finishes.
     AskState.gatherLater(store, target, here, "引用图片", save = {
         val path = when {
-            uri.startsWith("file://") -> android.net.Uri.decode(uri.removePrefix("file://"))
+            uri.startsWith("file://") -> pcPath(uri, null, null) ?: ""
             uri.startsWith("/") -> uri
             uri.startsWith("gw:/watch/attachment?") -> {
                 val q = uri.substringAfter('?').split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }.filterKeys { it != "size" }
