@@ -14,6 +14,7 @@
 import { existsSync, mkdirSync, openSync, readSync, closeSync, readdirSync, unlinkSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync, chmodSync } from "node:fs"
 import { homedir, hostname, loadavg, totalmem, freemem, uptime, cpus } from "node:os"
 import { join, extname, dirname, isAbsolute, resolve } from "node:path"
+import { stat } from "node:fs/promises"
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto"
 import type { Server, ServerWebSocket } from "bun"
 import { handleDocs } from "./docs"
@@ -979,13 +980,27 @@ function contentVersion(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex").slice(0, 20)
 }
 
-function fileContentVersion(file: string, maxBytes: number): string {
-  const st = statSync(file)
-  if (!st.isFile() || st.size > maxBytes) return "unsupported"
-  return contentVersion(readFileSync(file))
+// Digests already computed, keyed by what any write to the file changes (ctime cannot be preserved by a copy or
+// touch; inode, size and mtime catch replacement), so reopening an explainer hashes nothing that did not change.
+const digestCache = new Map<string, string>()
+const EXPLAINER_HASH_BUDGET = 128 * 1024 * 1024 // bytes hashed for one explainer at most; frames beyond go unversioned
+
+/** A frame's content version, read and hashed off the event loop's critical path; "" when over the budget. */
+async function frameVersion(file: string, budget: { left: number }): Promise<string> {
+  const st = await stat(file)
+  if (!st.isFile() || st.size > config.thumbMaxBytes) return "unsupported"
+  const key = `${file}\0${st.ino}-${st.size}-${st.mtimeMs}-${st.ctimeMs}`
+  const known = digestCache.get(key)
+  if (known) return known
+  if (st.size > budget.left) return "" // served as it is now, without a version check
+  budget.left -= st.size
+  const v = contentVersion(new Uint8Array(await Bun.file(file).arrayBuffer()))
+  digestCache.set(key, v)
+  if (digestCache.size > 512) digestCache.delete(digestCache.keys().next().value!)
+  return v
 }
 
-function explainer(file: string): Response {
+async function explainer(file: string): Promise<Response> {
   if (!file.startsWith("/") || !file.toLowerCase().endsWith(".explainer.json")) return json({ error: "unsupported" }, 400)
   let st
   try {
@@ -1009,17 +1024,16 @@ function explainer(file: string): Response {
     ...(Array.isArray(manifest.steps) ? manifest.steps : []),
     ...(Array.isArray(manifest.variants) ? manifest.variants.flatMap((v: any) => (Array.isArray(v?.steps) ? v.steps : [])) : []),
   ]
-  for (const step of steps) {
-    const f = typeof step?.frame === "string" ? step.frame : ""
-    if (!f) continue
-    const abs = isAbsolute(f) ? f : resolve(dir, f)
-    if (abs in frames) continue
-    try {
-      frames[abs] = fileContentVersion(abs, config.thumbMaxBytes)
-    } catch {
-      frames[abs] = "missing"
+  const wanted = [...new Set(steps.map((s: any) => (typeof s?.frame === "string" ? s.frame : "")).filter(Boolean).map((f: string) => (isAbsolute(f) ? f : resolve(dir, f))))].slice(0, 400) as string[]
+  // Bounded: at most 400 frames, a byte budget for hashing, and four files read at a time.
+  const budget = { left: EXPLAINER_HASH_BUDGET }
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(4, wanted.length) }, async () => {
+    while (next < wanted.length) {
+      const abs = wanted[next++]
+      frames[abs] = await frameVersion(abs, budget).catch(() => "missing")
     }
-  }
+  }))
   // Only what the watch draws: the page's own HTML stays on the PC.
   const { html: _html, ...rest } = manifest
   return json({ path: file, version: contentVersion(raw), manifest: rest, frames })
@@ -1233,7 +1247,11 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     // watch is told it changed (and fetches the explainer again), so old and new pixels never share a version.
     const want = url.searchParams.get("v")
     if (want) {
-      const bytes = readFileSync(file)
+      // Unchanged since it was hashed (same inode, size, mtime, ctime): no need to read it twice.
+      const st2 = await stat(file)
+      const known = digestCache.get(`${file}\0${st2.ino}-${st2.size}-${st2.mtimeMs}-${st2.ctimeMs}`)
+      if (known === want) return thumbnail({ path: file }, size)
+      const bytes = new Uint8Array(await Bun.file(file).arrayBuffer())
       if (contentVersion(bytes) !== want) return json({ error: "changed" }, 409)
       return thumbnail({ bytes }, size)
     }

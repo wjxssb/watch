@@ -194,7 +194,7 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
         ) {
             if (bmp != null) Image(bmp, alt.ifEmpty { d.title }, Modifier.fillMaxSize().then(if (fv.current) Modifier else Modifier.alpha(0.35f)), contentScale = ContentScale.Fit)
             when {
-                fv.failed -> Text("这一步的画面打不开", style = T.t.tiny, color = T.c.muted)
+                fv.failed -> Text("画面没加载出来 · 点按重试", style = T.t.tiny, color = T.c.muted, modifier = Modifier.clip(CircleShape).clickable { fv.retry() }.padding(horizontal = 8.dp, vertical = 4.dp))
                 !fv.current -> Dots()
             }
             // A quiet sign that the frame opens full screen (to zoom into the numbers).
@@ -215,20 +215,27 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
  * (no flash to empty), but it is never taken for the selected step: [current] says whether the pixels are the
  * selected frame's, and only then may they be quoted or marked.
  */
-private class FrameView(val shown: ImageBitmap?, val current: Boolean, val failed: Boolean)
+private class FrameView(val shown: ImageBitmap?, val current: Boolean, val failed: Boolean, val retry: () -> Unit)
 
 @Composable
 private fun rememberFrame(path: String, size: Int): FrameView {
     val app = LocalApp.current
     var shown by remember { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
     var failedPath by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(path, size) {
+    // Bumped to ask again for the same frame (after a dropped connection): the same URI must load anew.
+    var attempt by remember(path) { mutableIntStateOf(0) }
+    LaunchedEffect(path, size, attempt) {
         failedPath = null
-        val b = runCatching { loadImage(app, path, size) }.getOrNull()
-        if (b != null) shown = path to b else failedPath = path
+        // A brief network drop is retried by itself, a few times with growing pauses; then a tap retries.
+        for (i in 0..2) {
+            val b = runCatching { loadImage(app, path, size) }.getOrNull()
+            if (b != null) { shown = path to b; return@LaunchedEffect }
+            if (i < 2) kotlinx.coroutines.delay(1500L * (i + 1))
+        }
+        failedPath = path
     }
     val s = shown
-    return FrameView(s?.second, s?.first == path, failedPath == path)
+    return FrameView(s?.second, s?.first == path, failedPath == path) { attempt++ }
 }
 
 /** A switch between an explainer's variants, as a small segmented capsule: its label, then each option. */
@@ -311,7 +318,10 @@ fun ExplainerScreen(path: String) {
                 // Long-press quotes this step's frame into the message being gathered, as on the card.
                 onLongPress = bmp?.let { b -> { Haptics.click(ctx); quoteImage(app, frame.frame, b, origin = frame.frame) } },
             )
-            if (fv.failed) Text("这一步的画面打不开", style = T.t.tiny, color = T.c.muted, modifier = Modifier.align(Alignment.Center))
+            if (fv.failed) Text(
+                "画面没加载出来 · 点按重试", style = T.t.tiny, color = T.c.muted,
+                modifier = Modifier.align(Alignment.Center).clip(CircleShape).background(Color(0xE6151518)).clickable { fv.retry() }.padding(horizontal = 10.dp, vertical = 5.dp),
+            )
             if (!zoomed) {
                 // The step's name at the top; a tap opens the whole caption over the frame (and closes it again).
                 val head = frame.caption.substringBefore('\n').trim()
