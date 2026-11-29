@@ -1666,23 +1666,60 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
     fun key(k: String) = act(jsonOf("op" to "key", "card" to cardId, "key" to k))
     suspend fun clip(which: String?): String =
         app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "get", "which" to which)).first["text"].text
-    fun copy() = scope.launch {
-        runCatching {
-            var text = clip("primary")
-            if (text.isBlank()) {
-                key(if (terminal) "ctrl+shift+c" else "ctrl+c")
-                delay(350)
-                text = clip(null)
-            }
-            if (text.isBlank()) note = "没有选中的文字：长按后拖动来选"
-            else { WindowClipboard.text = text; note = "已复制 ${text.length} 字" }
-        }.onFailure { note = store.describe(it) }
+    suspend fun setClip(text: String) { app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "set", "text" to text)) }
+    var busy by remember { mutableStateOf(false) }
+    fun copy() {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                runCatching {
+                    // The program's own copy (its key: a terminal's is Ctrl+Shift+C), seen by its clipboard changing: a
+                    // mark is put there first, so text that was there before is never taken for what was just copied.
+                    val before = clip(null)
+                    val mark = "\u2063ocw-copy-" + System.nanoTime()
+                    setClip(mark)
+                    app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+c" else "ctrl+c"))
+                    var text = mark
+                    for (i in 0 until 12) {
+                        delay(150)
+                        text = clip(null)
+                        if (text != mark) break
+                    }
+                    if (text == mark) {
+                        // Nothing came: the clipboard as it was. A terminal's selection is in the X selection itself.
+                        setClip(before)
+                        text = if (terminal) clip("primary") else ""
+                    }
+                    if (text.isEmpty()) note = "没有选中的文字：长按后拖动来选"
+                    else { WindowClipboard.text = text; note = "已复制 ${text.length} 字" }
+                }.onFailure { note = store.describe(it) }
+            } finally { busy = false }
+        }
     }
     fun paste() {
+        if (busy) return
         val text = WindowClipboard.text
-        if (text.isNotEmpty()) { act(jsonOf("op" to "text", "card" to cardId, "text" to text)); note = "已粘贴 ${text.length} 字" }
-        // Nothing copied on the watch: the program's own paste (what was copied on the PC).
-        else { key(if (terminal) "ctrl+shift+v" else "ctrl+v"); note = "已粘贴电脑剪贴板" }
+        if (text.isEmpty()) {
+            // Nothing copied on the watch: the program's own paste (what was copied on the PC).
+            key(if (terminal) "ctrl+shift+v" else "ctrl+v"); note = "已粘贴电脑剪贴板"; return
+        }
+        busy = true
+        scope.launch {
+            try {
+                // Typed in, in order, a piece at a time (the feed takes at most 20 000 characters a request).
+                runCatching {
+                    var at = 0
+                    while (at < text.length) {
+                        var end = minOf(text.length, at + 4000)
+                        if (end < text.length && Character.isHighSurrogate(text[end - 1])) end-- // never half a character
+                        app.api.feed(jsonOf("op" to "text", "card" to cardId, "text" to text.substring(at, end)))
+                        at = end
+                    }
+                    note = "已粘贴 ${text.length} 字"
+                }.onFailure { note = store.describe(it) }
+            } finally { busy = false }
+        }
     }
     ListScreen { lc ->
         item {
