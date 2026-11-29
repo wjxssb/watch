@@ -1086,7 +1086,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // Sound is coming but the watch's media volume is 0: said once, briefly (the menu has the volume).
     // Its own state, below any real message (a status always wins); only while the picture (and so the line) is shown.
     var volumeHint by remember { mutableStateOf(false) }
-    var volumeHinted by remember { mutableStateOf(false) }
+    var volumeHinted by rememberSaveable(cardId) { mutableStateOf(false) } // for the window's whole place in the back stack
     // Waits (and counts its seconds) only while it could be seen: the picture on a lit screen, no message over it.
     // Once it has appeared, it has been said (an interruption does not bring it back).
     val statusFree = status.isEmpty()
