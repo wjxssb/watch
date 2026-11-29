@@ -896,14 +896,17 @@ const EXT_BY_MIME: Record<string, string> = {
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
 }
 
-/** Saved attachments are a cache: files not opened for a week are removed (checked at most hourly). */
-let attachmentsPrunedAt = 0
+/** Saved attachments and marks are a cache: files not opened for a week are removed (checked at most hourly). */
+const prunedAt = new Map<string, number>()
 function pruneAttachments() {
-  if (Date.now() - attachmentsPrunedAt < 3_600_000) return
-  attachmentsPrunedAt = Date.now()
+  pruneDir(ATTACH_DIR)
+}
+function pruneDir(dirPath: string) {
+  if (Date.now() - (prunedAt.get(dirPath) ?? 0) < 3_600_000) return
+  prunedAt.set(dirPath, Date.now())
   try {
-    for (const name of readdirSync(ATTACH_DIR)) {
-      const p = join(ATTACH_DIR, name)
+    for (const name of readdirSync(dirPath)) {
+      const p = join(dirPath, name)
       const st = statSync(p)
       if (st.isFile() && Date.now() - Math.max(st.atimeMs, st.mtimeMs) > 7 * 86_400_000) unlinkSync(p)
     }
@@ -1143,6 +1146,21 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
   }
 
   if (path === "/watch/attachment" && req.method === "GET") return attachment(url)
+
+  // A picture the wearer marked up (circles, boxes) to show the agent: kept as a file the message can attach.
+  if (path === "/watch/mark" && req.method === "POST") {
+    const bytes = new Uint8Array(await req.arrayBuffer())
+    const png = bytes[0] === 0x89 && bytes[1] === 0x50
+    const jpg = bytes[0] === 0xff && bytes[1] === 0xd8
+    if (bytes.byteLength === 0 || bytes.byteLength > 8 * 1024 * 1024 || (!png && !jpg)) return json({ error: "unsupported" }, 400)
+    const dir = join(ATTACH_DIR, "..", "marks")
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-")
+    const file = join(dir, `mark-${stamp}-${randomBytes(3).toString("hex")}${png ? ".png" : ".jpg"}`)
+    writePrivate(file, bytes)
+    pruneDir(dir)
+    return json({ path: file })
+  }
 
   // Thumbnail of a file on this machine (images that sessions reference by path).
   if (path === "/watch/thumb" && req.method === "GET") {

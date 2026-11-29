@@ -96,6 +96,8 @@ class App : Application() {
         // Not read completely: busy for up to ten minutes; after that what is held is stale (the PC cannot be
         // reached) and must not keep the watch connected for ever.
         val idle = store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty()
+        // A session that was producing output a moment ago may be between steps: give it a minute.
+        if (System.currentTimeMillis() - store.lastLiveActivityAt < 60_000) return false
         if (!store.refreshIncomplete) return idle
         if (store.stateUnknown()) return false
         // Unknown for over ten minutes: quiet only if nothing at all has happened live for ten minutes, and what

@@ -287,35 +287,46 @@ class Store(val api: Api, val link: Link) {
      * what was known for that part stays, the refresh counts as incomplete (so the watch does not go quiet on
      * it), and it is tried again shortly until a complete read replaces it.
      */
+    /**
+     * Whether a request can be shown and answered here: identified, with a session; a form with fields that have
+     * string keys (unique), and options that carry values. Field types are not limited: an unknown type is
+     * answered as text, as the form screen does.
+     */
+    fun usableRequest(o: JsonObject, form: Boolean): Boolean {
+        if (o["id"].text.isEmpty() || o["sessionID"].text.isEmpty()) return false
+        if (!form) return o["action"].text.isNotEmpty() || o["title"].text.isNotEmpty() || o["resources"] is kotlinx.serialization.json.JsonArray
+        val fields = o["fields"] as? kotlinx.serialization.json.JsonArray ?: return false
+        if (fields.isEmpty()) return false
+        val keys = HashSet<String>()
+        for (e in fields) {
+            val fo = e as? JsonObject ?: return false
+            if ((fo["key"] as? kotlinx.serialization.json.JsonPrimitive)?.isString != true || fo["key"].text.isEmpty() || !keys.add(fo["key"].text)) return false
+            val opts = fo["options"]
+            if (opts != null && opts !is kotlinx.serialization.json.JsonNull) {
+                val arr = opts as? kotlinx.serialization.json.JsonArray ?: return false
+                if (!arr.all { x -> (x as? JsonObject)?.let { it["value"] is kotlinx.serialization.json.JsonPrimitive } == true }) return false
+            }
+        }
+        return true
+    }
+
+    /** Where the next bounded sweep starts, so later locations and sessions get their turn on later retries. */
+    private var locationCursor = 0
+    private var sessionCursor = 0
+
+    private fun <T> window(all: List<T>, start: Int, size: Int): List<T> =
+        if (all.size <= size) all else List(size) { all[(start + it) % all.size] }
+
     suspend fun refreshState() {
         val seenEvents = stateEvents
         val gen = generation
         var failed = false
         val active = runCatching { api.get("/api/session/active")["data"] as? JsonObject ?: throw IllegalStateException("bad active list") }
             .onFailure { failed = true }.getOrNull()
-        // A request the watch cannot show or answer is not a request: the read is treated as failed.
-        fun usableField(e: kotlinx.serialization.json.JsonElement): Boolean {
-            val f = e as? JsonObject ?: return false
-            if ((f["key"] as? kotlinx.serialization.json.JsonPrimitive)?.isString != true || f["key"].text.isEmpty()) return false
-            val type = f["type"].text
-            if (type.isNotEmpty() && type !in setOf("string", "text", "number", "boolean", "select", "multiselect", "enum")) return false
-            val opts = f["options"]
-            if (opts != null && opts !is kotlinx.serialization.json.JsonNull) {
-                val arr = opts as? kotlinx.serialization.json.JsonArray ?: return false
-                if (!arr.all { o -> (o as? JsonObject)?.let { it["value"] is kotlinx.serialization.json.JsonPrimitive } == true }) return false
-            }
-            if ((type == "select" || type == "enum") && (opts as? kotlinx.serialization.json.JsonArray).isNullOrEmpty() && !f["custom"].bool) return false
-            return true
-        }
-        fun usable(o: JsonObject, form: Boolean) = o["id"].text.isNotEmpty() && o["sessionID"].text.isNotEmpty() &&
-            if (form) (o["fields"] as? kotlinx.serialization.json.JsonArray)?.let { f ->
-                f.isNotEmpty() && f.all { usableField(it) } && f.map { (it as JsonObject)["key"].text }.toSet().size == f.size
-            } == true
-            else o["action"].text.isNotEmpty() || o["title"].text.isNotEmpty() || o["resources"] is kotlinx.serialization.json.JsonArray
         // Lists must really be lists: a reply of another shape is a failed read, not "nothing waiting".
         suspend fun list(path: String, dir: String?): List<JsonObject> {
             val data = api.data(path, api.loc(dir)) as? kotlinx.serialization.json.JsonArray ?: throw IllegalStateException("bad list: $path")
-            return data.map { (it as? JsonObject)?.takeIf { o -> usable(o, path.endsWith("/form")) } ?: throw IllegalStateException("bad item: $path") }
+            return data.map { (it as? JsonObject)?.takeIf { o -> usableRequest(o, path.endsWith("/form")) } ?: throw IllegalStateException("bad item: $path") }
         }
         // Something changed live while the snapshot was read: the stream already has it right, the snapshot
         // may not. Leave the collections to the events and read again shortly.
@@ -338,8 +349,13 @@ class Store(val api: Api, val link: Link) {
                     dir
                 }
         }.getOrNull()
-        if (loaded == null || loaded.size > 24) failed = true
-        val dirs: List<String?> = listOf<String?>(null) + (loaded?.take(24) ?: sessions.map { it.directory }.filter { it.isNotEmpty() }).distinct()
+        // At most 24 locations a round, the same bound when falling back to the sessions' directories; a larger
+        // set is swept in turns across retries (the read stays incomplete until a round covered everything).
+        val candidates = (loaded ?: sessions.map { it.directory }.filter { it.isNotEmpty() }).distinct()
+        if (loaded == null || candidates.size > 24) failed = true
+        val batch = window(candidates, locationCursor, 24)
+        if (candidates.size > 24) locationCursor = (locationCursor + 24) % candidates.size
+        val dirs: List<String?> = listOf<String?>(null) + batch
         val perms = ArrayList<JsonObject>()
         val fms = ArrayList<JsonObject>()
         val failedDirs = HashSet<String?>()
@@ -358,7 +374,10 @@ class Store(val api: Api, val link: Link) {
         }
         val uncovered = (permissions.filter { !covered(it) } + forms.filter { !covered(it) }).map { it["sessionID"].text }.filter { it.isNotEmpty() }.distinct()
         val perSession = HashMap<String, Pair<List<JsonObject>, List<JsonObject>>?>()
-        for (sid in uncovered.take(12)) {
+        if (uncovered.size > 12) failed = true
+        val sessionBatch = window(uncovered, sessionCursor, 12)
+        if (uncovered.size > 12) sessionCursor = (sessionCursor + 12) % uncovered.size
+        for (sid in sessionBatch) {
             perSession[sid] = runCatching { list("/api/session/$sid/permission", null) to list("/api/session/$sid/form", null) }.getOrNull()
         }
         for (old in permissions.filter { !covered(it) }) {
@@ -437,7 +456,7 @@ class Store(val api: Api, val link: Link) {
             }
             runCatching {
                 for (f in api.data("/api/session/${t.sessionId}/form").arr.mapNotNull { it.obj }) {
-                    if (forms.none { it["id"].text == f["id"].text }) forms.add(f)
+                    if (usableRequest(f, true) && forms.none { it["id"].text == f["id"].text }) forms.add(f)
                 }
             }
             runCatching {
@@ -701,7 +720,7 @@ class Store(val api: Api, val link: Link) {
             type == "permission.replied" -> permissions.removeAll { it["id"].text == d["requestID"].text || it["id"].text == d["id"].text }
             type == "form.created" -> {
                 val f = d["form"].obj ?: d
-                if (forms.none { it["id"].text == f["id"].text }) forms.add(f)
+                if (usableRequest(f, true) && forms.none { it["id"].text == f["id"].text }) forms.add(f)
                 alerts.tryEmit(Alert.Form(f["sessionID"].text))
             }
             type == "form.replied" || type == "form.cancelled" -> {

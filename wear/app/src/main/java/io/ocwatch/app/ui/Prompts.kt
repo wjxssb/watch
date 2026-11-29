@@ -152,10 +152,20 @@ fun FormSheet(form: JsonObject) {
     }
     fun visible(f: JsonObject): Boolean {
         if (f["hidden"].bool) return false
+        // Same rules as the server: an unanswered field satisfies no condition (eq or neq); a multiselect
+        // matches when it contains the value; numbers compare as numbers.
+        fun same(a: Any?, b: Any?): Boolean = when {
+            a is Number && b is Number -> a.toDouble() == b.toDouble()
+            a is Number && b is String -> b.toDoubleOrNull()?.let { a.toDouble() == it } ?: false
+            a is String && b is Number -> a.toDoubleOrNull()?.let { it == b.toDouble() } ?: false
+            else -> a?.toString() == b?.toString()
+        }
         return f["when"].arr.all { w ->
             val current = answers[w["key"].text]
+            val unanswered = current == null || (current is String && current.isEmpty()) || (current is List<*> && current.isEmpty())
+            if (unanswered) return@all false
             val want = w["value"].plain()
-            val eq = current?.toString() == want?.toString()
+            val eq = if (current is List<*>) current.any { same(it, want) } else same(current, want)
             if (w["op"].text == "neq") !eq else eq
         }
     }
