@@ -1854,6 +1854,9 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                     if (terminal && text.any { it == '\n' || it == '\r' }) {
                         // The pad it was pressed in is gone (or now shows another window): nothing goes, nothing is armed.
                         if (WindowClipboard.session != session) { note = "窗口已经变了，没有粘贴"; return@runCatching }
+                        // Which window is behind the card is not known right now (the live link is down): several lines
+                        // go into a terminal only once it is known again.
+                        if (window == 0L) { note = "实时连接断了，多行内容暂不粘贴"; return@runCatching }
                         val a = WindowClipboard.armed
                         val now = android.os.SystemClock.uptimeMillis()
                         if (a == null || a.text != text || a.session != session || now - a.at > 3000) {
