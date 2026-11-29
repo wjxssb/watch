@@ -1724,12 +1724,15 @@ object WindowClipboard {
 
     fun use(e: Entry) { text = e.text; save() }
 
-    fun edit(e: Entry, new: String) {
+    /** Changes an entry; false (nothing changed) when the new text is longer than the watch keeps. */
+    fun edit(e: Entry, new: String): Boolean {
         val i = history.indexOf(e)
-        if (i < 0 || new.isEmpty()) return
-        history[i] = e.copy(text = keep(new))
-        if (text == e.text) text = keep(new)
+        if (i < 0 || new.isEmpty()) return true
+        if (new.length > LONGEST) return false
+        history[i] = e.copy(text = new)
+        if (text == e.text) text = new
         save()
+        return true
     }
 
     fun forget(e: Entry) {
@@ -1795,9 +1798,9 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                         // Longer than the watch keeps: said, with how much was kept.
                         note = if (kept.length < text.length) "太长，只留了前 ${kept.length} 字（共 ${text.length}）" else "已复制 ${text.length} 字"
                     }
-                    // The same text copied again: it is what the watch holds already.
-                    text.isNotEmpty() && text == WindowClipboard.text -> note = "已复制 ${text.length} 字"
-                    else -> note = "没有选中的文字：长按后拖动来选"
+                    // Nothing changed: no copy can be told to have happened (nothing selected, or the program did not
+                    // copy); never reported as one.
+                    else -> note = "没有复制到：先长按拖动选中文字"
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1967,12 +1970,17 @@ private fun KeyCapBase(label: String?, accent: Boolean, enabled: Boolean, onClic
 private fun ClipboardPage(onPaste: (WindowClipboard.Entry) -> Unit, onBack: () -> Unit) {
     val ctx = LocalContext.current
     var editing by remember { mutableStateOf<WindowClipboard.Entry?>(null) }
-    val edit = rememberTextInput(raw = true) { new -> editing?.let { WindowClipboard.edit(it, new) }; editing = null }
+    var note by remember { mutableStateOf("") }
+    LaunchedEffect(note) { if (note.isNotEmpty()) { delay(2600); note = "" } }
+    val edit = rememberTextInput(raw = true) { new ->
+        editing?.let { if (!WindowClipboard.edit(it, new)) note = "太长了：最多 100000 字，没有保存" }
+        editing = null
+    }
     var confirm by remember { mutableStateOf(false) }
     LaunchedEffect(confirm) { if (confirm) { delay(2500); confirm = false } }
     val items = WindowClipboard.history
     ListScreen { lc ->
-        item { Heading("剪贴板", sub = if (items.isEmpty()) "复制过的文字会留在这里" else "点一条粘贴 · ✎ 修改 · 左滑删除", modifier = morph(lc.spec)) }
+        item { Heading("剪贴板", sub = note.ifEmpty { if (items.isEmpty()) "复制过的文字会留在这里" else "点一条粘贴 · ✎ 修改 · 左滑删除" }, modifier = morph(lc.spec)) }
         items(items.size, key = { "c" + items[it].at + "-" + items[it].text.hashCode() }) { i ->
             val e = items[i]
             SwipeRow("删除", Ic.Trash, onAction = { WindowClipboard.forget(e) }, modifier = morph(lc.spec)) {

@@ -256,6 +256,7 @@ export class Live {
   private audio?: { enc: Subprocess; tap: Tap }
   private audioToken = 0
   private wantAudio = false
+  private unknownSaid = false
   private gen = 0
   private level = 0
   private dropping = false
@@ -551,7 +552,19 @@ export class Live {
       const source = await sourceOf(this.cardId, card.kind, agentScreen(), card.xid).catch(() => undefined)
       // Looked up for a window that is no longer this card's: given up (a new lookup is under way).
       if (token !== this.audioToken || this.ended || !this.wantAudio || this.card?.xid !== card.xid) return
-      if (!source) return this.text({ type: "error", what: "audio", error: "分不出这个窗口自己的声音" })
+      if (!source) {
+        // Not (yet) to be told (a window just opening, its program not up): said once, and looked for again shortly
+        // while the same window is wanted with sound.
+        if (!this.unknownSaid) {
+          this.unknownSaid = true
+          this.text({ type: "error", what: "audio", error: "分不出这个窗口自己的声音" })
+        }
+        setTimeout(() => {
+          if (token === this.audioToken && this.wantAudio && !this.audio && !this.ended && this.card?.xid === card.xid) this.startAudio()
+        }, 3000)
+        return
+      }
+      this.unknownSaid = false
       const args = [
         ...WITH_PARENT, "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", "pipe:0",
