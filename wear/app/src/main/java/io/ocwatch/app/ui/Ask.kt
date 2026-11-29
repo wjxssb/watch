@@ -126,7 +126,9 @@ fun BoxScope.AskCapsule(toolbar: AskToolbar, sourceOf: () -> String?, onAsk: (Qu
                 .clickable {
                     Haptics.click(ctx)
                     val entry = sourceOf()
-                    toolbar.take(ctx)?.let { onAsk(Quote(it, entry?.let { e -> toolbar.sources[e] }.orEmpty(), origin = entry.orEmpty())) }
+                    // Which selection this is: the screen and where on it (two equal passages are two quotes).
+                    val origin = entry?.let { "$it@${rect.left.roundToInt()},${rect.top.roundToInt()}" }.orEmpty()
+                    toolbar.take(ctx)?.let { onAsk(Quote(it, entry?.let { e -> toolbar.sources[e] }.orEmpty(), origin = origin)) }
                 }
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,

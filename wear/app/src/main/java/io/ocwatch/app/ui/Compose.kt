@@ -96,27 +96,24 @@ object Drafts {
     fun detach(a: ComposeArgs) { map.entries.removeAll { it.value === a } }
 
     /**
-     * A send that failed: that draft (whose composer may still be open) is the conversation's draft again. Anything
-     * gathered meanwhile in a newer one is moved into it, after its own content, keeping every quote; the newer one
-     * points to it, so a composer showing the newer one switches over and nothing is left in two places.
+     * A send that failed: its content comes back as the conversation's draft. If a newer draft was started
+     * meanwhile, the failed content is moved into that one (ahead of it, every quote kept): the newer draft may have
+     * an editor open (a picker), while the failed one's controls were locked during the send. The failed composer
+     * switches to the newer draft, which shows the whole result, mode included, before anything is sent again.
      */
     @Synchronized
     fun restore(a: ComposeArgs) {
         val key = a.sessionId ?: ""
         val newer = map[key]
-        map[key] = a
-        if (newer == null || newer === a) return
+        if (newer == null || newer === a) { map[key] = a; return }
         val o = a.draft; val n = newer.draft
-        o.text = listOf(o.text.trim(), n.text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
-        o.quotes.addAll(n.quotes)
-        n.files.forEach { f -> if (f !in o.files) o.files.add(f) }
-        n.agents.forEach { g -> if (g !in o.agents) o.agents.add(g) }
-        n.skills.forEach { k -> if (k !in o.skills) o.skills.add(k) }
-        // The failed message's own mode (command, shell, delivery) stands; the newer one's apply only if it had none.
-        if (o.command == null) o.command = n.command
-        if (!o.shell && o.command == null) o.shell = n.shell
-        newer.mergedInto = a
-        if (AskState.target === newer) AskState.target = a
+        n.text = listOf(o.text.trim(), n.text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
+        n.quotes.addAll(0, o.quotes)
+        o.files.forEach { f -> if (f !in n.files) n.files.add(f) }
+        o.agents.forEach { g -> if (g !in n.agents) n.agents.add(g) }
+        o.skills.forEach { k -> if (k !in n.skills) n.skills.add(k) }
+        a.mergedInto = newer
+        if (AskState.target === a) AskState.target = newer
     }
 }
 
@@ -131,7 +128,8 @@ fun ComposeScreen(args: ComposeArgs) {
     val d = args.draft
     val sid = args.sessionId
     val busy = sid != null && store.busy.containsKey(sid)
-    var sending by remember { mutableStateOf(false) }
+    // The draft's own flag, not the screen's: a composer recreated mid-send is still locked.
+    val sending = args.sending
     val input = rememberTextInput { text -> d.text = if (d.text.isBlank()) text else d.text.trimEnd() + " " + text }
 
     LaunchedEffect(Unit) {
@@ -143,14 +141,13 @@ fun ComposeScreen(args: ComposeArgs) {
     }
 
     fun send(text: String) {
-        if (sending) return
+        if (args.sending) return
         val typed = text.trim()
         // Quotes travel as quoted lines ahead of the wearer's words; on screen they stay small cards.
         val quoted = if (d.shell) "" else quotesToText(d.quotes)
         val body = if (quoted.isEmpty()) typed else if (typed.isEmpty()) quoted else "$quoted\n\n$typed"
         if (body.isEmpty() && d.command == null && d.skills.isEmpty() && d.files.isEmpty()) return
         if (d.shell && d.quotes.isNotEmpty()) return // a shell command carries no quotes: shown, never silently dropped
-        sending = true
         args.sending = true
         Drafts.detach(args) // frozen: quotes gathered from now on start a new message
         // Everything sent is read now, once: the request does not depend on what happens on screen meanwhile.
@@ -195,7 +192,6 @@ fun ComposeScreen(args: ComposeArgs) {
                     if (sid == null) nav.go("session", id)
                 }
             } finally {
-                sending = false
                 args.sending = false
                 if (!ok) Drafts.restore(args)
             }
