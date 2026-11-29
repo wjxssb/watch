@@ -26,6 +26,7 @@ import type { ServerWebSocket, Subprocess } from "bun"
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { feedCall } from "./docs"
+import { Tap, sourceOf } from "./sound"
 
 export type LiveData = { kind: "live"; device: string; card: string; live?: Live; untrack?: () => void; closed?: boolean }
 
@@ -66,11 +67,6 @@ function agentScreen(): { display: string; auth: string } | undefined {
     } catch {}
   }
   return undefined
-}
-
-function pulseServer() {
-  const run = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`
-  return process.env.OCW_LIVE_PULSE || `unix:${join(run, "opencode-browser-audio", "pulse", "native")}`
 }
 
 // ---------------------------------------------------------------- stream parsing
@@ -233,13 +229,13 @@ async function tail(stream: ReadableStream<Uint8Array>): Promise<string> {
 
 // ---------------------------------------------------------------- one live window
 
-type Card = { xid: number; box: [number, number, number, number]; size: [number, number]; onStage: boolean; title: string; url?: string }
+type Card = { xid: number; box: [number, number, number, number]; size: [number, number]; onStage: boolean; title: string; url?: string; kind: string }
 type Want = { crop: [number, number, number, number] | null; out: [number, number]; fps: number }
 
 function cardOf(c: any): Card | undefined {
   if (!c || typeof c.xid !== "number" || !Array.isArray(c.box) || c.box.length !== 4) return undefined
   const box = c.box.map((n: any) => Math.round(Number(n) || 0)) as Card["box"]
-  return { xid: c.xid, box, size: [box[2], box[3]], onStage: !!c.on_stage, title: String(c.title ?? ""), url: typeof c.url === "string" ? c.url : undefined }
+  return { xid: c.xid, box, size: [box[2], box[3]], onStage: !!c.on_stage, title: String(c.title ?? ""), url: typeof c.url === "string" ? c.url : undefined, kind: String(c.kind ?? "") }
 }
 
 const even = (n: number) => Math.max(16, Math.round(n / 2) * 2)
@@ -257,7 +253,9 @@ export class Live {
   private want?: Want
   private video?: { proc: Subprocess; udp: { close(): void } }
   private videoToken = 0
-  private audio?: Subprocess
+  private audio?: { enc: Subprocess; tap: Tap }
+  private audioToken = 0
+  private wantAudio = false
   private gen = 0
   private level = 0
   private dropping = false
@@ -323,7 +321,10 @@ export class Live {
     }
     if ("audio" in m) {
       if (m.audio) this.startAudio()
-      else this.stopAudio()
+      else {
+        this.wantAudio = false
+        this.stopAudio()
+      }
     }
   }
 
@@ -377,6 +378,7 @@ export class Live {
         if (!before || before.size[0] !== c.size[0] || before.size[1] !== c.size[1] || before.title !== c.title || before.url !== c.url) {
           this.text({ type: "card", size: c.size, title: c.title, ...(c.url ? { url: c.url } : {}) })
         }
+        if (!before && this.wantAudio && !this.audio) this.startAudio()
         const moved = before && (before.xid !== c.xid || before.onStage !== c.onStage || before.box.some((n, i) => n !== c.box[i]))
         if (moved && this.want) this.startVideo()
         else if (!before && this.want) this.startVideo()
@@ -525,46 +527,73 @@ export class Live {
   private stopAudio() {
     const a = this.audio
     this.audio = undefined
+    this.audioToken++
+    a?.tap.stop()
     try {
-      a?.kill("SIGKILL")
+      a?.enc.kill("SIGKILL")
     } catch {}
   }
 
+  /** The window's own sound only (sound.ts): its programs' streams, linked to a recorder of this session. */
   private startAudio() {
+    this.wantAudio = true
     if (this.audio || this.ended) return
     if (!existsSync(WITH_PARENT[0])) return this.text({ type: "error", what: "audio", error: NO_PARENT_GUARD })
-    const args = [
-      ...WITH_PARENT, "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
-      "-f", "pulse", "-server", pulseServer(), "-name", "opencode-watch", "-fragment_size", "3840", "-i", "auto_null.monitor",
-      // Mono at 40 kb/s in 40 ms frames: clear on a watch speaker or earbuds, 25 messages a second.
-      "-ac", "1", "-c:a", "libopus", "-b:a", "40k", "-vbr", "on", "-application", "audio", "-frame_duration", "40",
-      "-f", "ogg", "-page_duration", "40000", "-flush_packets", "1", "pipe:1",
-    ]
-    let proc: Subprocess<"ignore", "pipe", "pipe">
-    try {
-      proc = Bun.spawn(args, { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { PATH: "/usr/bin:/bin" } })
-    } catch (err) {
-      return this.text({ type: "error", what: "audio", error: String(err).slice(0, 200) })
-    }
-    this.audio = proc
-    let n = 0
-    const packets = new OggPackets((p) => {
-      if (this.audio !== proc || this.ended) return
-      n++
-      if (n === 1) return this.text({ type: "audio", head: Buffer.from(p).toString("base64"), rate: 48000, channels: 1 })
-      if (n === 2) return // OpusTags
-      // Digital silence (nothing playing) is a packet of a few bytes (measured: 5 at 40 ms; even a -70 dB tone is
-      // 95 and up): not sent; the watch plays silence for what does not come.
-      if (p.length <= 12) return
-      if (this.ws.getBufferedAmount() > BACKLOG_CLOSE / 4) return
-      this.binary(2, 0, p)
-    })
-    void pump(proc.stdout, (c) => packets.push(c))
+    const card = this.card
+    if (!card) return // known in a moment (follow): started then
+    const token = ++this.audioToken
     void (async () => {
-      const why = await tail(proc.stderr)
-      const code = await proc.exited
-      if (this.audio === proc && !this.ended) {
-        this.audio = undefined
+      const source = await sourceOf(this.cardId, card.kind).catch(() => undefined)
+      if (token !== this.audioToken || this.ended || !this.wantAudio) return
+      if (!source) return this.text({ type: "error", what: "audio", error: "分不出这个窗口自己的声音" })
+      const args = [
+        ...WITH_PARENT, "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", "pipe:0",
+        // Mono at 40 kb/s in 40 ms frames: clear on a watch speaker or earbuds, 25 messages a second.
+        "-c:a", "libopus", "-b:a", "40k", "-vbr", "on", "-application", "audio", "-frame_duration", "40",
+        "-f", "ogg", "-page_duration", "40000", "-flush_packets", "1", "pipe:1",
+      ]
+      let enc: Subprocess<"pipe", "pipe", "pipe">
+      try {
+        enc = Bun.spawn(args, { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { PATH: "/usr/bin:/bin" } })
+      } catch (err) {
+        return this.text({ type: "error", what: "audio", error: String(err).slice(0, 200) })
+      }
+      const tap = new Tap(
+        source, WITH_PARENT,
+        (pcm) => {
+          if (this.audio?.enc !== enc) return
+          try {
+            enc.stdin.write(pcm)
+            enc.stdin.flush()
+          } catch {}
+        },
+        (why) => {
+          if (this.audio?.enc === enc && !this.ended) {
+            this.stopAudio()
+            this.text({ type: "error", what: "audio", error: why })
+          }
+        },
+      )
+      this.audio = { enc, tap }
+      tap.start()
+      let n = 0
+      const packets = new OggPackets((p) => {
+        if (this.audio?.enc !== enc || this.ended) return
+        n++
+        if (n === 1) return this.text({ type: "audio", head: Buffer.from(p).toString("base64"), rate: 48000, channels: 1 })
+        if (n === 2) return // OpusTags
+        // Digital silence (nothing playing) is a packet of a few bytes (measured: 5 at 40 ms; even a -70 dB tone is
+        // 95 and up): not sent; the watch plays silence for what does not come.
+        if (p.length <= 12) return
+        if (this.ws.getBufferedAmount() > BACKLOG_CLOSE / 4) return
+        this.binary(2, 0, p)
+      })
+      void pump(enc.stdout, (c) => packets.push(c))
+      const why = await tail(enc.stderr)
+      const code = await enc.exited
+      if (this.audio?.enc === enc && !this.ended) {
+        this.stopAudio()
         this.text({ type: "error", what: "audio", error: why || `ffmpeg ${code}` })
       }
     })()

@@ -785,12 +785,14 @@ fun AppsScreen(sessionId: String) {
     val nav = LocalNav.current
     var filter by remember { mutableStateOf("") }
     val search = rememberTextInput { filter = it }
+    /** Apps being opened right now (by desktop id). */
+    val opening = remember { java.util.Collections.synchronizedSet(HashSet<String>()) }
     Loaded("apps", "应用", load = {
         store.api.rpc(WB, "applications", jsonOf()).arr.mapNotNull { it.obj }.map { a -> Triple(a, decodeIcon(a["icon"].obj), a["running"].bool) }
     }) { all, _ ->
         val apps = all.filter { filter.isEmpty() || it.first["name"].text.contains(filter, true) || it.first["words"].text.contains(filter, true) }
             .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
-        fun open(a: JsonObject) = store.act("打开应用") {
+        fun openApp(a: JsonObject) = store.act("打开应用") {
             // Open already in a window of its own (the watch's or the side panel's, a mirror or not): that window, not
             // a second one.
             val open = app.api.feed(jsonOf("op" to "cards")).first["cards"].arr.mapNotNull { it.obj }
@@ -800,9 +802,17 @@ fun AppsScreen(sessionId: String) {
             // Opened as the wearer's own: a program that keeps one copy and already runs on the desktop (WeChat, Claude,
             // Blender, ...) is not started again; its window on the desktop is shown as it is (a mirror), and is used,
             // marked and handed to the agent like any other window. Never "again" (that would start a second copy).
-            val body = jsonOf("op" to "open_app", "desktop_id" to a["id"].text, "width" to 760, "height" to 760,
+            // At a desktop's size: a program laid out for a desktop is whole there (in a small screen it is cut off, as
+            // QQ音乐 was at 760x760), and the watch shows all of it fitted to the dial, then zooms.
+            val body = jsonOf("op" to "open_app", "desktop_id" to a["id"].text, "width" to APP_WIDTH, "height" to APP_HEIGHT,
                 "session" to sessionId.ifEmpty { null }, "opener" to "user")
             app.api.feed(body).first["card"].obj?.get("id").text.takeIf { it.isNotEmpty() }?.let { nav.go("card", it) }
+        }
+        fun open(a: JsonObject) {
+            // A second tap while the first is still opening is the same open (never two windows of one app).
+            val id = a["id"].text
+            if (!opening.add(id)) return
+            openApp(a).invokeOnCompletion { opening.remove(id) }
         }
         ListScreen { ctx ->
             item { Heading("应用", sub = if (filter.isEmpty()) "在电脑的代理屏幕上打开，画面传到手表" else "筛选：$filter", modifier = morph(ctx.spec)) }
@@ -833,6 +843,8 @@ fun AppsScreen(sessionId: String) {
 // ------------------------------------------------------------- live windows
 
 /** A web page the watch opens: desktop-sized window, page at 80 % (see WebScreen). */
+private const val APP_WIDTH = 1600
+private const val APP_HEIGHT = 1000
 private const val WEB_WIDTH = 1280
 private const val WEB_HEIGHT = 1000
 private const val WEB_PAGE_ZOOM = 80
