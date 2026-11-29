@@ -19,6 +19,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.withLink
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -206,6 +211,64 @@ class MdColors(val strong: Color, val emph: Color, val code: Color, val codeBg: 
 
 /** What happens when a link, URL or file path in text is tapped. */
 val LocalLinks = staticCompositionLocalOf<(String) -> Unit> { {} }
+/** Long-press on a link: the whole link (a page, a file, a document) goes into the message being gathered. */
+val LocalLinkQuote = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/**
+ * Text whose links answer both ways: a tap opens the link, a long press quotes the whole of it (no word-by-word
+ * selection of a URL). A press anywhere else is left alone, so selecting ordinary words, scrolling and the
+ * surrounding row's own tap work as before.
+ */
+@Composable
+fun LinkedText(
+    text: AnnotatedString, style: androidx.compose.ui.text.TextStyle, color: Color, modifier: Modifier = Modifier,
+    softWrap: Boolean = true, maxLines: Int = Int.MAX_VALUE, overflow: androidx.compose.ui.text.style.TextOverflow = androidx.compose.ui.text.style.TextOverflow.Clip,
+    textAlign: androidx.compose.ui.text.style.TextAlign? = null,
+) {
+    val quote = LocalLinkQuote.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var layout by remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    val press = if (quote == null || text.getLinkAnnotations(0, text.length).isEmpty()) Modifier else Modifier.pointerInput(text, quote) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val l = layout ?: return@awaitEachGesture
+            val at = l.getOffsetForPosition(down.position)
+            // Only a press right on a link's own words (not on empty space at the end of its line).
+            val box = runCatching { l.getBoundingBox(at.coerceAtMost(text.length - 1)) }.getOrNull()
+            val link = text.getLinkAnnotations(at, at + 1).firstOrNull()?.item as? LinkAnnotation.Clickable
+            if (link == null || box == null || down.position.x > box.right + 24f || down.position.x < box.left - 24f) return@awaitEachGesture
+            // This press is the link's: the selection and the link's own click must not see it.
+            down.consume()
+            val slop = viewConfiguration.touchSlop
+            val held = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                while (true) {
+                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                    val c = e.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
+                    if (!c.pressed) { c.consume(); return@withTimeoutOrNull true } // a tap
+                    if ((c.position - down.position).getDistance() > slop) return@withTimeoutOrNull false // a scroll: let it go
+                }
+                @Suppress("UNREACHABLE_CODE") false
+            }
+            when (held) {
+                true -> link.linkInteractionListener?.onClick(link)
+                null -> {
+                    Haptics.click(ctx); quote(link.tag)
+                    // Swallow the rest of this press, so lifting the finger does not also open the link.
+                    while (true) {
+                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                        e.changes.forEach { it.consume() }
+                        if (e.changes.none { it.pressed }) break
+                    }
+                }
+                false -> Unit
+            }
+        }
+    }
+    Text(
+        text, style = style, color = color, modifier = modifier.then(press), softWrap = softWrap, maxLines = maxLines,
+        overflow = overflow, textAlign = textAlign, onTextLayout = { layout = it },
+    )
+}
 
 private val URL_RE = Regex("https?://[^\\s<>\"'）)\\]】」，。；]+")
 private val PATH_RE = Regex("(?<![\\w/.~-])(?:~|/(?:home|tmp|etc|usr|var|opt|mnt|srv|root|data|media))(?:/[\\w.@+\\-]+)+(?::\\d+)?")
@@ -404,13 +467,13 @@ fun MarkdownBlock(b: MdBlock, modifier: Modifier = Modifier, color: Color = T.c.
     androidx.compose.foundation.text.selection.SelectionContainer {
     Box(modifier.fillMaxWidth()) {
         when (b) {
-            is MdBlock.Para -> Text(inlineMarkdown(b.text, mc, onLink), style = T.t.body, color = color)
+            is MdBlock.Para -> LinkedText(inlineMarkdown(b.text, mc, onLink), style = T.t.body, color = color)
             is MdBlock.Head -> Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (b.level <= 2) {
                     Box(Modifier.width(3.dp).height(15.dp).clip(RoundedCornerShape(2.dp)).background(T.c.mdHeading))
                     Spacer(Modifier.width(6.dp))
                 }
-                Text(
+                LinkedText(
                     inlineMarkdown(b.text, mc, onLink),
                     style = if (b.level <= 2) T.t.title else T.t.body.copy(fontWeight = FontWeight.SemiBold),
                     color = if (b.level <= 3) T.c.mdHeading else color,
@@ -426,11 +489,11 @@ fun MarkdownBlock(b: MdBlock, modifier: Modifier = Modifier, color: Color = T.c.
             }
             is MdBlock.Bullet -> Row(Modifier.padding(start = (b.indent * 8).dp)) {
                 Text(b.marker, style = T.t.body.copy(fontWeight = FontWeight.Bold), color = if (b.marker == "☑") T.c.green else T.c.mdBullet, modifier = Modifier.width(if (b.marker.length > 1) 18.dp else 11.dp))
-                Text(inlineMarkdown(b.text, mc, onLink), style = T.t.body, color = color)
+                LinkedText(inlineMarkdown(b.text, mc, onLink), style = T.t.body, color = color)
             }
             is MdBlock.Quote -> Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
                 Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(T.c.mdQuote))
-                Text(inlineMarkdown(b.text, mc, onLink), style = T.t.body.copy(fontStyle = FontStyle.Italic), color = T.c.mdQuote.copy(alpha = 0.9f), modifier = Modifier.padding(start = 7.dp))
+                LinkedText(inlineMarkdown(b.text, mc, onLink), style = T.t.body.copy(fontStyle = FontStyle.Italic), color = T.c.mdQuote.copy(alpha = 0.9f), modifier = Modifier.padding(start = 7.dp))
             }
             is MdBlock.Table -> TableBlock(b.rows)
             MdBlock.Rule -> Box(Modifier.fillMaxWidth().padding(vertical = 3.dp).height(1.dp).background(T.c.line))
@@ -498,13 +561,13 @@ fun TableScreen(rows: List<List<String>>) {
         items(body.size) { r ->
             val row = body[r]
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).padding(horizontal = 11.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(inlineMarkdown(row.firstOrNull() ?: "", mc, onLink), style = T.t.body.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent)
+                LinkedText(inlineMarkdown(row.firstOrNull() ?: "", mc, onLink), style = T.t.body.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent)
                 for (cIdx in 1 until maxOf(header.size, row.size)) {
                     val value = row.getOrNull(cIdx) ?: ""
                     if (value.isBlank()) continue
                     Row {
                         Text(stripInline(header.getOrNull(cIdx) ?: "#${cIdx + 1}"), style = T.t.tiny, color = T.c.muted, modifier = Modifier.width(58.dp).padding(top = 2.dp), maxLines = 2)
-                        Text(inlineMarkdown(value, mc, onLink), style = T.t.small, color = T.c.text, modifier = Modifier.weight(1f))
+                        LinkedText(inlineMarkdown(value, mc, onLink), style = T.t.small, color = T.c.text, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -544,7 +607,7 @@ fun CodeBlock(code: String, lang: String = "", modifier: Modifier = Modifier, ma
         // face spaces accents and arrows badly.
         androidx.compose.foundation.text.selection.SelectionContainer {
             if (lang == "math") Text(styled, style = T.t.body, color = T.c.mdEmph, softWrap = true, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
-            else Text(styled, style = T.t.monoSmall, color = T.c.text, softWrap = true)
+            else LinkedText(styled, style = T.t.monoSmall, color = T.c.text, softWrap = true)
         }
     }
 }

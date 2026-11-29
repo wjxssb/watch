@@ -253,7 +253,7 @@ fun SessionScreen(sessionId: String) {
     val title = info?.title?.ifEmpty { "新会话" } ?: "会话"
     val linkBase = info?.directory?.ifEmpty { null }
     QuoteSource("这段对话")
-    androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { target -> openLink(app, nav, target, linkBase) }) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { target -> openLink(app, nav, target, linkBase) }, LocalLinkQuote provides { target -> quoteLink(app, target, linkBase) }) {
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ScreenScaffold(
             scrollState = state,
@@ -466,7 +466,11 @@ fun AttachmentView(a: Attachment, modifier: Modifier = Modifier, large: Boolean 
             size = if (large) 900 else 420, zoomUri = a.zoom,
         )
     } else Row(
-        modifier.clip(RoundedCornerShape(12.dp)).background(T.c.bg.copy(alpha = 0.35f)).clickable { Haptics.tick(ctx); openAttachment(app, nav, a) }
+        // Tap opens it; long-press quotes the whole file into the message being gathered.
+        modifier.clip(RoundedCornerShape(12.dp)).background(T.c.bg.copy(alpha = 0.35f)).combinedClickable(
+            onClick = { Haptics.tick(ctx); openAttachment(app, nav, a) },
+            onLongClick = { Haptics.click(ctx); quoteAttachment(app, a) },
+        )
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -504,7 +508,7 @@ private fun UserBubble(msg: Msg, onClick: () -> Unit) {
             QuotesChip(quotes, Modifier.padding(bottom = 4.dp))
             if (text.isNotBlank()) {
                 val styled = remember(text, colors) { linkifiedText(text, colors) { links(it) } }
-                Text(styled, style = T.t.body, color = T.c.text, maxLines = 7, overflow = TextOverflow.Ellipsis)
+                LinkedText(styled, style = T.t.body, color = T.c.text, maxLines = 7, overflow = TextOverflow.Ellipsis)
             }
             for (a in remember(j) { attachmentsOf(j) }) AttachmentView(a, Modifier.padding(top = 4.dp))
             for (a in j["agents"].arr) Tag("@" + a["name"].text, T.c.purple, Modifier.padding(top = 3.dp))
@@ -536,6 +540,16 @@ private fun ThinkRow(part: Part, open: Boolean, onToggle: () -> Unit) {
             if (text.isNotBlank()) Text(text.trim(), style = T.t.small.copy(fontStyle = FontStyle.Italic), color = T.c.muted, modifier = Modifier.padding(start = 18.dp, top = 2.dp))
         }
     }
+}
+
+/** The file or page a tool call worked on, if it names one. */
+fun toolTarget(p: Part): String? {
+    val input = p.input.obj ?: return null
+    for (k in listOf("filePath", "file_path", "path", "file", "url")) {
+        val v = input[k]
+        if (v is JsonPrimitive && v.isString && v.content.isNotBlank()) return v.content
+    }
+    return null
 }
 
 data class ToolLook(val icon: ImageVector, val label: String, val detail: String)
@@ -608,7 +622,16 @@ private fun ToolGroup(row: TRow.Tools, open: Boolean, onToggle: () -> Unit, onOp
 private fun ToolLine(p: Part, onClick: () -> Unit) {
     val look = toolLook(p)
     val color = when (p.status) { "error" -> T.c.red; "completed" -> T.c.muted; else -> T.c.accent }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp)) {
+    // A tool that worked on a file or a page: long-press quotes that file or page itself.
+    val quote = LocalLinkQuote.current
+    val target = toolTarget(p)
+    val ctx = LocalContext.current
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).combinedClickable(
+            onClick = onClick,
+            onLongClick = if (quote != null && target != null) ({ Haptics.click(ctx); quote(target) }) else null,
+        ).padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(look.icon, null, Modifier.size(14.dp), tint = color)
             Spacer(Modifier.width(7.dp))
@@ -828,8 +851,56 @@ fun quoteImage(app: App, uri: String, shown: ImageBitmap) {
         }
         if (path.isEmpty()) { store.toast("这张图片引用不了"); return@act }
         val draft = AskState.gather(target)
-        if (path !in draft.draft.files) draft.draft.files.add(path)
-        store.toast("已引用图片")
+        store.toast(if (draft.draft.addFile(path)) "已引用图片" else "已引用过")
+    }
+}
+
+/**
+ * Long-press on a link: the whole of it joins the message being gathered. A web page travels as a quoted link
+ * (the agent can open it); a file or document on the PC is attached itself, so the agent reads the file.
+ */
+fun quoteLink(app: App, raw: String, baseDir: String?) {
+    val store = app.store
+    val target = store.lastSessionId
+    val t = raw.trim().trim('<', '>')
+    fun file(path: String) {
+        val draft = AskState.gather(target)
+        store.toast(if (draft.draft.addFile(path)) "已引用 ${displayName(path)}" else "已引用过")
+    }
+    when {
+        t.startsWith("http://") || t.startsWith("https://") ->
+            store.toast(if (AskState.gather(target).draft.addQuote(Quote(t, "链接"))) "已引用链接" else "已引用过")
+        t.startsWith("opencode://file") -> t.substringAfter('?', "").split('&').firstOrNull { it.startsWith("path=") }
+            ?.let { file(java.net.URLDecoder.decode(it.removePrefix("path="), "UTF-8")) } ?: store.toast("这个链接引用不了")
+        t.startsWith("opencode://") || t.startsWith("ssh://") || t.startsWith("mailto:") || t.startsWith("tel:") || t.startsWith("#") ->
+            store.toast(if (AskState.gather(target).draft.addQuote(Quote(t, "链接"))) "已引用链接" else "已引用过")
+        else -> {
+            var p = if (t.startsWith("file://")) java.net.URLDecoder.decode(t.removePrefix("file://"), "UTF-8") else t
+            p = p.substringBefore('#').replace(Regex(":\\d+(:\\d+)?$"), "")
+            val abs = when {
+                p.startsWith("/") -> p
+                p.startsWith("~/") -> p // the PC resolves home
+                !baseDir.isNullOrEmpty() -> baseDir.trimEnd('/') + "/" + p.removePrefix("./")
+                else -> null
+            }
+            // A relative path with nowhere to resolve it: quote the words rather than attach a guess.
+            if (abs != null) file(abs) else store.toast(if (AskState.gather(target).draft.addQuote(Quote(t, "路径"))) "已引用" else "已引用过")
+        }
+    }
+}
+
+/** Long-press on a file in a message: the file itself is attached (bytes kept in the message are saved on the PC first). */
+fun quoteAttachment(app: App, a: Attachment) {
+    val store = app.store
+    val target = store.lastSessionId
+    store.act("引用附件") {
+        val path = a.ref?.let { ref ->
+            val q = ref.split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }
+            app.api.get("/watch/attachment", q + ("save" to "1"))["path"].text.ifEmpty { null }
+        } ?: a.path
+        if (path == null) { store.toast("这个附件引用不了"); return@act }
+        val draft = AskState.gather(target)
+        store.toast(if (draft.draft.addFile(path)) "已引用 ${a.name}" else "已引用过")
     }
 }
 

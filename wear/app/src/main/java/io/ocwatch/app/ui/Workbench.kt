@@ -327,7 +327,7 @@ fun displayName(path: String): String = path.substringAfterLast('/').replace(Reg
 fun askAbout(nav: Nav, path: String) {
     val a = Drafts.forSession(null)
     // A file saved from a message lives in the watch cache, which is no place to work in.
-    if (a.isEmpty() && !path.contains("/.cache/opencode-watch/")) a.draft.directory = path.substringBeforeLast('/')
+    if (a.isEmpty() && !path.contains("/.cache/opencode-watch/")) { a.draft.directory = path.substringBeforeLast('/'); a.draft.directoryChosen = true }
     if (path !in a.draft.files) a.draft.files.add(path)
     nav.go("compose", a)
 }
@@ -447,7 +447,7 @@ private fun WbTextScreen(d: JsonObject) {
     val lang = remember(path) { languageForPath(path) }
     val blocks = remember(text, markdown) { if (markdown) markdownBlocks(text) else emptyList() }
     val chunks = remember(text, markdown) { if (markdown) emptyList() else text.lines().chunked(12).map { it.joinToString("\n") } }
-    androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { t -> openLink(app, nav, t, dir) }) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { t -> openLink(app, nav, t, dir) }, LocalLinkQuote provides { t -> quoteLink(app, t, dir) }) {
         ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = { askAbout(nav, path) }) { ctx ->
             item { Heading(d["name"].text, sub = shortPath(dir) + " · " + humanBytes(d["bytes"].long), modifier = morph(ctx.spec)) }
             if (markdown) markdownItems("f", blocks, ctx)
@@ -824,7 +824,7 @@ fun WebReaderScreen(url: String) {
     QuoteSource(url.removePrefix("https://").removePrefix("http://").substringBefore('/'))
     Loaded("reader$url", "阅读", load = { app.api.get("/watch/web/read", mapOf("url" to url)).obj ?: JsonObject(emptyMap()) }) { r, _ ->
         val blocks = remember(r) { markdownBlocks(r["markdown"].text.ifEmpty { "（这个页面没有可读的正文）" }) }
-        androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { t -> openLink(app, nav, t) }) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { t -> openLink(app, nav, t) }, LocalLinkQuote provides { t -> quoteLink(app, t, null) }) {
             ListScreen { ctx ->
                 item { Heading(r["title"].text.ifEmpty { "网页" }, sub = r["url"].text.removePrefix("https://").substringBefore('/'), modifier = morph(ctx.spec)) }
                 item {

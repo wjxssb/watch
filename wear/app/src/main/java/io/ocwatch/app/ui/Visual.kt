@@ -200,7 +200,7 @@ fun WorktreesScreen() {
                 item { Item("在这里开新会话", icon = Ic.Plus, modifier = morph(ctx.spec)) {
                     // The new-conversation draft (kept like the others); its folder becomes this one only if it holds nothing yet.
                     val a = Drafts.forSession(null)
-                    if (a.isEmpty()) a.draft.directory = p.directory
+                    if (a.isEmpty()) { a.draft.directory = p.directory; a.draft.directoryChosen = true }
                     picked = null; nav.go("compose", a)
                 } }
                 item { Item("看改动", sub = if (p.files == 0) "没有改动" else "${p.files} 个文件", icon = Ic.Diff, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(directory = p.directory)) } }

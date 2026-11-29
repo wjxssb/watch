@@ -146,22 +146,10 @@ object AskState {
     var target by mutableStateOf<ComposeArgs?>(null)
 
     fun gather(sessionId: String?): ComposeArgs = Drafts.forSession(sessionId).also { target = it }
-
-    private var last: Pair<Quote, String?>? = null
-    private var lastAt = 0L
-
-    /**
-     * The same selection on the same screen, for the same conversation, again within a second and a half: a
-     * double tap, not a second quote. Anything else (other screen, other file, other conversation) is kept.
-     */
-    fun isRepeat(q: Quote, sessionId: String?): Boolean {
-        val now = android.os.SystemClock.elapsedRealtime()
-        val key = q to sessionId
-        val repeat = q.origin.isNotEmpty() && key == last && now - lastAt < 1500
-        last = key; lastAt = now
-        return repeat
-    }
 }
+
+/** Quotes compare by their words, ignoring spacing and line breaks. */
+fun quoteKey(text: String): String = text.trim().replace(Regex("\\s+"), " ")
 
 /**
  * While quotes or images are gathered (and not yet asked), a small capsule at the top: how many, and the way to
@@ -213,23 +201,6 @@ fun QuotesChip(quotes: List<Quote>, modifier: Modifier = Modifier, onOpen: (() -
             "+${quotes.size - 1}", style = T.t.tiny, color = T.c.muted,
             modifier = Modifier.padding(start = 4.dp).clip(CircleShape).background(Color(0xFF2A2A31)).padding(horizontal = 6.dp, vertical = 2.dp),
         )
-    }
-}
-
-/** The quotes of a draft, one row each, removable. */
-@Composable
-fun QuotesScreen(draft: Draft) {
-    val nav = LocalNav.current
-    EditingDraft(draft)
-    val quotes = draft.quotes
-    ListScreen { ctx ->
-        item { Heading("引用", sub = "${quotes.size} 段", modifier = morph(ctx.spec)) }
-        for (q in quotes.toList()) item {
-            Item(q.text.replace(Regex("\\s+"), " "), sub = q.source.ifEmpty { null }, icon = Ic.Reply, trailingIcon = Ic.Close, maxTitleLines = 2, modifier = morph(ctx.spec)) {
-                quotes.remove(q)
-                if (quotes.isEmpty()) nav.back()
-            }
-        }
     }
 }
 

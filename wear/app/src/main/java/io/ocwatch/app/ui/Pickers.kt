@@ -233,13 +233,25 @@ fun AttachScreen(draft: Draft) {
         }
     }
     val ctxA = LocalContext.current
-    val attachedCount = draft.files.size + draft.agents.size + draft.skills.size
+    val attachedCount = draft.quotes.size + draft.files.size + draft.agents.size + draft.skills.size
     ListScreen { ctx ->
         item { Heading("附加", sub = if (attachedCount == 0) "让它直接看到某个文件或交给子代理" else "已附加 $attachedCount 项 · 点 × 移除", modifier = morph(ctx.spec)) }
-        // What is attached comes first, each removable on the spot: replacing a file is remove, then pick.
+        // What is attached comes first, each removable on the spot: replacing one is remove, then pick.
+        // Quotes are attachments too, managed here with the rest (there is no separate quote list).
+        for ((i, q) in draft.quotes.toList().withIndex()) item(key = "has-q$i-${q.text.hashCode()}") {
+            Item(
+                q.text.replace(Regex("\\s+"), " "), sub = q.source.ifEmpty { "引用" }, icon = Ic.Reply, tint = T.c.accent,
+                trailingIcon = Ic.Close, maxTitleLines = 1, modifier = morph(ctx.spec),
+            ) { Haptics.tick(ctxA); draft.quotes.remove(q); store.toast("已移除引用") }
+        }
         for (f in draft.files.toList()) item(key = "has-f$f") {
-            Item(f.substringAfterLast('/'), sub = shortPath(f.substringBeforeLast('/')), icon = Ic.File, tint = T.c.blue, trailingIcon = Ic.Close, maxTitleLines = 1, modifier = morph(ctx.spec)) {
-                Haptics.tick(ctxA); draft.files.remove(f); store.toast("已移除 ${f.substringAfterLast('/')}")
+            val pdf = f.endsWith(".pdf", true)
+            Item(
+                displayName(f), sub = if (f.contains("/.cache/opencode-watch/")) "来自对话" else shortPath(f.substringBeforeLast('/')),
+                icon = when { isImageUri(f) -> Ic.Image; pdf -> Ic.Book; else -> Ic.File }, tint = if (pdf) T.c.red else T.c.blue,
+                trailingIcon = Ic.Close, maxTitleLines = 1, modifier = morph(ctx.spec),
+            ) {
+                Haptics.tick(ctxA); draft.files.remove(f); store.toast("已移除 ${displayName(f)}")
             }
         }
         for (a in draft.agents.toList()) item(key = "has-a$a") {
@@ -254,7 +266,7 @@ fun AttachScreen(draft: Draft) {
         }
         if (attachedCount > 1) item(key = "clear") {
             Item("全部移除", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec)) {
-                Haptics.tick(ctxA); draft.files.clear(); draft.agents.clear(); draft.skills.clear(); store.toast("已全部移除")
+                Haptics.tick(ctxA); draft.quotes.clear(); draft.files.clear(); draft.agents.clear(); draft.skills.clear(); store.toast("已全部移除")
             }
         }
         if (attachedCount > 0) item { Section("再加", morph(ctx.spec)) }
@@ -305,7 +317,7 @@ fun DirectoriesScreen(target: Any?) {
     fun choose(path: String) {
         app.ui.directory = path
         app.ui.save()
-        if (draft != null) { draft.directory = path; nav.back() } else args?.onPick?.invoke(path)
+        if (draft != null) { draft.directory = path; draft.directoryChosen = true; nav.back() } else args?.onPick?.invoke(path)
     }
     val typed = rememberTextInput { choose(it.trim()) }
     Loaded("projects", "目录", load = { store.api.get("/api/project").arr.mapNotNull { it.obj }.sortedByDescending { it.path("time", "active").long } }) { projects, _ ->

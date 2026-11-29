@@ -202,7 +202,7 @@ private fun Main(app: App) {
     // Selecting text anywhere shows "问问 OpenCode" (instead of the system copy menu), which quotes it in a new message.
     val askToolbar = remember { AskToolbar() }
     CompositionLocalProvider(
-        LocalNav provides nav, LocalLinks provides { target -> openLink(app, nav, target, app.ui.directory.ifEmpty { null }) },
+        LocalNav provides nav, LocalLinks provides { target -> openLink(app, nav, target, app.ui.directory.ifEmpty { null }) }, LocalLinkQuote provides { target -> quoteLink(app, target, app.ui.directory.ifEmpty { null }) },
         androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider provides askToolbar, LocalAskToolbar provides askToolbar,
         // Selection kept quiet: neutral grey handles, a soft highlight (the handles' size is fixed by Compose).
         androidx.compose.foundation.text.selection.LocalTextSelectionColors provides androidx.compose.foundation.text.selection.TextSelectionColors(
@@ -230,9 +230,8 @@ private fun Main(app: App) {
         // at the top ("↪ n · 去问") opens the message when they are ready.
         AskCapsule(askToolbar, sourceOf = { controller.currentBackStackEntry?.id }) { q ->
             val draft = AskState.gather(store.lastSessionId)
-            // Only a repeated tap on the same selection is ignored; equal text picked again on purpose is kept.
-            if (!AskState.isRepeat(q, store.lastSessionId)) draft.draft.quotes.add(q)
-            store.toast("已引用")
+            // The same words quoted again are recorded once.
+            store.toast(if (draft.draft.addQuote(q)) "已引用" else "已引用过")
         }
         GatheredCapsule { draft ->
             draft.prompted = draft.draft.text.isNotEmpty()
@@ -263,7 +262,6 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "image" to { k -> ImageScreen(LocalNav.current.arg<String>(k) ?: "") },
     "pages" to { k -> LocalNav.current.arg<PagesArgs>(k)?.let { PagesScreen(it) } },
     "mark" to { k -> LocalNav.current.arg<MarkArgs>(k)?.let { MarkScreen(it) } },
-    "quotes" to { k -> LocalNav.current.arg<Draft>(k)?.let { QuotesScreen(it) } },
     "workbench" to { k -> WorkbenchScreen(LocalNav.current.arg<String>(k)) },
     "wbFiles" to { k -> WbFilesScreen(LocalNav.current.arg<String>(k) ?: "") },
     "open" to { k ->

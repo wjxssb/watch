@@ -128,6 +128,16 @@ class QuoteTest {
     }
 
     @Test
+    fun sameWordsQuotedOnce() {
+        val d = Draft()
+        org.junit.Assert.assertTrue(d.addQuote(Quote("梯度  下降\n公式", "对话")))
+        org.junit.Assert.assertFalse(d.addQuote(Quote("梯度 下降 公式", "另一处")))
+        org.junit.Assert.assertFalse(d.addQuote(Quote("   ")))
+        org.junit.Assert.assertTrue(d.addQuote(Quote("梯度下降公式")))
+        org.junit.Assert.assertEquals(2, d.quotes.size)
+    }
+
+    @Test
     fun plainTextHasNoQuotes() {
         val (quotes, rest) = splitQuotes("没有引用的消息")
         org.junit.Assert.assertTrue(quotes.isEmpty())

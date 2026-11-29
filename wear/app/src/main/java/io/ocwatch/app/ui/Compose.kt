@@ -54,17 +54,39 @@ class Draft {
     val agents = mutableStateListOf<String>()
     val skills = mutableStateListOf<Pair<String, String>>() // id, name
     val quotes = mutableStateListOf<Quote>() // text picked out to ask about
+    /** Adds [q] unless the same words are already quoted (whitespace aside): quoting twice records it once. */
+    fun addQuote(q: Quote): Boolean {
+        val k = quoteKey(q.text)
+        if (k.isEmpty() || quotes.any { quoteKey(it.text) == k }) return false
+        quotes.add(q); return true
+    }
+    /**
+     * Adds a file unless it is already attached. A copy the watch had saved on the PC from a message counts as the
+     * same file as the original of that name, so quoting a document and its link records it once.
+     */
+    fun addFile(path: String): Boolean {
+        fun cached(p: String) = p.contains("/.cache/opencode-watch/")
+        if (files.any { it == path || (displayName(it) == displayName(path) && (cached(it) || cached(path))) }) return false
+        files.add(path); return true
+    }
     /** Screens editing this draft right now (pickers): a merge waits until they are closed. */
     var editors by mutableStateOf(0)
     var directory by mutableStateOf("")
+    /** The folder was set on purpose (picked, or the place "开新会话" came from): it is never replaced. */
+    var directoryChosen = false
+    /** The folder was filled in from where the wearer was; once the draft holds something, it stays. */
+    var directoryInit = false
     var model by mutableStateOf<Triple<String, String, String>?>(null) // provider, id, variant
     var agent by mutableStateOf<String?>(null)
 }
 
-class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: Boolean = false) {
+class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: Boolean = false, startedAt: Long? = null) {
     val draft = Draft().also { it.text = initial; it.shell = shell }
-    /** When it was started, in order: a failed send is reconciled into the newest draft, whatever finished first. */
-    val created = order.incrementAndGet()
+    /**
+     * When it was started, in order: a failed send is reconciled into the newest draft, whatever finished first.
+     * A draft moved to the conversation its first send created keeps the order it was started in.
+     */
+    val created = startedAt ?: order.incrementAndGet()
 
     /** What this message's mode cannot carry: a shell command takes only its text, a slash command no skills. */
     fun blocked(): String? = when {
@@ -140,6 +162,14 @@ object Drafts {
         merge(a, newer)
     }
 
+    /** A draft with older content still waiting to be folded into it (an editor of that one is open). */
+    @Synchronized
+    fun pendingInto(a: ComposeArgs): Boolean = pending.any { (_, into) ->
+        var t = into
+        while (true) { if (t === a) return@any true; t = t.mergedInto ?: break }
+        false
+    }
+
     /** An editor closed: merges that were waiting for it happen now. */
     @Synchronized
     fun settle() {
@@ -148,13 +178,37 @@ object Drafts {
         ready.forEach { (a, newer) -> merge(a, newer) }
     }
 
-    private fun merge(a: ComposeArgs, newer: ComposeArgs) {
+    /**
+     * Where content folded into [into] belongs now: [into] itself if it is still the conversation's open draft,
+     * else the draft it was folded into since (following the chain), else whatever draft the conversation has now.
+     * Null when none can take it (the destination went out meanwhile and nothing replaced it).
+     */
+    private fun live(into: ComposeArgs, key: String): ComposeArgs? {
+        var t = into
+        while (true) t = t.mergedInto ?: break
+        if (!t.sent && !t.sending && map[key] === t) return t
+        return map[key]?.takeIf { !it.sent && !it.sending }
+    }
+
+    private fun merge(a: ComposeArgs, into: ComposeArgs) {
+        val key = a.sessionId ?: ""
+        val newer = live(into, key) ?: run {
+            // The destination was sent (or is going out) before this merge could happen: the older draft comes back
+            // as the conversation's draft by itself rather than vanishing with it.
+            map[key] = a; trim(keep = a)
+            if (AskState.target === into) AskState.target = a
+            return
+        }
+        if (newer === a) return
+        // The destination waits for anything still to be folded into it before it can go out (see [pendingInto]).
         val o = a.draft; val n = newer.draft
         n.text = listOf(o.text.trim(), n.text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
-        n.quotes.addAll(0, o.quotes)
+        n.quotes.addAll(0, o.quotes.filter { q -> n.quotes.none { quoteKey(it.text) == quoteKey(q.text) } })
         o.files.forEach { f -> if (f !in n.files) n.files.add(f) }
         o.agents.forEach { g -> if (g !in n.agents) n.agents.add(g) }
         o.skills.forEach { k -> if (k !in n.skills) n.skills.add(k) }
+        if (n.agent == null) n.agent = o.agent
+        if (n.model == null) n.model = o.model
         a.mergedInto = newer
         if (AskState.target === a) AskState.target = newer
     }
@@ -176,7 +230,11 @@ fun ComposeScreen(args: ComposeArgs) {
     val input = rememberTextInput { text -> d.text = if (d.text.isBlank()) text else d.text.trimEnd() + " " + text }
 
     LaunchedEffect(Unit) {
-        if (sid == null && d.directory.isEmpty()) d.directory = app.ui.directory
+        // A new conversation's folder follows where the wearer is, until the draft holds something (or the folder
+        // was picked on purpose): a draft in progress never moves to another project behind the wearer's back.
+        if (sid == null && !d.directoryChosen && (args.isEmpty() || !d.directoryInit)) {
+            d.directory = app.ui.directory; d.directoryInit = true
+        }
         if (!args.prompted && d.text.isEmpty()) {
             args.prompted = true
             input(if (d.shell) "命令" else "对 OpenCode 说", null)
@@ -191,6 +249,8 @@ fun ComposeScreen(args: ComposeArgs) {
         val body = if (quoted.isEmpty()) typed else if (typed.isEmpty()) quoted else "$quoted\n\n$typed"
         if (body.isEmpty() && d.command == null && d.skills.isEmpty() && d.files.isEmpty()) return
         if (args.blocked() != null) return // never send while something shown would be left out
+        // An earlier failed message is still to be folded in (its picker is open): it goes out together, not after.
+        if (Drafts.pendingInto(args)) { store.toast("上一条还在编辑，先完成它"); return }
         args.sending = true
         Drafts.detach(args) // frozen: quotes gathered from now on start a new message
         // Everything sent is read now, once: the request does not depend on what happens on screen meanwhile.
@@ -206,14 +266,14 @@ fun ComposeScreen(args: ComposeArgs) {
         store.act("发送") {
             var ok = false
             var createdId: String? = null
+            var agentDone = agentPick == null
+            var modelDone = modelPick == null
             try {
-                val id = sid ?: run {
-                    val created = store.createSession(directory.ifEmpty { null })
-                    createdId = created // the conversation exists now, whatever fails next
-                    agentPick?.let { store.api.post("/api/session/$created/agent", jsonOf("agent" to it)) }
-                    modelPick?.let { (p, m, v) -> store.api.post("/api/session/$created/model", jsonOf("model" to mapOf("providerID" to p, "id" to m, "variant" to v.ifEmpty { null }))) }
-                    created
-                }
+                val id = sid ?: store.createSession(directory.ifEmpty { null }).also { createdId = it } // exists now, whatever fails next
+                // The conversation's setup comes first. A draft whose first send created the conversation but failed
+                // here still carries the unfinished steps, so trying again finishes them before the message.
+                agentPick?.let { store.api.post("/api/session/$id/agent", jsonOf("agent" to it)); agentDone = true }
+                modelPick?.let { (p, m, v) -> store.api.post("/api/session/$id/model", jsonOf("model" to mapOf("providerID" to p, "id" to m, "variant" to v.ifEmpty { null }))); modelDone = true }
                 when {
                     shell -> store.api.post("/api/session/$id/shell", jsonOf("command" to body))
                     command != null -> store.api.post(
@@ -243,10 +303,13 @@ fun ComposeScreen(args: ComposeArgs) {
                     if (sid == null && made != null) {
                         // The new conversation was created before the failure: the draft belongs to it now, so
                         // trying again continues there instead of starting yet another conversation.
-                        val moved = ComposeArgs(made)
+                        val moved = ComposeArgs(made, startedAt = args.created)
                         val o = args.draft; val n = moved.draft
                         n.text = o.text; n.quotes.addAll(o.quotes); n.files.addAll(o.files); n.agents.addAll(o.agents); n.skills.addAll(o.skills)
                         n.command = o.command; n.shell = o.shell; n.delivery = o.delivery
+                        // Setup that did not happen yet travels with it (and is shown), so the retry completes it.
+                        if (!agentDone) n.agent = agentPick
+                        if (!modelDone) n.model = modelPick
                         args.mergedInto = moved
                         if (AskState.target === args) AskState.target = moved
                         Drafts.restore(moved)
@@ -288,7 +351,7 @@ fun ComposeScreen(args: ComposeArgs) {
                         // Fixed while it is being sent (removing or opening them then would change what failed or went out).
                         QuotesChip(
                             d.quotes, Modifier.widthIn(max = 110.dp),
-                            onOpen = if (d.quotes.size > 1 && !sending) ({ nav.go("quotes", d) }) else null,
+                            onOpen = if (!sending) ({ nav.go("attach", d) }) else null,
                             onRemove = if (sending) null else ({ d.quotes.clear() }),
                         )
                         for (pic in pictures.take(4)) RemoteImage(pic, Modifier.size(width = 36.dp, height = 26.dp).clip(RoundedCornerShape(6.dp)), size = 140, scale = androidx.compose.ui.layout.ContentScale.Crop)
@@ -312,7 +375,7 @@ fun ComposeScreen(args: ComposeArgs) {
             // Labelled chips rather than discs with captions: the same meaning in half the height, so nothing
             // slides under the Send button at the bottom of the dial.
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                val attached = d.files.size + d.agents.size + d.skills.size
+                val attached = d.quotes.size + d.files.size + d.agents.size + d.skills.size
                 // Inert while the message is going out: what is on screen is what was sent.
                 Chip(Ic.Pin, if (attached > 0) "附加 $attached" else "附加", active = attached > 0) { if (!sending) nav.go("attach", d) }
                 Chip(Ic.Sliders, "选项", active = d.shell || d.command != null || (busy && d.delivery == "queue")) { if (!sending) nav.go("composeMore", ComposeMore(args) { send(it) }) }
@@ -322,6 +385,7 @@ fun ComposeScreen(args: ComposeArgs) {
                 d.shell -> "命令模式"
                 busy -> if (d.delivery == "queue") "排队：这一轮结束后处理" else "立即插入当前这一轮"
                 sid == null -> listOfNotNull(shortPath(d.directory).ifEmpty { "~" }, d.model?.second, d.agent).joinToString(" · ")
+                d.model != null || d.agent != null -> "先设 " + listOfNotNull(d.model?.second, d.agent).joinToString(" · ")
                 else -> ""
             }
             if (hint.isNotEmpty()) Text(hint, style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
