@@ -1834,7 +1834,11 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                     // Decided when its turn comes, with the very text that would go in (nothing copied on the watch:
                     // what is on the PC's clipboard, read for this): several lines into a terminal may run as they
                     // arrive (a shell without bracketed paste), so that text goes only on a second tap within 3 s.
-                    val text = if (own.isEmpty() && terminal) clip().first else own
+                    val fromPc = own.isEmpty() && terminal
+                    val (text, cut) = if (fromPc) clip() else own to false
+                    // A terminal gets only text that was checked whole: what the PC could not hand over whole is not sent.
+                    if (fromPc && cut) { note = "电脑剪贴板太长或没读全，没有粘贴"; return@runCatching }
+                    if (fromPc && text.isEmpty()) { note = "剪贴板是空的"; return@runCatching }
                     if (terminal && text.any { it == '\n' || it == '\r' }) {
                         val a = WindowClipboard.armed
                         val now = android.os.SystemClock.uptimeMillis()
@@ -1845,12 +1849,14 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                         }
                         WindowClipboard.armed = null
                     }
-                    if (own.isEmpty()) {
+                    if (own.isEmpty() && !terminal) {
                         // Nothing copied on the watch: the program's own paste (what was copied on the PC).
-                        app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+v" else "ctrl+v"))
+                        app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to "ctrl+v"))
                         note = "已粘贴电脑剪贴板"
                         return@runCatching
                     }
+                    // A terminal with nothing copied on the watch: the PC's clipboard text as just read and checked goes in
+                    // like the watch's own (typed when it is one plain line), never "whatever the clipboard holds now".
                     if (text.any { it < ' ' || it == '\u007f' }) {
                         // Typed in, a control character is a key (a line break Enter, a tab Tab, a backspace Backspace,
                         // Esc...): it would change the text or send it. The program's own paste instead (its clipboard,
