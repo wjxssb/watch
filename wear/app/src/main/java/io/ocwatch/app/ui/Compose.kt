@@ -93,9 +93,22 @@ object Drafts {
     @Synchronized
     fun detach(a: ComposeArgs) { map.entries.removeAll { it.value === a } }
 
-    /** A send that failed: the draft comes back unless a newer one took its place. */
+    /**
+     * A send that failed: the draft comes back. If a newer one was started meanwhile, the two are merged into the
+     * newer one (its own text first), so nothing written or gathered is lost and both stay reachable.
+     */
     @Synchronized
-    fun restore(a: ComposeArgs) { val key = a.sessionId ?: ""; if (map[key] == null) map[key] = a }
+    fun restore(a: ComposeArgs) {
+        val key = a.sessionId ?: ""
+        val newer = map[key]
+        if (newer == null || newer === a) { map[key] = a; return }
+        val n = newer.draft; val o = a.draft
+        n.text = listOf(o.text.trim(), n.text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
+        o.quotes.forEach { q -> if (q !in n.quotes) n.quotes.add(q) }
+        o.files.forEach { f -> if (f !in n.files) n.files.add(f) }
+        o.agents.forEach { g -> if (g !in n.agents) n.agents.add(g) }
+        o.skills.forEach { k -> if (k !in n.skills) n.skills.add(k) }
+    }
 }
 
 private val QUICK = listOf("继续", "好的，按你的方案做", "先停一下，说明你现在在做什么", "总结当前进度")
@@ -131,27 +144,35 @@ fun ComposeScreen(args: ComposeArgs) {
         sending = true
         args.sending = true
         Drafts.detach(args) // frozen: quotes gathered from now on start a new message
+        // Everything sent is read now, once: the request does not depend on what happens on screen meanwhile.
+        val shell = d.shell
+        val command = d.command
+        val skillIds = d.skills.map { it.first }
+        val agentNames = d.agents.toList()
+        val directory = d.directory
+        val agentPick = d.agent
+        val modelPick = d.model
+        val files: List<JsonObject> = d.files.map { jsonOf("uri" to "file://$it", "name" to it.substringAfterLast('/')) }
+        val delivery = if (busy) d.delivery else null
         store.act("发送") {
             var ok = false
             try {
                 val id = sid ?: run {
-                    val created = store.createSession(d.directory.ifEmpty { null })
-                    d.agent?.let { store.api.post("/api/session/$created/agent", jsonOf("agent" to it)) }
-                    d.model?.let { (p, m, v) -> store.api.post("/api/session/$created/model", jsonOf("model" to mapOf("providerID" to p, "id" to m, "variant" to v.ifEmpty { null }))) }
+                    val created = store.createSession(directory.ifEmpty { null })
+                    agentPick?.let { store.api.post("/api/session/$created/agent", jsonOf("agent" to it)) }
+                    modelPick?.let { (p, m, v) -> store.api.post("/api/session/$created/model", jsonOf("model" to mapOf("providerID" to p, "id" to m, "variant" to v.ifEmpty { null }))) }
                     created
                 }
-                val files: List<JsonObject> = d.files.map { jsonOf("uri" to "file://$it", "name" to it.substringAfterLast('/')) }
-                val delivery = if (busy) d.delivery else null
                 when {
-                    d.shell -> store.api.post("/api/session/$id/shell", jsonOf("command" to body))
-                    d.command != null -> store.api.post(
+                    shell -> store.api.post("/api/session/$id/shell", jsonOf("command" to body))
+                    command != null -> store.api.post(
                         "/api/session/$id/command",
-                        jsonOf("name" to d.command, "text" to body, "files" to files.ifEmpty { null }, "agents" to d.agents.map { mapOf("name" to it) }.ifEmpty { null }, "delivery" to delivery),
+                        jsonOf("name" to command, "text" to body, "files" to files.ifEmpty { null }, "agents" to agentNames.map { mapOf("name" to it) }.ifEmpty { null }, "delivery" to delivery),
                     )
                     else -> {
-                        for ((skillId, _) in d.skills) store.api.post("/api/experimental/session/$id/skill", jsonOf("id" to skillId))
+                        for (skillId in skillIds) store.api.post("/api/experimental/session/$id/skill", jsonOf("id" to skillId))
                         // A picture (or file) alone is a message too: sent with empty text.
-                        if (body.isNotEmpty() || files.isNotEmpty()) store.prompt(id, body, delivery, files, d.agents.toList())
+                        if (body.isNotEmpty() || files.isNotEmpty()) store.prompt(id, body, delivery, files, agentNames)
                     }
                 }
                 args.sent = true
@@ -188,7 +209,7 @@ fun ComposeScreen(args: ComposeArgs) {
             // The draft itself is the input control: tapping it opens voice/keyboard, so there is no separate button for that.
             Box(
                 Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(20.dp)).background(T.c.surfaceHi)
-                    .clickable { input(prompt, null) },
+                    .clickable(enabled = !sending) { input(prompt, null) },
             ) {
                 Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 30.dp, top = 7.dp, bottom = 7.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
                     // Everything gathered sits in one row (quote, pictures, files), scrolling sideways if it must:
@@ -222,8 +243,9 @@ fun ComposeScreen(args: ComposeArgs) {
             // slides under the Send button at the bottom of the dial.
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                 val attached = d.files.size + d.agents.size + d.skills.size
-                Chip(Ic.Pin, if (attached > 0) "附加 $attached" else "附加", active = attached > 0) { nav.go("attach", d) }
-                Chip(Ic.Sliders, "选项", active = d.shell || d.command != null || (busy && d.delivery == "queue")) { nav.go("composeMore", ComposeMore(args) { send(it) }) }
+                // Inert while the message is going out: what is on screen is what was sent.
+                Chip(Ic.Pin, if (attached > 0) "附加 $attached" else "附加", active = attached > 0) { if (!sending) nav.go("attach", d) }
+                Chip(Ic.Sliders, "选项", active = d.shell || d.command != null || (busy && d.delivery == "queue")) { if (!sending) nav.go("composeMore", ComposeMore(args) { send(it) }) }
             }
             val hint = when {
                 d.shell && d.quotes.isNotEmpty() -> "命令模式不带引用"

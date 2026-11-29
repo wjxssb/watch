@@ -810,6 +810,7 @@ suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? = wi
  */
 fun quoteImage(app: App, uri: String, shown: ImageBitmap) {
     val store = app.store
+    val target = store.lastSessionId // decided at the long-press, not when the save finishes
     store.act("引用图片") {
         val path = when {
             uri.startsWith("file://") -> android.net.Uri.decode(uri.removePrefix("file://"))
@@ -826,7 +827,7 @@ fun quoteImage(app: App, uri: String, shown: ImageBitmap) {
             }
         }
         if (path.isEmpty()) { store.toast("这张图片引用不了"); return@act }
-        val draft = AskState.gather(store.lastSessionId)
+        val draft = AskState.gather(target)
         if (path !in draft.draft.files) draft.draft.files.add(path)
         store.toast("已引用图片")
     }

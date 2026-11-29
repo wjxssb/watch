@@ -271,7 +271,13 @@ fun MessageScreen(args: MessageArgs) {
         markdownItems("m", markdownBlocks(text), ctx)
         val files = attachmentsOf(args.msg.json)
         items(files.size) { i -> AttachmentView(files[i], morph(ctx.spec).padding(horizontal = 6.dp), large = true) }
-        item { Item("再发一次", sub = "可先修改", icon = Ic.Pencil, modifier = morph(ctx.spec)) { nav.back(); nav.go("compose", ComposeArgs(args.sessionId, initial = text)) } }
+        item { Item("再发一次", sub = "可先修改", icon = Ic.Pencil, modifier = morph(ctx.spec)) {
+            // Into the conversation's own draft: added after anything already written there, nothing overwritten.
+            val draft = Drafts.forSession(args.sessionId)
+            draft.draft.text = listOf(draft.draft.text.trim(), text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
+            draft.prompted = true
+            nav.back(); nav.go("compose", draft)
+        } }
         item {
             Item("撤销到这里", sub = "这条指令及之后的改动全部还原", icon = Ic.Undo, tint = T.c.yellow, modifier = morph(ctx.spec)) {
                 store.act("撤销") {

@@ -143,6 +143,17 @@ object AskState {
     var target by mutableStateOf<ComposeArgs?>(null)
 
     fun gather(sessionId: String?): ComposeArgs = Drafts.forSession(sessionId).also { target = it }
+
+    private var last: Quote? = null
+    private var lastAt = 0L
+
+    /** The same quote again within a second and a half: a double tap, not a second quote. */
+    fun isRepeat(q: Quote): Boolean {
+        val now = System.currentTimeMillis()
+        val repeat = q == last && now - lastAt < 1500
+        last = q; lastAt = now
+        return repeat
+    }
 }
 
 /**

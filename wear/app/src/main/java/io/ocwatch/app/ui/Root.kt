@@ -230,7 +230,8 @@ private fun Main(app: App) {
         // at the top ("↪ n · 去问") opens the message when they are ready.
         AskCapsule(askToolbar, sourceOf = { controller.currentBackStackEntry?.id }) { q ->
             val draft = AskState.gather(store.lastSessionId)
-            if (draft.draft.quotes.none { it.text == q.text && it.source == q.source }) draft.draft.quotes.add(q)
+            // Only a repeated tap on the same selection is ignored; equal text picked again on purpose is kept.
+            if (!AskState.isRepeat(q)) draft.draft.quotes.add(q)
             store.toast("已引用")
         }
         GatheredCapsule { draft ->
