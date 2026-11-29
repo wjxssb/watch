@@ -46,6 +46,8 @@ import kotlinx.serialization.json.JsonObject
 
 /** Draft state shared between the composer and the pickers it opens. */
 class Draft {
+    /** The conversation this draft belongs to (null: a new one); pickers work in its folder. */
+    var sessionId: String? = null
     var text by mutableStateOf("")
     var command by mutableStateOf<String?>(null) // server slash command
     var shell by mutableStateOf(false) // "!" mode
@@ -65,7 +67,12 @@ class Draft {
      * path the message named. A copy and its original are one file here (quoting a document and its link adds it once).
      */
     val origins = HashMap<String, String>()
-    private fun originsOf(p: String): Set<String> = setOfNotNull(origins[p]) + SavedCopies.originsOf(p)
+    /**
+     * The original a copy in this draft stands for: the one recorded when it was quoted (the attachment it came
+     * from), else the registry's, only when that is unambiguous. A copy shared by several originals is never
+     * equated with all of them, so distinct originals stay distinct (also when drafts are merged).
+     */
+    private fun originsOf(p: String): Set<String> = setOfNotNull(origins[p] ?: SavedCopies.originOf(p))
     private fun same(x: String, y: String): Boolean {
         val a = normPath(x); val b = normPath(y)
         if (a == b) return true
@@ -108,7 +115,7 @@ class Draft {
 }
 
 class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: Boolean = false, startedAt: Long? = null) {
-    val draft = Draft().also { it.text = initial; it.shell = shell }
+    val draft = Draft().also { it.text = initial; it.shell = shell; it.sessionId = sessionId }
     /**
      * When it was started, in order: a failed send is reconciled into the newest draft, whatever finished first.
      * A draft moved to the conversation its first send created keeps the order it was started in.

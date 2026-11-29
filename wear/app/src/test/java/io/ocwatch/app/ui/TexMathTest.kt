@@ -166,11 +166,16 @@ class QuoteTest {
         org.junit.Assert.assertTrue(d.files.isEmpty())
         org.junit.Assert.assertTrue(d.addFile("/home/u/p/../p/r.pdf"))
         org.junit.Assert.assertFalse(d.addFile("/home/u/p/r.pdf"))
-        // One saved copy standing for two originals: attaching either original after the copy is a repeat.
+        // One saved copy standing for two originals: it is the same file as the original it was quoted from
+        // (recorded with it), never as both; with no recorded origin it is equated with neither.
         SavedCopies.put("/c/x-r.pdf", "/a/r.pdf"); SavedCopies.put("/c/x-r.pdf", "/b/r.pdf")
         val e = Draft()
-        org.junit.Assert.assertTrue(e.addFile("/c/x-r.pdf"))
-        org.junit.Assert.assertFalse(e.addFile("/b/r.pdf"))
+        org.junit.Assert.assertTrue(e.addFile("/c/x-r.pdf", origin = "/a/r.pdf"))
+        org.junit.Assert.assertFalse(e.addFile("/a/r.pdf"))
+        org.junit.Assert.assertTrue(e.addFile("/b/r.pdf"))
+        val e2 = Draft()
+        org.junit.Assert.assertTrue(e2.addFile("/c/x-r.pdf"))
+        org.junit.Assert.assertTrue(e2.addFile("/a/r.pdf"))
         org.junit.Assert.assertEquals(null, SavedCopies.originOf("/c/x-r.pdf"))
         // Copy <-> original only: two different originals, and two different copies of one original, stay distinct.
         val f = Draft()

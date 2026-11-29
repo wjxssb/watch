@@ -80,7 +80,8 @@ fun ModelsScreen(target: Any?) {
     val current = sid?.let { store.session(it) }
     var filter by remember { mutableStateOf("") }
     val search = rememberTextInput { filter = it }
-    Loaded("models$sid", "模型", load = { store.api.data("/api/model", store.api.loc(sessionDir(sid))).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
+    val dir = sessionDir(sid ?: draft?.sessionId) ?: draft?.directory?.ifEmpty { null }
+    Loaded("models$sid:$dir", "模型", load = { store.api.data("/api/model", store.api.loc(dir)).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
         fun pick(m: JsonObject, variant: String) {
             val provider = m["providerID"].text
             val id = m["id"].text
@@ -146,7 +147,8 @@ fun AgentsScreen(target: Any?) {
     val sid = target as? String
     val draft = target as? Draft
     val current = sid?.let { store.session(it)?.agent }
-    Loaded("agents$sid", "代理", load = { store.api.data("/api/agent", store.api.loc(sessionDir(sid))).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "subagent" } }) { agents, _ ->
+    val dir = sessionDir(sid ?: draft?.sessionId) ?: draft?.directory?.ifEmpty { null }
+    Loaded("agents$sid:$dir", "代理", load = { store.api.data("/api/agent", store.api.loc(dir)).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "subagent" } }) { agents, _ ->
         ListScreen { ctx ->
             item { Heading("代理", sub = "决定它能做什么、怎么做", modifier = morph(ctx.spec)) }
             items(agents.size) { i ->
@@ -215,7 +217,8 @@ fun AttachScreen(draft: Draft) {
     var base by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     val search = rememberTextInput { query = it }
-    val dir = draft.directory.ifEmpty { null }
+    // The conversation's own folder (an existing conversation), else the new conversation's chosen folder.
+    val dir = draft.sessionId?.let { sessionDir(it) } ?: draft.directory.ifEmpty { null }
     LaunchedEffect(Unit) {
         agents = runCatching { store.api.data("/api/agent", store.api.loc(dir)).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "primary" } }.getOrDefault(emptyList())
     }
