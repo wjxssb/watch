@@ -442,7 +442,7 @@ private fun WbTextScreen(d: JsonObject) {
     val path = d["path"].text
     val markdown = d["kind"].text == "markdown"
     // Keyed by the file's version as well: an edited file is read afresh, an unchanged one keeps its place.
-    val version = d.toString().hashCode().toString(16)
+    val version = sha256Hex(d.toString()).take(32)
     val kept = remember(path, version) { ScreenCache.get<Triple<String, Int, Int>>("text:$path:$version") }
     var text by remember(path, version) { mutableStateOf(kept?.first ?: "") }
     var total by remember(path, version) { mutableIntStateOf(kept?.second ?: 0) }

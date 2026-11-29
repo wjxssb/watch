@@ -140,6 +140,9 @@ class QuoteTest {
         eq("/home/u/project/report.pdf", pcPath("../project/report.pdf", "/home/u/project", null))
         eq("/home/u/a.md", pcPath("a.md#heading", "/home/u", null))
         eq("100%", pctDecode("100%"))
+        val x = "/work/" + "x".repeat(190)
+        org.junit.Assert.assertEquals((x + "Aa.png").hashCode(), (x + "BB.png").hashCode()) // the 32-bit hash collides
+        org.junit.Assert.assertNotEquals(sha256Hex(x + "Aa.png"), sha256Hex(x + "BB.png"))
         eq("/work/My Project/demo.explainer.json", explainerSavedPath("Saved: /work/My Project/demo.explainer.json (12 frames)\n残差 +x 开"))
         eq("/a/b.explainer.json", explainerSavedPath("Saved: /a/b.explainer.json"))
         eq("/", parentOf("/report.pdf"))

@@ -273,6 +273,9 @@ object SavedCopies {
     @Synchronized fun originOf(p: String): String? = originsOf(p).singleOrNull()
 }
 
+/** A collision-resistant key for long text (cache keys, versions): SHA-256, hex. */
+fun sha256Hex(s: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+
 /** The folder holding an absolute path ("/" for a file at the root); empty for a bare name. */
 fun parentOf(p: String): String = when (val i = p.lastIndexOf('/')) { -1 -> ""; 0 -> "/"; else -> p.substring(0, i) }
 

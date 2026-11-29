@@ -807,7 +807,8 @@ suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? =
 
 /** [loadImage], telling why it failed (an [io.ocwatch.app.net.ApiException] carries the HTTP status). */
 suspend fun loadImageOrThrow(app: App, uri: String, size: Int = 420): ImageBitmap? = withContext(Dispatchers.IO) {
-    val key = if (uri.length > 200) uri.hashCode().toString() + uri.length else uri
+    // Long URIs (inline pictures) are keyed by a SHA-256 of the whole URI: distinct URIs never share a bitmap.
+    val key = if (uri.length > 200) "sha256:" + sha256Hex(uri) else uri
     imageCache.get("$key@$size")?.let { return@withContext it }
     val bytes: ByteArray? = run {
         when {
