@@ -166,7 +166,8 @@ object Drafts {
             // A draft a quoted file is still being saved into is never dropped (the file would land in a draft
             // nobody can reach); it is evictable again once the save has landed.
             // Nor is either side of a merge still waiting for an editor to close (its content has nowhere else to go).
-            fun evictable(a: ComposeArgs) = a !== keep && !AskState.savingInto(a) && pending.none { (from, into) -> from === a || into === a }
+            // (Followed through later merges: the live destination is what holds the content now.)
+            fun evictable(a: ComposeArgs) = a !== keep && !AskState.savingInto(a) && pending.none { (from, into) -> from.current() === a || into.current() === a || from === a || into === a }
             val victim = map.entries.firstOrNull { it.value.isEmpty() && evictable(it.value) } ?: map.entries.firstOrNull { evictable(it.value) } ?: break
             map.remove(victim.key)
         }
