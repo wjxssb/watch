@@ -98,8 +98,11 @@ class App : Application() {
         val idle = store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty()
         if (!store.refreshIncomplete) return idle
         if (store.stateUnknown()) return false
-        // Unknown for over ten minutes: what is held only counts if a live event refreshed it recently.
-        return idle || System.currentTimeMillis() - store.lastStateEventAt > 10 * 60_000
+        // Unknown for over ten minutes: quiet only if nothing at all has happened live for ten minutes, and what
+        // is held was not refreshed by an event in that time either.
+        val now = System.currentTimeMillis()
+        if (now - store.lastLiveActivityAt < 10 * 60_000) return false
+        return idle || now - store.lastStateEventAt > 10 * 60_000
     }
 
     /** Idle and away: close the event stream, stop the Tailscale node and give back the Wi-Fi request. */

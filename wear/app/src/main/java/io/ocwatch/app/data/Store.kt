@@ -269,6 +269,9 @@ class Store(val api: Api, val link: Link) {
     /** When such an event last arrived: activity seen this recently is fresh, whatever the inventory says. */
     @Volatile var lastStateEventAt = 0L
 
+    /** When anything happened in any session (text, tools, steps…): a session producing output is at work. */
+    @Volatile var lastLiveActivityAt = 0L
+
     /** One number per stream connection; a snapshot or retry of an earlier one never commits. */
     @Volatile private var generation = 0L
 
@@ -291,8 +294,23 @@ class Store(val api: Api, val link: Link) {
         val active = runCatching { api.get("/api/session/active")["data"] as? JsonObject ?: throw IllegalStateException("bad active list") }
             .onFailure { failed = true }.getOrNull()
         // A request the watch cannot show or answer is not a request: the read is treated as failed.
+        fun usableField(e: kotlinx.serialization.json.JsonElement): Boolean {
+            val f = e as? JsonObject ?: return false
+            if ((f["key"] as? kotlinx.serialization.json.JsonPrimitive)?.isString != true || f["key"].text.isEmpty()) return false
+            val type = f["type"].text
+            if (type.isNotEmpty() && type !in setOf("string", "text", "number", "boolean", "select", "multiselect", "enum")) return false
+            val opts = f["options"]
+            if (opts != null && opts !is kotlinx.serialization.json.JsonNull) {
+                val arr = opts as? kotlinx.serialization.json.JsonArray ?: return false
+                if (!arr.all { o -> (o as? JsonObject)?.let { it["value"] is kotlinx.serialization.json.JsonPrimitive } == true }) return false
+            }
+            if ((type == "select" || type == "enum") && (opts as? kotlinx.serialization.json.JsonArray).isNullOrEmpty() && !f["custom"].bool) return false
+            return true
+        }
         fun usable(o: JsonObject, form: Boolean) = o["id"].text.isNotEmpty() && o["sessionID"].text.isNotEmpty() &&
-            if (form) (o["fields"] as? kotlinx.serialization.json.JsonArray)?.let { f -> f.isNotEmpty() && f.all { (it as? JsonObject)?.get("key").text.isNotEmpty() } } == true
+            if (form) (o["fields"] as? kotlinx.serialization.json.JsonArray)?.let { f ->
+                f.isNotEmpty() && f.all { usableField(it) } && f.map { (it as JsonObject)["key"].text }.toSet().size == f.size
+            } == true
             else o["action"].text.isNotEmpty() || o["title"].text.isNotEmpty() || o["resources"] is kotlinx.serialization.json.JsonArray
         // Lists must really be lists: a reply of another shape is a failed read, not "nothing waiting".
         suspend fun list(path: String, dir: String?): List<JsonObject> {
@@ -309,13 +327,14 @@ class Store(val api: Api, val link: Link) {
         // Pending requests are listed per project location. A request needs a running session, so it can only be
         // in a location the server has loaded: that list is the complete inventory. Without it (or past the
         // bound), fall back to the sessions' directories and count the read as incomplete.
+        val workspaceDirs = HashSet<String>()
         val loaded = runCatching {
             (api.get("/api/debug/location") as? kotlinx.serialization.json.JsonArray ?: throw IllegalStateException("bad locations"))
                 .map { e ->
                     val o = e as? JsonObject ?: throw IllegalStateException("bad location")
                     val dir = o["directory"].text.ifEmpty { throw IllegalStateException("location without directory") }
                     // A location in another workspace is not reachable by directory alone: do not claim completeness.
-                    if (o["workspaceID"].text.isNotEmpty()) failed = true
+                    if (o["workspaceID"].text.isNotEmpty()) { failed = true; workspaceDirs.add(dir) }
                     dir
                 }
         }.getOrNull()
@@ -330,15 +349,25 @@ class Store(val api: Api, val link: Link) {
             val f = runCatching { list("/api/form", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
             if (p != null && f != null) { perms.addAll(p); fms.addAll(f); dir?.let { readDirs.add(it) } }
         }
-        if (failedDirs.isNotEmpty()) {
-            failed = true
-            // Keep what was known except where a directory was read completely and the request is gone from it.
-            fun unread(o: JsonObject): Boolean {
-                val dir = session(o["sessionID"].text)?.directory?.ifEmpty { null }
-                return dir == null || dir !in readDirs
-            }
-            perms.addAll(permissions.filter { unread(it) })
-            fms.addAll(forms.filter { unread(it) })
+        if (failedDirs.isNotEmpty()) failed = true
+        // A request already known is only dropped after an authoritative read of where it lives: its location read
+        // completely (and not a remote workspace's), or else its own session's list. Otherwise it stays.
+        fun covered(o: JsonObject): Boolean {
+            val dir = session(o["sessionID"].text)?.directory?.ifEmpty { null } ?: return false
+            return dir in readDirs && dir !in workspaceDirs
+        }
+        val uncovered = (permissions.filter { !covered(it) } + forms.filter { !covered(it) }).map { it["sessionID"].text }.filter { it.isNotEmpty() }.distinct()
+        val perSession = HashMap<String, Pair<List<JsonObject>, List<JsonObject>>?>()
+        for (sid in uncovered.take(12)) {
+            perSession[sid] = runCatching { list("/api/session/$sid/permission", null) to list("/api/session/$sid/form", null) }.getOrNull()
+        }
+        for (old in permissions.filter { !covered(it) }) {
+            val read = perSession[old["sessionID"].text]
+            if (read == null) { failed = true; perms.add(old) } else perms.addAll(read.first)
+        }
+        for (old in forms.filter { !covered(it) }) {
+            val read = perSession[old["sessionID"].text]
+            if (read == null) { failed = true; fms.add(old) } else fms.addAll(read.second)
         }
         if (overtaken()) {
             failed = true
@@ -557,6 +586,7 @@ class Store(val api: Api, val link: Link) {
         if (type.startsWith("permission.") || type.startsWith("form.") || type.startsWith("session.execution.") ||
             type.startsWith("session.step.") || type == "session.status" || type == "session.idle"
         ) { stateEvents++; lastStateEventAt = System.currentTimeMillis() }
+        if (type.startsWith("session.") || type.startsWith("permission.") || type.startsWith("form.")) lastLiveActivityAt = System.currentTimeMillis()
         when {
             type.startsWith("session.text.") || type.startsWith("session.reasoning.") -> {
                 val t = transcripts[sid]?.takeIf { it.loaded } ?: return

@@ -157,7 +157,8 @@ fun PagesScreen(a: PagesArgs) {
     var page by rememberSaveable(a.path) { mutableStateOf(a.start.coerceIn(1, a.pages.coerceAtLeast(1))) }
     var zoomed by remember { mutableStateOf(false) }
     fun uri(n: Int) = pageUri(a.path, a.digest, n, 1200, trim = a.trim)
-    val bmp by produceState<ImageBitmap?>(null, page) { value = loadImage(app, uri(page), 1200) }
+    // Cleared the moment the page changes: never the old page under the new number while the new one loads.
+    val bmp by produceState<ImageBitmap?>(null, page) { value = null; value = loadImage(app, uri(page), 1200) }
     // The next page is fetched in the background so turning to it is instant.
     LaunchedEffect(page) { if (page < a.pages) runCatching { loadImage(app, uri(page + 1), 1200) } }
     fun turn(d: Int) {
