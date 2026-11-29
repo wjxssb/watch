@@ -1654,22 +1654,27 @@ private class LiveSurface(context: android.content.Context, private val live: io
  * Enter pressed after it), on the app's own scope.
  */
 object KeyQueue {
-    private val ops = kotlinx.coroutines.channels.Channel<suspend () -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    /** One press: what it does, and what is undone if it is dropped before it ran. */
+    private class Op(val run: suspend () -> Unit, val dropped: () -> Unit)
+    private val ops = kotlinx.coroutines.channels.Channel<Op>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     private var running = false
 
     /** Drops what was pressed after an operation that failed half-way (an Enter after a paste that broke off). */
     fun abandon() {
-        while (ops.tryReceive().isSuccess) { }
+        while (true) {
+            val o = ops.tryReceive().getOrNull() ?: break
+            runCatching { o.dropped() }
+        }
     }
 
-    fun send(scope: kotlinx.coroutines.CoroutineScope, op: suspend () -> Unit) {
+    fun send(scope: kotlinx.coroutines.CoroutineScope, dropped: () -> Unit = {}, op: suspend () -> Unit) {
         synchronized(this) {
             if (!running) {
                 running = true
-                scope.launch { for (o in ops) runCatching { o() } }
+                scope.launch { for (o in ops) runCatching { o.run() } }
             }
         }
-        ops.trySend(op)
+        ops.trySend(Op(op, dropped))
     }
 }
 
@@ -1782,7 +1787,7 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
     // Every press is done, in order (none is dropped because another is under way): the queue sees to the order.
     fun copy() {
         WindowClipboard.pending++
-        KeyQueue.send(work) {
+        KeyQueue.send(work, dropped = { WindowClipboard.pending-- }) {
             try {
                 // The program's own copy (its key: a terminal's is Ctrl+Shift+C), seen by its clipboard changing. The
                 // clipboard is only read, never written: nothing of the PC's clipboard is ever overwritten here.
@@ -1801,7 +1806,7 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                         val kept = WindowClipboard.copied(text)
                         // Longer than the watch keeps (or than the PC hands out): said, with how much was kept.
                         note = when {
-                            cut -> "太长：原文超过 100 万字，只留了前 ${kept.length} 字"
+                            cut -> "原文没有完整读到（太长或太慢），只留了前 ${kept.length} 字"
                             kept.length < text.length -> "太长，只留了前 ${kept.length} 字（共 ${text.length}）"
                             else -> "已复制 ${text.length} 字"
                         }
@@ -1817,10 +1822,11 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
             } finally { WindowClipboard.pending-- }
         }
     }
-    /** Pastes [text] (what 粘贴 types now, unless a clipboard entry was picked). */
-    fun paste(text: String = WindowClipboard.text) {
+    /** Pastes [picked] (a clipboard entry), else what 粘贴 types when its turn comes (a copy just before it counts). */
+    fun paste(picked: String? = null) {
         WindowClipboard.pending++
-        KeyQueue.send(work) {
+        KeyQueue.send(work, dropped = { WindowClipboard.pending-- }) {
+            val text = picked ?: WindowClipboard.text
             try {
                 runCatching {
                     if (text.isEmpty()) {
@@ -1829,7 +1835,7 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                         note = "已粘贴电脑剪贴板"
                         return@runCatching
                     }
-                    if (terminal && (text.contains('\n') || text.contains('\t'))) {
+                    if (terminal && text.any { it == '\n' || it == '\r' || it == '\t' }) {
                         // Typed into a terminal, a line break is Enter: each line would run as it came. The terminal's own
                         // paste instead (its clipboard, then Ctrl+Shift+V): a shell takes it as one pasted block and
                         // runs nothing until Enter is pressed.
