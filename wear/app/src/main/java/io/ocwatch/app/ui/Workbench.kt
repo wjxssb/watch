@@ -1135,7 +1135,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                     if (!locked) pan = clampPan(pan + d)
                                     // What moving the view could not use scrolls the program, at the finger; locked, all of it.
                                     accY += d.y - (pan.y - before.y)
-                                    accX += if (locked) d.x else 0f
+                                    accX += d.x - (pan.x - before.x)
                                     val at = fractionAt(ch.position) ?: startF ?: Offset(0.5f, 0.5f)
                                     val ny = (accY / step).toInt()
                                     val nx = (accX / step).toInt()
