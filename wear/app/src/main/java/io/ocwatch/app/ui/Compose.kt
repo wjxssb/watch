@@ -135,7 +135,8 @@ class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: B
     /** The draft this one's content lives in now (itself, or where a failed-send merge moved it). */
     fun current(): ComposeArgs { var t = this; while (true) t = t.mergedInto ?: return t }
 
-    fun isEmpty() = draft.text.isBlank() && draft.files.isEmpty() && draft.quotes.isEmpty() && draft.agents.isEmpty() && draft.skills.isEmpty() && draft.command == null
+    /** Nothing in it, and nothing on its way into it (a quoted file still being saved counts as content). */
+    fun isEmpty() = !AskState.savingInto(this) && draft.text.isBlank() && draft.files.isEmpty() && draft.quotes.isEmpty() && draft.agents.isEmpty() && draft.skills.isEmpty() && draft.command == null
 }
 
 /**
@@ -156,9 +157,16 @@ object Drafts {
     }
 
     /** Bounded to 12: empty drafts go first, then the oldest; the one just used or recovered stays. */
-    private fun trim(keep: ComposeArgs) {
+    /** Re-applies the bound once a held draft's save has landed; [keep] (the draft it landed in) stays. */
+    @Synchronized
+    fun rebound(keep: ComposeArgs) = trim(keep)
+
+    private fun trim(keep: ComposeArgs?) {
         while (map.size > 12) {
-            val victim = map.entries.firstOrNull { it.value.isEmpty() && it.value !== keep } ?: map.entries.first { it.value !== keep }
+            // A draft a quoted file is still being saved into is never dropped (the file would land in a draft
+            // nobody can reach); it is evictable again once the save has landed.
+            fun evictable(a: ComposeArgs) = a !== keep && !AskState.savingInto(a)
+            val victim = map.entries.firstOrNull { it.value.isEmpty() && evictable(it.value) } ?: map.entries.firstOrNull { evictable(it.value) } ?: break
             map.remove(victim.key)
         }
     }

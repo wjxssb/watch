@@ -163,6 +163,7 @@ object AskState {
                 store.toast(done(reserved.current().draft.addFile(path, origin = origin?.takeIf { normPath(it) != normPath(path) })))
             } finally {
                 saves.remove(reserved)
+                Drafts.rebound(keep = reserved.current())
             }
         }
     }
