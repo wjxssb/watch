@@ -965,7 +965,6 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     var lastTap by remember { mutableStateOf<Offset?>(null) }
     var pageZoom by remember(cardId) { mutableIntStateOf(if (closeOnLeave) 150 else 100) }
     var cardHeight by remember(cardId) { mutableIntStateOf(0) }
-    var placed by remember(cardId) { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
 
@@ -1046,7 +1045,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     RoundAction(Ic.Text, size = 40.dp, label = "字大") { pageZoom = (pageZoom + 25).coerceAtMost(300); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
                 }
             }
-            item { Item(if (zoom > 1.01f) "看全貌" else "放大画面", sub = if (zoom > 1.01f) null else "也可双指捏合或双击", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2.5f; pan = Offset.Zero; menu = false } }
+            item { Item(if (zoom > 1.01f) "看全貌" else "放大画面", sub = if (zoom > 1.01f) null else "也可双指捏合或双击", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2.5f; pan = Offset.Zero; menu = false } } // 2.5x of the whole window, centred
             item { Item("退格", icon = Ic.Undo, tint = T.c.muted, modifier = morph(lc.spec)) { act(jsonOf("op" to "key", "card" to cardId, "key" to "BackSpace")) } }
             item {
                 Item("关闭这个窗口", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
@@ -1067,40 +1066,51 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         val b = frame
         val bw = b?.width ?: 0
         val bh = b?.height ?: 0
-        // The window is drawn to fill the dial's width, starting below the clock; [zoom] magnifies it from there.
-        val scale0 = if (bw > 0) w / bw else 1f
-        val top0 = h * 0.12f
+        // At [zoom] 1 the whole window is in view, like a video's "完整画面": fitted so its diagonal matches the dial's
+        // diameter, so even its corners are inside the round screen (some of the dial stays unused). Pinch or
+        // double-tap to work on a part of it.
+        val dial = kotlin.math.min(w, h)
+        val scale0 = if (bw > 0 && bh > 0) dial / kotlin.math.sqrt(bw.toFloat() * bw + bh.toFloat() * bh) else 1f
         fun imgW(z: Float = zoom) = (if (bw > 0) bw else 1) * scale0 * z
         fun imgH(z: Float = zoom) = (if (bh > 0) bh else 1) * scale0 * z
+        /** The zoom at which the window is as wide as the dial (a page's text becomes readable around here). */
+        val fillZoom = if (bw > 0) (w / imgW(1f)).coerceAtLeast(1f) else 1f
+        val maxZoom = kotlin.math.max(8f, fillZoom * 4f)
+        // Zoomed past the dial, the view may move a little beyond the window's edges, so its corners can be brought
+        // into the round screen.
+        val margin = dial * 0.146f
+        /** [pan] is measured from the centred position; a side that fits on the dial stays centred. */
         fun clampPan(p: Offset, z: Float = zoom): Offset {
-            val minX = (w - imgW(z)).coerceAtMost(0f)
-            val minY = (h * 0.80f - imgH(z) - top0).coerceAtMost(0f)
-            return Offset(p.x.coerceIn(minX, 0f), p.y.coerceIn(minY, 0f))
+            fun axis(v: Float, size: Float, screen: Float): Float {
+                val excess = size - screen
+                if (excess <= 0f) return 0f
+                val lim = excess / 2f + margin
+                return v.coerceIn(-lim, lim)
+            }
+            return Offset(axis(p.x, imgW(z), w), axis(p.y, imgH(z), h))
         }
+        /** The window's top-left corner on the dial. */
+        fun posX(z: Float = zoom) = (w - imgW(z)) / 2f + pan.x
+        fun posY(z: Float = zoom) = (h - imgH(z)) / 2f + pan.y
         /** Zoom to [z] keeping the window's point under [c] where it is (pinch, double-tap). */
         fun zoomAt(c: Offset, z: Float) {
-            val n = z.coerceIn(1f, 6f)
-            val u = (c.x - pan.x) / imgW()
-            val v = (c.y - top0 - pan.y) / imgH()
-            zoom = n
-            pan = if (n <= 1.01f) Offset.Zero else clampPan(Offset(c.x - u * imgW(n), c.y - top0 - v * imgH(n)), n)
-            if (n <= 1.01f) zoom = 1f
-        }
-        // A browser window starts with its own tab strip and address bar on top. Start below them: the page
-        // is what the wearer came for, and the bars are a drag away.
-        if (b != null && !placed && kind == "web" && cardHeight > 0) {
-            placed = true
-            pan = clampPan(Offset(0f, -imgH() * (92f / cardHeight)))
+            val n = z.coerceIn(1f, maxZoom)
+            val u = (c.x - posX()) / imgW()
+            val v = (c.y - posY()) / imgH()
+            val px = c.x - u * imgW(n) - (w - imgW(n)) / 2f
+            val py = c.y - v * imgH(n) - (h - imgH(n)) / 2f
+            zoom = if (n <= 1.01f) 1f else n
+            pan = if (n <= 1.01f) Offset.Zero else clampPan(Offset(px, py), n)
         }
         /** The nearest point on the window to [p]: a drag carried past its edge ends at the edge, not before it. */
         fun onWindow(p: Offset): Offset = Offset(
-            p.x.coerceIn(pan.x, pan.x + imgW()),
-            p.y.coerceIn(top0 + pan.y, top0 + pan.y + imgH()),
+            p.x.coerceIn(posX(), posX() + imgW()),
+            p.y.coerceIn(posY(), posY() + imgH()),
         )
         /** Where on the window (as fractions of it) a point on the dial is, at the current zoom and position. */
         fun fractionAt(p: Offset): Offset? {
-            val x = (p.x - pan.x) / imgW()
-            val y = (p.y - top0 - pan.y) / imgH()
+            val x = (p.x - posX()) / imgW()
+            val y = (p.y - posY()) / imgH()
             return if (x in 0f..1f && y in 0f..1f) Offset(x, y) else null
         }
         fun pointer(action: String, f: Offset, extra: Map<String, Any?> = emptyMap()) =
@@ -1200,7 +1210,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                         }
                         if (held) {
                             // Every point is on the window (see onWindow), so every point is sent: what is drawn is the drag.
-                            val pts = path.map { p -> Offset(((p.x - pan.x) / imgW()).coerceIn(0f, 1f), ((p.y - top0 - pan.y) / imgH()).coerceIn(0f, 1f)) }
+                            val pts = path.map { p -> Offset(((p.x - posX()) / imgW()).coerceIn(0f, 1f), ((p.y - posY()) / imgH()).coerceIn(0f, 1f)) }
                             dragPath = emptyList()
                             val first = pts.firstOrNull() ?: return@awaitEachGesture
                             if (!moved || pts.size < 2) {
@@ -1223,7 +1233,8 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                         if (now - lastTapAt < 300 && (down.position - lastTapPos).getDistance() < slop * 4) {
                             pendingClick?.cancel(); pendingClick = null; pendingSend = null; lastTapAt = 0L
                             Haptics.tick(ctx)
-                            if (zoom > 1.01f) { zoom = 1f; pan = Offset.Zero } else zoomAt(down.position, 2.5f)
+                            // In: to about the window's width, where a page reads; out: the whole window again.
+                            if (zoom > 1.01f) { zoom = 1f; pan = Offset.Zero } else zoomAt(down.position, kotlin.math.max(2f, fillZoom * 1.4f))
                         } else {
                             lastTapAt = now; lastTapPos = down.position
                             val p = down.position
@@ -1252,7 +1263,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     .graphicsLayer {
                         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
                         scaleX = zoom; scaleY = zoom
-                        translationX = pan.x; translationY = top0 + pan.y
+                        translationX = posX(); translationY = posY()
                     },
             ) else Dots(modifier = Modifier.align(Alignment.Center))
             lastTap?.let { p ->
