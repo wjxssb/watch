@@ -472,7 +472,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attrs)
             .setOnAudioFocusChangeListener { change ->
                 h.post {
-                    if (change < 0) { runCatching { track.pause(); track.flush() }; written = 0 }
+                    if (change < 0) { stopTrack(); h.removeCallbacksAndMessages(KEEP) }
                     // Another player took the sound for good (the wearer started music): this page stays quiet
                     // rather than take it back; for a moment (a notification): it pauses until the focus returns.
                     if (change == AudioManager.AUDIOFOCUS_LOSS) yielded = true
@@ -509,9 +509,9 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                 .setBufferSizeInBytes(maxOf(min, rate * 2 * 3 / 10)) // 300 ms
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
-            // The track starts playing only once this much is queued (Android's rule for a streaming track): 120 ms,
-            // below the cap on what may queue (else it would wait for ever: measured on the watch, 0 frames played).
-            track.bufferSizeInFrames = rate * 120 / 1000
+            // How much the track holds (and so how far it is behind): Android starts a streaming track only once this
+            // is full, and again after it has run dry; [keep] sees to both.
+            track.bufferSizeInFrames = MARK
             codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
             codec.setCallback(object : MediaCodec.Callback() {
                 override fun onInputBufferAvailable(mc: MediaCodec, index: Int) { if (!released) { inputs.addLast(index); pump() } }
@@ -519,8 +519,6 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                     if (released) return
                     try {
                         val out = mc.getOutputBuffer(index)
-                        // Never far behind the PC: what would queue beyond the start mark and 125 ms is dropped.
-                        val queued = written - (track.playbackHeadPosition.toLong() and 0xffffffffL)
                         // Only what can be heard counts as sound (asks for the focus, keeps the screen on): near-silence
                         // is decoded but neither asks nor plays.
                         val audible = out != null && info.size > 0 && peak(out, info.offset, info.size) > 40
@@ -528,15 +526,15 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                             focused = am.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
                             if (focused) held = false
                         }
-                        if (out != null && info.size > 0 && focused && !yielded && !held && queued < track.bufferSizeInFrames + rate / 8) {
-                            out.position(info.offset); out.limit(info.offset + info.size)
-                            val n = track.write(out, info.size, AudioTrack.WRITE_NON_BLOCKING)
-                            if (n > 0) written += n / 2
+                        if (out != null && info.size > 0 && focused && !yielded && !held) {
+                            val pcm = ByteArray(info.size)
+                            out.position(info.offset); out.get(pcm)
+                            pending.addLast(pcm); pendingBytes += pcm.size
+                            // Never far behind the PC: what waits beyond the budget goes, oldest first.
+                            while (pendingBytes - pendingOff > BUDGET && pending.size > 1) { pendingBytes -= pending.removeFirst().size; pendingOff = 0 }
+                            drain()
                             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) runCatching { track.play() }
-                            // Android starts the track once [bufferSizeInFrames] are queued; more sound normally fills
-                            // that within a few packets. A short sound alone would wait for the next one: 60 ms on,
-                            // what is missing up to the mark is filled with silence, so it plays now.
-                            if (!h.hasMessages(0, START)) h.postDelayed({ prime() }, START, 60)
+                            if (!h.hasMessages(0, KEEP)) h.postDelayed({ keep() }, KEEP, 20)
                             if (audible) {
                                 lastSound = SystemClock.uptimeMillis()
                                 // Quiet for a while (the video paused or ended): the focus goes back to whoever wants it.
@@ -554,17 +552,47 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             codec.start()
         }
 
-        private val zeros = ByteArray(48000 * 2 * 120 / 1000)
+        /** Sound decoded but not yet taken by the track (a write takes only what fits), oldest first. */
+        private val pending = ArrayDeque<ByteArray>()
+        private var pendingBytes = 0
+        private var pendingOff = 0
+        private val zeros = ByteArray(MARK * 2)
 
-        /** A track still waiting for its start mark with nothing more coming: silence up to the mark. */
-        private fun prime() {
-            if (released || held) return
-            val head = track.playbackHeadPosition.toLong() and 0xffffffffL
-            if (head > 0) return // playing already
-            val missing = (track.bufferSizeInFrames - (written - head)).toInt()
-            if (missing <= 0) return
-            val n = runCatching { track.write(zeros, 0, minOf(missing * 2, zeros.size), AudioTrack.WRITE_NON_BLOCKING) }.getOrDefault(0)
-            if (n > 0) written += n / 2
+        /** As much of what waits as the track takes now; the rest waits for [keep]. */
+        private fun drain() {
+            while (pending.isNotEmpty()) {
+                val first = pending.first()
+                val n = runCatching { track.write(first, pendingOff, first.size - pendingOff, AudioTrack.WRITE_NON_BLOCKING) }.getOrDefault(-1)
+                if (n <= 0) return
+                written += n / 2
+                pendingOff += n
+                if (pendingOff < first.size) return
+                pending.removeFirst(); pendingBytes -= first.size; pendingOff = 0
+            }
+        }
+
+        /**
+         * Every 20 ms while sound is on: what waits goes in as room frees up, and a track about to run dry gets silence,
+         * so it never stops (Android would make it wait to fill up again: a short sound after a pause would hang there).
+         */
+        private fun keep() {
+            if (released || held || !focused) return
+            drain()
+            if (pending.isEmpty()) {
+                val queued = written - (track.playbackHeadPosition.toLong() and 0xffffffffL)
+                if (queued < MARK / 2) {
+                    val n = runCatching { track.write(zeros, 0, ((MARK - queued) * 2).toInt().coerceIn(0, zeros.size), AudioTrack.WRITE_NON_BLOCKING) }.getOrDefault(0)
+                    if (n > 0) written += n / 2
+                }
+            }
+            h.postDelayed({ keep() }, KEEP, 20)
+        }
+
+        /** Silent and empty (the focus went, or quiet for a while): the next sound starts it afresh. */
+        private fun stopTrack() {
+            runCatching { track.pause(); track.flush() }
+            written = 0
+            pending.clear(); pendingBytes = 0; pendingOff = 0
         }
 
         /** The loudest sample of 16-bit PCM (little-endian) in [buf] from [offset], [size] bytes. */
@@ -585,6 +613,8 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             if (released || !focused) return
             am.abandonAudioFocusRequest(focus)
             focused = false
+            h.removeCallbacksAndMessages(KEEP)
+            stopTrack()
             held = false // a pause for someone else ends with giving the focus up; the next sound asks anew
         }
 
@@ -618,5 +648,5 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         }
     }
 
-    private companion object { val QUIET = Any(); val START = Any(); val PING = Any(); val RECONNECT = Any(); val RETRY = Any(); val DARK = Any() }
+    private companion object { const val MARK = 48000 / 10; const val BUDGET = 48000 * 2 * 15 / 100; val QUIET = Any(); val KEEP = Any(); val PING = Any(); val RECONNECT = Any(); val RETRY = Any(); val DARK = Any() }
 }
