@@ -246,7 +246,9 @@ const even = (n: number) => Math.max(16, Math.round(n / 2) * 2)
 
 /** ffmpeg dies with the gateway (also one started by hand and killed): it writes to no pipe that would tell it. */
 /** Without it a capture could outlive the gateway: then none is started at all (said to the watch). */
-const WITH_PARENT = ["/usr/bin/setpriv", "--pdeathsig", "KILL"]
+// The guard is set before the shell runs; the shell then checks its parent is still this gateway (one that died in the
+// moment before the guard was set has left the child to another parent: then nothing is started).
+const WITH_PARENT = ["/usr/bin/setpriv", "--pdeathsig", "KILL", "/bin/sh", "-c", '[ "$PPID" = "$0" ] && exec "$@"', String(process.pid)]
 const NO_PARENT_GUARD = "这台电脑缺少 setpriv（util-linux），无法安全地截取画面和声音"
 
 export class Live {
