@@ -573,14 +573,17 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
 
         /**
          * Every 20 ms while sound is on: what waits goes in as room frees up, and a track about to run dry gets silence,
-         * so it never stops (Android would make it wait to fill up again: a short sound after a pause would hang there).
+         * so it never stops and always reaches its start mark (Android plays a streaming track only once it is full: a short
+         * sound after a pause would hang there).
          */
         private fun keep() {
             if (released || held || !focused) return
             drain()
             if (pending.isEmpty()) {
                 val queued = written - (track.playbackHeadPosition.toLong() and 0xffffffffL)
-                if (queued < MARK / 2) {
+                // Always to the full mark: a track waiting to start (or to start again) plays once it is full, and a running
+                // one never runs dry; real sound then waits behind at most [MARK] of silence.
+                if (queued < MARK) {
                     val n = runCatching { track.write(zeros, 0, ((MARK - queued) * 2).toInt().coerceIn(0, zeros.size), AudioTrack.WRITE_NON_BLOCKING) }.getOrDefault(0)
                     if (n > 0) written += n / 2
                 }
