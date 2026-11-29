@@ -155,19 +155,30 @@ class Desktop(private val conn: NvConnection, private val streamW: Int, private 
         val left = b and MotionEvent.BUTTON_PRIMARY != 0
         if (ctrl && left && mouseButtons and MotionEvent.BUTTON_PRIMARY == 0) panning = true
         if (panning) {
-            // The left button of a Ctrl-drag moves the view: it never reaches the PC.
+            // The left button of a Ctrl-drag moves the view: it never reaches the PC. Other buttons still do.
             if (dx != 0f || dy != 0f) pan(dx, dy)
             if (!left) panning = false
+            forwardButtons(b and MotionEvent.BUTTON_PRIMARY.inv() or (mouseButtons and MotionEvent.BUTTON_PRIMARY))
             return true
         }
         if (dx != 0f || dy != 0f) moveBy(dx, dy)
-        for ((bit, button) in MOUSE) {
-            val now = b and bit != 0; val was = mouseButtons and bit != 0
-            if (now != was) button(button, now)
-        }
-        mouseButtons = b
+        forwardButtons(b)
         return true
     }
+
+    /** Button changes to the PC, at the watch's pointer (put there first, the first time). */
+    private fun forwardButtons(b: Int) {
+        for ((bit, button) in MOUSE) {
+            val now = b and bit != 0; val was = mouseButtons and bit != 0
+            if (now != was) { if (!synced) sync(); button(button, now) }
+        }
+        mouseButtons = b
+    }
+
+    private var synced = false
+
+    /** The PC's pointer put where the watch's is (when the stream starts, and before a first click). */
+    fun sync() { synced = true; sendPointer() }
 
     fun releaseAll() {
         for ((bit, button) in MOUSE) if (mouseButtons and bit != 0) button(button, false)

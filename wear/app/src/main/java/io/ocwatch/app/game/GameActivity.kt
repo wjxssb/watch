@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
@@ -91,7 +92,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     /** The whole desktop (zoom, pan, pointer on the watch) rather than a game (controller, picture fitted). */
     private var desktop: Desktop? = null
     private var ctrlHeld = false
-    private var typing = false                  // the watch's keyboard is open over the stream: not a reason to end it
+    private var typing by mutableStateOf(false)  // the text field (and the system keyboard) is open over the stream
     private var zoomed by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -190,7 +191,6 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 dk.baseW = w; dk.baseH = h; dk.cx = d / 2f; dk.cy = resources.displayMetrics.heightPixels / 2f
                 // The whole screen takes the touches (also outside the picture), as the desktop's.
                 AndroidView({ c -> View(c).apply { setOnTouchListener { v, e -> dk.touch(v, e) } } }, Modifier.fillMaxSize())
-                val typeText = io.ocwatch.app.ui.rememberTextInput(raw = true) { t -> typing = false; conn.sendUtf8Text(t) }
                 // The handle: a small pill at 12 o'clock, out of the way of the desktop.
                 Box(Modifier.align(Alignment.TopCenter).padding(top = 6.dp).size(34.dp, 18.dp).clip(CircleShape).background(Color(0x99202024))
                     .clickable(onClickLabel = "控制") { controls = !controls; backArmed = false }, contentAlignment = Alignment.Center) {
@@ -200,7 +200,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     LaunchedEffect(controls, backArmed) { delay(if (backArmed) 2500 else 4000); controls = false; backArmed = false }
                     Column(Modifier.fillMaxSize().background(Color(0x66000000)), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Round(Ic.Keyboard, "键盘") { controls = false; typing = true; typeText("输入到电脑", null) }
+                            Round(Ic.Keyboard, "键盘") { controls = false; typing = true }
                             Round(Ic.Shrink, "复位", enabled = zoomed) { dk.reset() }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -212,6 +212,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     }
                 }
             }
+            // Typing into the PC: a field on the stream itself (the system keyboard opens over it; the stream keeps
+            // running underneath). Done sends the text.
+            if (dk != null && typing) TypeField(onDone = { t -> typing = false; if (t.isNotEmpty()) conn.sendUtf8Text(t) })
             if (status.isNotEmpty()) Text(status, color = Color(0xFFE8E2DA), fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(30.dp))
             if (showStats && stats.isNotEmpty()) Text(stats, color = Color(0xCCFFFFFF), fontSize = 9.sp, textAlign = TextAlign.Center,
                 lineHeight = 11.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp).background(Color(0x99000000)).padding(4.dp))
@@ -227,6 +230,29 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 }
             }
         }
+    }
+
+    @Composable
+    private fun TypeField(onDone: (String) -> Unit) {
+        var text by androidx.compose.runtime.remember { mutableStateOf("") }
+        val focus = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+        Box(Modifier.fillMaxSize().background(Color(0xAA000000)), contentAlignment = Alignment.Center) {
+            Row(Modifier.padding(horizontal = 30.dp).clip(CircleShape).background(Color(0xFF2A2A30)).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Ic.Keyboard, null, Modifier.size(16.dp), tint = Color(0xFFB8B0A6))
+                Spacer(Modifier.size(8.dp))
+                androidx.compose.foundation.text.BasicTextField(
+                    value = text, onValueChange = { text = it }, singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 14.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFFFAB283)),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { onDone(text) }, onDone = { onDone(text) }),
+                    modifier = Modifier.weight(1f).focusRequester(focus),
+                )
+            }
+        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+        androidx.activity.compose.BackHandler { onDone("") }
     }
 
     @Composable
@@ -292,16 +318,10 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        typing = false   // back from the watch's keyboard (typed or not)
-    }
-
     override fun onStop() {
         super.onStop()
-        // Out of sight (another app, the watch face): the stream ends rather than running for nobody — except under
-        // the watch's own keyboard, opened from the stream to type into the PC.
-        if (!isChangingConfigurations && !typing) leave()
+        // Out of sight (another app, the watch face): the stream ends rather than running for nobody.
+        if (!isChangingConfigurations) leave()
     }
 
     override fun onDestroy() {
@@ -322,6 +342,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     override fun connectionStarted() {
         runOnUiThread {
             status = ""
+            desktop?.sync()
             surface.requestFocus()
             // A paired mouse is taken by the stream (released again when the activity goes).
             if (hasPairedMouse()) surface.requestPointerCapture()

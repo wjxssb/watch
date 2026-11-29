@@ -75,7 +75,7 @@ function webCredentials(stateDir: string): { user: string; pass: string } | null
   const path = join(stateDir, "sunshine-web.json")
   try {
     const c = JSON.parse(readFileSync(path, "utf8"))
-    if (typeof c.user === "string" && typeof c.pass === "string") return c
+    if (typeof c.user === "string" && typeof c.pass === "string" && c.applied !== false) return { user: c.user, pass: c.pass }
   } catch {}
   return null
 }
@@ -125,15 +125,24 @@ function prepare(stateDir: string, start: boolean): Promise<{ user: string; pass
 }
 
 async function ensureCredentials(stateDir: string): Promise<{ user: string; pass: string } | null> {
-  const have = webCredentials(stateDir)
-  if (have) return have
-  let state: Json = {}
-  try { state = JSON.parse(readFileSync(SUNSHINE_STATE, "utf8")) } catch {}
-  if (typeof state.username === "string" && state.username) return null // the user's own: not ours to change
-  const c = { user: "opencode-watch", pass: randomBytes(18).toString("base64url") }
+  const path = join(stateDir, "sunshine-web.json")
+  let saved: { user?: string; pass?: string; applied?: boolean } | null = null
+  try { saved = JSON.parse(readFileSync(path, "utf8")) } catch {}
+  let c: { user: string; pass: string }
+  if (saved && typeof saved.user === "string" && typeof saved.pass === "string") {
+    if (saved.applied !== false) return { user: saved.user, pass: saved.pass }
+    c = { user: saved.user, pass: saved.pass } // made before, interrupted before Sunshine took it: the same again
+  } else {
+    let state: Json = {}
+    try { state = JSON.parse(readFileSync(SUNSHINE_STATE, "utf8")) } catch {}
+    if (typeof state.username === "string" && state.username) return null // the user's own: not ours to change
+    c = { user: "opencode-watch", pass: randomBytes(18).toString("base64url") }
+    // Saved before Sunshine is told, so an interruption in between can always finish the same login.
+    writeFileSync(path, JSON.stringify({ ...c, applied: false }), { mode: 0o600 })
+  }
   const r = await run([SUNSHINE_BIN, "--creds", c.user, c.pass], 15000)
-  if (!r.ok) return null
-  writeFileSync(join(stateDir, "sunshine-web.json"), JSON.stringify(c), { mode: 0o600 })
+  if (!r.ok) return null // kept as not applied: tried again next time
+  writeFileSync(path, JSON.stringify({ ...c, applied: true }), { mode: 0o600 })
   return c
 }
 
