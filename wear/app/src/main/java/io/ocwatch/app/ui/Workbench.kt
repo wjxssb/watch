@@ -886,6 +886,10 @@ fun WebReaderScreen(url: String) {
 private class ClickWait {
     var job: kotlinx.coroutines.Job? = null
     var send: (() -> Unit)? = null
+    var lastAt = 0L
+    var lastPos = Offset.Zero
+
+    fun clear() { job?.cancel(); job = null; send = null; lastAt = 0L }
 }
 
 /**
@@ -909,6 +913,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     var zoom by remember(cardId) { mutableFloatStateOf(1f) }
     var pan by remember(cardId) { mutableStateOf(Offset.Zero) }
     var menu by remember { mutableStateOf(false) }
+    // The click waiting to be told from a double-tap, and the tap it may pair with: kept for the whole screen, so
+    // neither a restart of the touch handler nor a visit to the menu loses track of them.
+    val wait = remember(cardId) { ClickWait() }
+    // Opening the menu drops a waiting click (what it would hit is no longer what the wearer is looking at).
+    LaunchedEffect(menu) { if (menu) wait.clear() }
     BackHandler(enabled = menu) { menu = false }
     // Locked: the watch view stays put and every drag goes to the program (a chat list, a document) as scrolling.
     // The lock (童锁) also hides the tools: locked, the dial is all window and every touch is the program's; the lock
@@ -1054,7 +1063,6 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         }
         fun pointer(action: String, f: Offset, extra: Map<String, Any?> = emptyMap()) =
             act(jsonOf("op" to "pointer", "card" to cardId, "action" to action, "x" to f.x, "y" to f.y, "unit" to "fraction", *extra.toList().toTypedArray()))
-        val wait = remember(cardId) { ClickWait() }
         // A precise press-and-drag in progress (long-press, then move): drawn on the dial, sent when the finger lifts.
         var dragPath by remember { mutableStateOf<List<Offset>>(emptyList()) }
         Box(
@@ -1076,8 +1084,8 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     val slop = viewConfiguration.touchSlop
                     val longPress = viewConfiguration.longPressTimeoutMillis
                     val step = 46f
-                    var lastTapAt = 0L
-                    var lastTapPos = Offset.Zero
+                    var lastTapAt: Long by wait::lastAt
+                    var lastTapPos: Offset by wait::lastPos
                     // At most one click waits (to tell it from a double-tap); a new tap elsewhere sends it at once.
                     // Kept outside this handler (in [wait]) so a restart of the handler can still cancel it.
                     var pendingClick: kotlinx.coroutines.Job? by wait::job
