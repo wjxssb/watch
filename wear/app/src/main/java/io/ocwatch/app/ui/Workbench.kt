@@ -1143,6 +1143,13 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         onDispose { }
     }
 
+    // Holds the screen on while something plays, also while the menu covers the picture (a view of its own, so the
+    // app's other reasons to stay awake are left alone).
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { c -> android.view.View(c) },
+        update = { v -> v.keepScreenOn = playing },
+        modifier = Modifier.size(1.dp),
+    )
     if (menu) {
         ListScreen { lc ->
             item { Heading(title.ifEmpty { "窗口" }, sub = pageUrl.removePrefix("https://").take(40).ifEmpty { null }, modifier = morph(lc.spec)) }
@@ -1409,7 +1416,6 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 val s1 = imgW(1f) / bw
                 androidx.compose.ui.viewinterop.AndroidView(
                     factory = { c -> LiveSurface(c, live) },
-                    update = { v -> v.keepScreenOn = playing },
                     modifier = Modifier.wrapContentSize(Alignment.TopStart, unbounded = true)
                         .requiredSize(with(density) { (region.w * s1).coerceAtLeast(1f).toDp() }, with(density) { (region.h * s1).coerceAtLeast(1f).toDp() })
                         .graphicsLayer {

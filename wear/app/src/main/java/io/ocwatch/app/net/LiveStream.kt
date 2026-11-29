@@ -505,6 +505,9 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                             // Start once a little is there, so the first words do not stutter.
                             if (track.playState != AudioTrack.PLAYSTATE_PLAYING && queued + n / 2 > rate / 16) track.play()
                             lastSound = SystemClock.uptimeMillis()
+                            // Quiet for a while (the video paused or ended): the focus goes back to whoever wants it.
+                            h.removeCallbacksAndMessages(QUIET)
+                            h.postDelayed({ letGo() }, QUIET, 2500)
                         }
                         mc.releaseOutputBuffer(index, false)
                     } catch (_: Exception) {}
@@ -514,6 +517,12 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             }, h)
             codec.configure(f, null, null, 0)
             codec.start()
+        }
+
+        private fun letGo() {
+            if (released || !focused) return
+            am.abandonAudioFocusRequest(focus)
+            focused = false
         }
 
         fun feed(data: ByteArray) = h.post {
@@ -546,5 +555,5 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         }
     }
 
-    private companion object { const val LINK_DOWN = "实时画面连不上"; val PING = Any(); val RECONNECT = Any(); val RETRY = Any(); val DARK = Any() }
+    private companion object { val QUIET = Any(); const val LINK_DOWN = "实时画面连不上"; val PING = Any(); val RECONNECT = Any(); val RETRY = Any(); val DARK = Any() }
 }
