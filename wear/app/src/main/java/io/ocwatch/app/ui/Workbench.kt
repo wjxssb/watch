@@ -1641,6 +1641,8 @@ private class LiveSurface(context: android.content.Context, private val live: io
 /** What was copied from a window on the watch: pasted into this window or another (the watch's own clipboard). */
 object WindowClipboard {
     var text by mutableStateOf("")
+    /** A copy or paste is under way (in any window): the next waits for it. */
+    var busy by mutableStateOf(false)
 }
 
 private val TERMINALS = listOf("terminal", "终端", "kitty", "alacritty", "konsole", "xterm", "tilix", "wezterm", "foot", "terminator", "ghostty", "urxvt", "st-")
@@ -1658,57 +1660,68 @@ private val TERMINALS = listOf("terminal", "终端", "kitty", "alacritty", "kons
 private fun KeyPad(cardId: String, program: String, title: String, onClose: () -> Unit, act: (JsonObject) -> Unit) {
     val app = LocalApp.current
     val store = app.store
-    val scope = rememberCoroutineScope()
-    val name = "$program $title".lowercase()
-    val terminal = TERMINALS.any { name.contains(it) }
+    // A terminal is known by its program (what the PC says runs it), never by a page or document title that happens to
+    // say "terminal"; only a window whose program is not known is judged by its title.
+    val terminal = (program.ifEmpty { title }).lowercase().let { name -> TERMINALS.any { name.contains(it) } }
     var note by remember { mutableStateOf("") }
     LaunchedEffect(note) { if (note.isNotEmpty()) { delay(2200); note = "" } }
     fun key(k: String) = act(jsonOf("op" to "key", "card" to cardId, "key" to k))
     suspend fun clip(which: String?): String =
         app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "get", "which" to which)).first["text"].text
     suspend fun setClip(text: String) { app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "set", "text" to text)) }
-    var busy by remember { mutableStateOf(false) }
+    var busy by WindowClipboard::busy
+    // Copy and paste run on the app's own scope: leaving the pad does not cut them off half-way (a mark left in the
+    // PC's clipboard, half a paste).
+    val work = store.scope
     fun copy() {
         if (busy) return
         busy = true
-        scope.launch {
+        work.launch {
+            var before: String? = null
+            val mark = "\u2063ocw-copy-" + System.nanoTime()
             try {
-                runCatching {
-                    // The program's own copy (its key: a terminal's is Ctrl+Shift+C), seen by its clipboard changing: a
-                    // mark is put there first, so text that was there before is never taken for what was just copied.
-                    val before = clip(null)
-                    val mark = "\u2063ocw-copy-" + System.nanoTime()
-                    setClip(mark)
-                    app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+c" else "ctrl+c"))
-                    var text = mark
-                    for (i in 0 until 12) {
-                        delay(150)
-                        text = clip(null)
-                        if (text != mark) break
-                    }
-                    if (text == mark) {
-                        // Nothing came: the clipboard as it was. A terminal's selection is in the X selection itself.
-                        setClip(before)
-                        text = if (terminal) clip("primary") else ""
-                    }
-                    if (text.isEmpty()) note = "没有选中的文字：长按后拖动来选"
-                    else { WindowClipboard.text = text; note = "已复制 ${text.length} 字" }
-                }.onFailure { note = store.describe(it) }
-            } finally { busy = false }
+                // The program's own copy (its key: a terminal's is Ctrl+Shift+C), seen by its clipboard changing: a mark
+                // is put there first, so text that was there before is never taken for what was just copied.
+                before = clip(null)
+                setClip(mark)
+                app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+c" else "ctrl+c"))
+                var text = mark
+                for (i in 0 until 12) {
+                    delay(150)
+                    text = clip(null)
+                    if (text != mark) break
+                }
+                if (text == mark || text.isEmpty()) note = "没有选中的文字：长按后拖动来选"
+                else { WindowClipboard.text = text; note = "已复制 ${text.length} 字" }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                note = store.describe(e)
+            } finally {
+                // Whatever happened: a clipboard still holding the mark gets back what it held (never over something
+                // copied meanwhile).
+                val held = before
+                if (held != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    runCatching { if (clip(null) == mark) setClip(held) }
+                }
+                busy = false
+            }
         }
     }
     fun paste() {
         if (busy) return
         val text = WindowClipboard.text
-        if (text.isEmpty()) {
-            // Nothing copied on the watch: the program's own paste (what was copied on the PC).
-            key(if (terminal) "ctrl+shift+v" else "ctrl+v"); note = "已粘贴电脑剪贴板"; return
-        }
         busy = true
-        scope.launch {
+        work.launch {
             try {
-                // Typed in, in order, a piece at a time (the feed takes at most 20 000 characters a request).
                 runCatching {
+                    if (text.isEmpty()) {
+                        // Nothing copied on the watch: the program's own paste (what was copied on the PC).
+                        app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+v" else "ctrl+v"))
+                        note = "已粘贴电脑剪贴板"
+                        return@runCatching
+                    }
+                    // Typed in, in order, a piece at a time (the feed takes at most 20 000 characters a request).
                     var at = 0
                     while (at < text.length) {
                         var end = minOf(text.length, at + 4000)
