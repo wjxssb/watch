@@ -2,7 +2,7 @@
 // does what the watch cannot do alone: says whether Sunshine is there and where to reach it on the local network,
 // starts it, enters the pairing PIN the watch made up (so the wearer never types one), and switches the NVIDIA cards
 // between the local models and games (gpu-mode), which the wearer confirms on the watch first.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs"
 import { join } from "node:path"
 import { randomBytes } from "node:crypto"
 
@@ -124,6 +124,19 @@ function prepare(stateDir: string, start: boolean): Promise<{ user: string; pass
   })
 }
 
+/** Written whole to a temporary file, synced, then renamed over the old one: never a half-written login. */
+function durableWrite(path: string, data: string) {
+  const tmp = path + ".tmp"
+  const fd = openSync(tmp, "w", 0o600)
+  try {
+    writeSync(fd, data)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  renameSync(tmp, path)
+}
+
 async function ensureCredentials(stateDir: string): Promise<{ user: string; pass: string } | null> {
   const path = join(stateDir, "sunshine-web.json")
   let saved: { user?: string; pass?: string; applied?: boolean } | null = null
@@ -138,11 +151,11 @@ async function ensureCredentials(stateDir: string): Promise<{ user: string; pass
     if (typeof state.username === "string" && state.username) return null // the user's own: not ours to change
     c = { user: "opencode-watch", pass: randomBytes(18).toString("base64url") }
     // Saved before Sunshine is told, so an interruption in between can always finish the same login.
-    writeFileSync(path, JSON.stringify({ ...c, applied: false }), { mode: 0o600 })
+    durableWrite(path, JSON.stringify({ ...c, applied: false }))
   }
   const r = await run([SUNSHINE_BIN, "--creds", c.user, c.pass], 15000)
   if (!r.ok) return null // kept as not applied: tried again next time
-  writeFileSync(path, JSON.stringify({ ...c, applied: true }), { mode: 0o600 })
+  durableWrite(path, JSON.stringify({ ...c, applied: true }))
   return c
 }
 

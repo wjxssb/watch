@@ -164,6 +164,12 @@ class Pads(private val conn: NvConnection, private val onExit: () -> Unit) {
         return true
     }
 
+    /** Only the mouse's buttons (it was released from the stream). */
+    fun releaseMouse() {
+        for ((bit, button) in MOUSE) if (mouseButtons and bit != 0) conn.sendMouseButtonUp(button)
+        mouseButtons = 0
+    }
+
     fun releaseAll() {
         for (p in pads.values) { p.buttons = 0; p.lt = 0; p.rt = 0; p.lsx = 0; p.lsy = 0; p.rsx = 0; p.rsy = 0; p.hat = 0; send(p) }
         for ((bit, button) in MOUSE) if (mouseButtons and bit != 0) conn.sendMouseButtonUp(button)

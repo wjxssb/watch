@@ -214,7 +214,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             }
             // Typing into the PC: a field on the stream itself (the system keyboard opens over it; the stream keeps
             // running underneath). Done sends the text.
-            if (dk != null && typing) TypeField(onDone = { t -> typing = false; if (t.isNotEmpty()) conn.sendUtf8Text(t) })
+            if (dk != null && typing) TypeField(onDone = { t -> typing = false; if (t.isNotEmpty()) conn.sendUtf8Text(t); takeInput() })
             if (status.isNotEmpty()) Text(status, color = Color(0xFFE8E2DA), fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(30.dp))
             if (showStats && stats.isNotEmpty()) Text(stats, color = Color(0xCCFFFFFF), fontSize = 9.sp, textAlign = TextAlign.Center,
                 lineHeight = 11.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp).background(Color(0x99000000)).padding(4.dp))
@@ -236,8 +236,12 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private fun TypeField(onDone: (String) -> Unit) {
         var text by androidx.compose.runtime.remember { mutableStateOf("") }
         val focus = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        // The watch keyboard says "done" (often as a back press) and commits its last text a moment later: the text
+        // is taken after that moment, never at the signal itself. Back with nothing typed closes without sending.
+        fun finish() = scope.launch { delay(150); onDone(text) }
         Box(Modifier.fillMaxSize().background(Color(0xAA000000)), contentAlignment = Alignment.Center) {
-            Row(Modifier.padding(horizontal = 30.dp).clip(CircleShape).background(Color(0xFF2A2A30)).padding(horizontal = 14.dp, vertical = 10.dp),
+            Row(Modifier.padding(horizontal = 26.dp).clip(CircleShape).background(Color(0xFF2A2A30)).padding(start = 14.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Icon(Ic.Keyboard, null, Modifier.size(16.dp), tint = Color(0xFFB8B0A6))
                 Spacer(Modifier.size(8.dp))
@@ -246,13 +250,18 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 14.sp),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFFFAB283)),
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
-                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { onDone(text) }, onDone = { onDone(text) }),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { finish() }, onDone = { finish() }),
                     modifier = Modifier.weight(1f).focusRequester(focus),
                 )
+                Spacer(Modifier.size(6.dp))
+                // The explicit way: ✓ sends what is in the field.
+                Box(Modifier.size(32.dp).clip(CircleShape).background(Color(0xFFFAB283)).clickable(onClickLabel = "发送") { finish() }, contentAlignment = Alignment.Center) {
+                    Icon(Ic.Check, "发送", Modifier.size(16.dp), tint = Color(0xFF2A1607))
+                }
             }
         }
         LaunchedEffect(Unit) { focus.requestFocus() }
-        androidx.activity.compose.BackHandler { onDone("") }
+        androidx.activity.compose.BackHandler { if (text.isEmpty()) onDone("") else finish() }
     }
 
     @Composable
@@ -378,6 +387,20 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     override fun onPerfUpdate(text: String) {
         if (io.ocwatch.app.BuildConfig.DEBUG) android.util.Log.i("ocw-perf", text.replace('\n', '|'))
         runOnUiThread { stats = text }
+    }
+
+    /** The stream's surface takes the keys again, and a paired mouse (after the text field had them). */
+    private fun takeInput() {
+        surface.post {
+            surface.requestFocus()
+            if (hasPairedMouse() && !surface.hasPointerCapture()) surface.requestPointerCapture()
+        }
+    }
+
+    // The mouse left the stream (the text field, another window): what it held is let go of on the PC.
+    override fun onPointerCaptureChanged(hasCapture: Boolean) {
+        super.onPointerCaptureChanged(hasCapture)
+        if (!hasCapture && started && !stopped) { runCatching { desktop?.releaseAll() }; runCatching { pads.releaseMouse() } }
     }
 
     private fun hasPairedMouse(): Boolean = getSystemService(InputManager::class.java).inputDeviceIds.any { id ->
