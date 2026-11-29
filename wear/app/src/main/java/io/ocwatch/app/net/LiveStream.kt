@@ -62,11 +62,18 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     /** The screen is not in front (the app went to the background). */
     private var stopped = false
     /** The watch's screen is dark. */
-    private var dark = false
+    /** The screen is dark (state, so the screen's still pictures stop too). */
+    var dark by mutableStateOf(false); private set
+    /**
+     * Another player took the sound for good (the wearer started music): this window stays quiet from then on rather
+     * than take it back, across reconnects, until the wearer turns its sound on again.
+     */
+    @Volatile private var yielded = false
     /** Dark with nothing playing: the connection rests until the screen is on again. */
     private var darkRest = false
     private var hasSurface = false
     private var failures = 0
+    private var linkDown = false
     private var everOpen = false
     private val troubles = ArrayDeque<Long>()
     private var videoRequest: String? = null
@@ -133,12 +140,21 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         dark = true
         main.removeCallbacksAndMessages(RETRY)
         ws?.send("""{"video":null}""")
-        if (SystemClock.uptimeMillis() - lastSound > 3000) { darkRest = true; disconnect() }
+        restIfQuiet()
+    }
+
+    /** Dark and nothing heard for a few seconds: the connection rests (checked again while sound goes on). */
+    private fun restIfQuiet() {
+        main.removeCallbacksAndMessages(DARK)
+        if (closed || !dark || darkRest) return
+        if (SystemClock.uptimeMillis() - lastSound > 3000) { darkRest = true; disconnect(); return }
+        main.postDelayed({ restIfQuiet() }, DARK, 3000)
     }
 
     fun screenOn() {
         if (closed || !dark) return
         dark = false
+        main.removeCallbacksAndMessages(DARK)
         if (darkRest) { darkRest = false; connect() } else if (hasSurface) videoRequest?.let { ws?.send(it) }
     }
 
@@ -168,6 +184,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     fun setAudio(on: Boolean) {
         if (audioOn == on) return
         audioOn = on
+        if (on) yielded = false
         ws?.send(if (on) """{"audio":true}""" else """{"audio":false}""")
         if (!on) { audio?.release(); audio = null }
     }
@@ -201,9 +218,12 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
 
     private fun scheduleReconnect() {
         if (closed || stopped || darkRest) return
+        // Dark with nothing to hear: no reason to connect again until the screen is back.
+        if (dark && SystemClock.uptimeMillis() - lastSound > 3000) { darkRest = true; return }
         failures++
-        if (!everOpen && failures >= 3) { videoError = videoError ?: "实时画面连不上"; return }
-        val delayMs = (1000L shl (failures - 1).coerceAtMost(3))
+        // Still pictures meanwhile; the live picture comes back by itself once the link does.
+        if (!everOpen && failures >= 3 && videoError == null) { videoError = LINK_DOWN; linkDown = true }
+        val delayMs = (1000L shl (failures - 1).coerceAtMost(4))
         main.removeCallbacksAndMessages(RECONNECT)
         main.postDelayed({ connect() }, RECONNECT, delayMs)
     }
@@ -227,6 +247,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             main.post {
                 if (closed || !alive) return@post
                 connected = true; everOpen = true; failures = 0
+                if (linkDown) { linkDown = false; if (videoError == LINK_DOWN) videoError = null }
                 if (!dark && hasSurface) videoRequest?.let { webSocket.send(it) }
                 if (audioOn) webSocket.send("""{"audio":true}""")
                 main.removeCallbacksAndMessages(PING)
@@ -439,7 +460,6 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             .build()
         /** Audio focus is asked for when there is something to hear (a silent page never stops the wearer's music). */
         private var focused = false
-        private var yielded = false
         private var held = false
         @Volatile private var released = false
 
@@ -526,5 +546,5 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         }
     }
 
-    private companion object { val PING = Any(); val RECONNECT = Any(); val RETRY = Any() }
+    private companion object { const val LINK_DOWN = "实时画面连不上"; val PING = Any(); val RECONNECT = Any(); val RETRY = Any(); val DARK = Any() }
 }

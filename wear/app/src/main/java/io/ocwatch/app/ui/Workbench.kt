@@ -1,5 +1,6 @@
 package io.ocwatch.app.ui
 
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import android.graphics.BitmapFactory
@@ -1088,9 +1089,13 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // Zoomed in, the window comes at its full resolution (sharp details for fine work); otherwise dial-sized.
     val sharp = zoom > 1.01f
     LaunchedEffect(cardId) { runCatching { focus.requestFocus() } }
-    LaunchedEffect(cardId, sharp, liveOk) {
+    // Still pictures only while there is a picture to look at: not with the screen dark, the app in the background or
+    // the menu over it.
+    val inFront = lifecycle.lifecycle.currentStateAsState().value.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+    val looking = inFront && !live.dark && !menu
+    LaunchedEffect(cardId, sharp, liveOk, looking) {
         // Live: no still pictures at all (the stream carries every change, smaller and sooner).
-        if (liveOk) return@LaunchedEffect
+        if (liveOk || !looking) return@LaunchedEffect
         var stamp: Long? = null
         while (isActive) {
             try {
@@ -1166,7 +1171,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     RoundAction(Ic.Text, size = 40.dp, label = "字大") { pageZoom = (pageZoom + 25).coerceAtMost(300); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
                 }
             }
-            if (live.videoError == null) item {
+            item {
                 Item(
                     "声音", sub = live.audioError ?: if (sound) "在手表上播放" else "已关闭",
                     icon = if (sound) Ic.Volume else Ic.Mute, tint = if (sound) T.c.accent else T.c.muted, modifier = morph(lc.spec),
