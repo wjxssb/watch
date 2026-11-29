@@ -12,6 +12,7 @@ const SUNSHINE_BIN = "/usr/bin/sunshine"
 const GPU_MODE = join(HOME, ".local/bin/gpu-mode")
 const SUNSHINE_STATE = join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/sunshine_state.json")
 // The ports Sunshine uses by default (port = 47989): HTTP 47989, HTTPS 47984, web UI 47990 (this PC only).
+const WATCH_DEVICE = "ocwatch" // the device name the watch's pairing requests carry (NvHTTP.DEVICE_NAME)
 const HTTP_PORT = 47989
 const HTTPS_PORT = 47984
 const WEB_PORT = 47990
@@ -79,12 +80,42 @@ function webCredentials(stateDir: string): { user: string; pass: string } | null
   return null
 }
 
-// One initialization at a time: two first requests must not make two logins (and restart Sunshine twice).
+// Everything about Sunshine's login and its running happens in one serialized step (prepare): two first requests
+// never make two logins, and a login is never saved without the running Sunshine having read it.
 let credInit: Promise<unknown> = Promise.resolve()
 function once<T>(job: () => Promise<T>): Promise<T> {
   const next = credInit.then(job, job)
   credInit = next.catch(() => {})
   return next
+}
+
+/**
+ * Sunshine running (started when [start]) with a web login the gateway holds: made only when Sunshine has none
+ * (the user's own is never replaced), after which a running Sunshine is restarted to read it. The login is checked
+ * against the running Sunshine before it is used. null when there is no usable login (the user's own, or a failure).
+ */
+function prepare(stateDir: string, start: boolean): Promise<{ user: string; pass: string } | null> {
+  return once(async () => {
+    let made = false
+    let c = webCredentials(stateDir)
+    if (!c) {
+      c = await ensureCredentials(stateDir)
+      made = c !== null
+    }
+    const state = await sunshineState()
+    if (state === "missing") return null
+    if (state === "running" && made) await run(["systemctl", "--user", "restart", SUNSHINE_UNIT], 20000)
+    else if (state !== "running" && start) await run(["systemctl", "--user", "start", SUNSHINE_UNIT], 20000)
+    if ((await sunshineState()) !== "running") return null
+    await waitForWeb()
+    if (!c) return null
+    try {
+      const probe = await sunshineApi(c, "/api/pin")
+      return probe.status === 200 ? c : null
+    } catch {
+      return null
+    }
+  })
 }
 
 async function ensureCredentials(stateDir: string): Promise<{ user: string; pass: string } | null> {
@@ -155,37 +186,29 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
   if (path === "/watch/game" && req.method === "GET") {
     // The web login the gateway enters pairing PINs with is made before any pairing starts: Sunshine reads its
     // login only when it starts, so it is restarted once, right after the login is made.
-    if ((await sunshineState()) === "running" && !webCredentials(stateDir)) {
-      await once(async () => {
-        if (webCredentials(stateDir)) return // made meanwhile by the request before this one
-        if (await ensureCredentials(stateDir)) {
-          await run(["systemctl", "--user", "restart", SUNSHINE_UNIT], 20000)
-          await waitForWeb()
-        }
-      })
-    }
+    if ((await sunshineState()) === "running" && !webCredentials(stateDir)) await prepare(stateDir, false)
     const [sunshine, gpu, hosts] = await Promise.all([sunshineState(), gpuMode(), lanAddresses()])
     return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)
-    await once(() => ensureCredentials(stateDir)) // before it starts, so it reads the login now
-    const r = await run(["systemctl", "--user", "start", SUNSHINE_UNIT], 20000)
-    if (r.ok) await waitForWeb()
-    return r.ok ? json({ ok: true }) : json({ error: "start_failed" }, 500)
+    await prepare(stateDir, true)
+    return (await sunshineState()) === "running" ? json({ ok: true }) : json({ error: "start_failed" }, 500)
   }
   // Before pairing: pairing requests from this watch still waiting in Sunshine (an attempt that was left half-way)
   // are cancelled, or Sunshine refuses the new one ("a pairing session with this uniqueid already exists").
   if (path === "/watch/game/pin" && req.method === "DELETE") {
-    const c = webCredentials(stateDir)
+    const c = await prepare(stateDir, false)
     // Sunshine's login is the user's own: the gateway cannot look (the watch says to cancel it in Sunshine's page).
     if (!c) return json({ error: "web_login" }, 409)
     try {
       const list = await sunshineApi(c, "/api/pin")
       if (list.status !== 200) return json({ error: "web_login" }, 409)
       const waiting = (Array.isArray(list.body.pairings) ? list.body.pairings : []) as Json[]
-      for (const p of waiting.filter((p) => p.address === address && typeof p.id === "string")) {
-        await sunshineApi(c, "/api/pin", { pairing_id: p.id }, "DELETE")
+      // The watch's own requests carry its device name (NvHTTP.DEVICE_NAME), from whatever address it came.
+      for (const p of waiting.filter((p) => (p.name === WATCH_DEVICE || p.address === address) && typeof p.id === "string")) {
+        const r = await sunshineApi(c, "/api/pin", { pairing_id: p.id }, "DELETE")
+        if (r.status !== 200 || r.body.status !== true) return json({ error: "cleanup_refused" }, 409)
       }
     } catch {
       return json({ error: "sunshine_unreachable" }, 502)
@@ -199,7 +222,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     const pin = typeof b.pin === "string" ? b.pin : ""
     if (!/^\d{4}$/.test(pin)) return json({ error: "bad_pin" }, 400)
     const name = (typeof b.name === "string" ? b.name : "watch").replace(/[^\w .-]/g, "").slice(0, 40) || "watch"
-    const c = await ensureCredentials(stateDir)
+    const c = await prepare(stateDir, false)
     if (!c) return json({ error: "no_credentials", message: "Sunshine 的网页登录是你自己设的：请在 Sunshine 网页里输入 PIN " + pin }, 409)
     // The PIN goes to the pairing request Sunshine is holding for this watch: the one from the watch's address (as
     // the relay reaches the PC), else the only one waiting. The request may still be on its way: looked for again.
@@ -210,7 +233,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
         const list = await sunshineApi(c, "/api/pin", undefined, undefined, req.signal)
         if (list.status === 401 || list.status === 403 || list.status === 307) return json({ error: "web_login" }, 409)
         const waiting = (Array.isArray(list.body.pairings) ? list.body.pairings : []) as Json[]
-        const mine = waiting.filter((p) => p.address === address)
+        const mine = waiting.filter((p) => p.name === WATCH_DEVICE || p.address === address)
         const target = mine.length === 1 ? mine[0] : waiting.length === 1 ? waiting[0] : null
         if (target && typeof target.id === "string") {
           // Checked again right before the PIN goes: a watch that gave up meanwhile sends nothing.

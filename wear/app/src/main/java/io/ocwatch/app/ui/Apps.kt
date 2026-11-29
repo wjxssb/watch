@@ -108,9 +108,17 @@ object GameHub {
                 // A half-way attempt left in Sunshine would refuse this one: cleared first (the gateway cannot when
                 // Sunshine's login is the user's own, then the PC's Sunshine page has to cancel it).
                 val cleared = runCatching { store.api.delete("/watch/game/pin") }.isSuccess
-                val r = client.pair(enterPin = { pin ->
-                    store.api.post("/watch/game/pin", buildJsonObject { put("pin", JsonPrimitive(pin)); put("name", JsonPrimitive("OpenCode Watch")) })
-                }, manual = { p -> pin = p })
+                // A failed pairing (refused, or an error on the way) says how to recover when the old request could
+                // not be cleared; leaving (cancellation) is not a failure.
+                val r = try {
+                    client.pair(enterPin = { pin ->
+                        store.api.post("/watch/game/pin", buildJsonObject { put("pin", JsonPrimitive(pin)); put("name", JsonPrimitive("OpenCode Watch")) })
+                    }, manual = { p -> pin = p })
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
                 if (r != PairingManager.PairState.PAIRED) {
                     state = if (cleared) "配对没有成功" else "配对没有成功：在电脑的 Sunshine 网页里取消旧的配对请求"
                     return@withLock
@@ -147,16 +155,12 @@ class AppPins(ctx: Context) {
         else chosen?.contains(key) ?: (DEFAULTS.containsMatchIn(name) || DEFAULTS.containsMatchIn(key))
 
     fun set(key: String, name: String, on: Boolean, all: List<Pair<String, String>>) {
-        if (key.startsWith("game:")) {
-            hiddenGames = if (on) hiddenGames - key else hiddenGames + key
-            prefs.edit().putStringSet("hiddenGames", hiddenGames).apply()
-            return
-        }
-        // The first change turns the default programs into an explicit choice, then edits it.
+        // The first change of any kind turns the default programs into an explicit choice; later ones edit it.
         val now = (chosen ?: all.filter { (k, n) -> !k.startsWith("game:") && pinned(k, n) }.map { it.first }.toSet()).toMutableSet()
-        if (on) now += key else now -= key
+        if (key.startsWith("game:")) hiddenGames = if (on) hiddenGames - key else hiddenGames + key
+        else if (on) now += key else now -= key
         chosen = now
-        prefs.edit().putStringSet("pinned", now).apply()
+        prefs.edit().putStringSet("pinned", now).putStringSet("hiddenGames", hiddenGames).apply()
     }
 
     companion object {

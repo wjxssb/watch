@@ -77,6 +77,9 @@ public class NvHTTP {
 
     private int httpsPort;
     
+    /** OpenCode Watch: the name its pairing requests carry, so the gateway can tell the watch's own apart. */
+    public static final String DEVICE_NAME = "ocwatch";
+
     private boolean cancelled;                                   // guarded by inflight
     private final java.util.List<okhttp3.Call> inflight = new java.util.ArrayList<>();
 
@@ -85,12 +88,12 @@ public class NvHTTP {
      * registered before this (and cancelled here: OkHttp then fails it even if it has not started) or refused after.
      */
     public void cancel() {
-        java.util.List<okhttp3.Call> calls;
+        // Under the same lock a request registers under (Call.cancel does not block): a call registered before this
+        // is cancelled before anything can start it, and none is registered after.
         synchronized (inflight) {
             cancelled = true;
-            calls = new java.util.ArrayList<>(inflight);
+            for (okhttp3.Call c : inflight) c.cancel();
         }
-        for (okhttp3.Call c : calls) c.cancel();
     }
 
     private OkHttpClient httpClientLongConnectTimeout;
@@ -733,12 +736,12 @@ public class NvHTTP {
 
     String executePairingCommand(String additionalArguments, boolean enableReadTimeout) throws HostHttpResponseException, IOException {
         return openHttpConnectionToString(enableReadTimeout ? httpClientLongConnectTimeout : httpClientLongConnectNoReadTimeout,
-                baseUrlHttp, "pair", "devicename=roth&updateState=1&" + additionalArguments);
+                baseUrlHttp, "pair", "devicename=" + DEVICE_NAME + "&updateState=1&" + additionalArguments);
     }
 
     String executePairingChallenge() throws HostHttpResponseException, IOException {
         return openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true),
-                "pair", "devicename=roth&updateState=1&phrase=pairchallenge");
+                "pair", "devicename=" + DEVICE_NAME + "&updateState=1&phrase=pairchallenge");
     }
 
     public void unpair() throws IOException {
