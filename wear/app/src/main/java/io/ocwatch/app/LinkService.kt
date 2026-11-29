@@ -34,6 +34,7 @@ class LinkService : Service() {
             if (active == 0 && waiting == 0) {
                 if (quietSince == 0L) quietSince = System.currentTimeMillis()
                 if (System.currentTimeMillis() - quietSince > QUIET_MS) {
+                    (application as App).linkNoLongerNeeded()
                     stopSelf()
                     return
                 }

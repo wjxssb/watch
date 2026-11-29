@@ -105,7 +105,10 @@ class Store(val api: Api, val link: Link) {
     val permissions = mutableStateListOf<JsonObject>()
     val forms = mutableStateListOf<JsonObject>()
     val shells = mutableStateMapOf<String, JsonObject>()
-    private val transcripts = HashMap<String, Transcript>()
+    // The conversations opened most recently; older ones are dropped (and reloaded if opened again), so a
+    // watch that has looked at many sessions does not keep all of them in memory or keep updating them.
+    private val transcripts = LinkedHashMap<String, Transcript>()
+    private val keepTranscripts = 6
 
     /** Things the UI should surface right away (new permission, finished run). */
     val alerts = MutableSharedFlow<Alert>(extraBufferCapacity = 16)
@@ -120,7 +123,12 @@ class Store(val api: Api, val link: Link) {
     private var eventJob: Job? = null
     private var lastEventAt = 0L
 
-    fun transcript(id: String): Transcript = transcripts.getOrPut(id) { Transcript(id) }
+    fun transcript(id: String): Transcript {
+        val t = transcripts.remove(id) ?: Transcript(id)
+        transcripts[id] = t // most recent last
+        while (transcripts.size > keepTranscripts) transcripts.remove(transcripts.keys.first())
+        return t
+    }
     fun session(id: String): SessionInfo? = sessions.firstOrNull { it.id == id }
 
     fun toast(message: String) {

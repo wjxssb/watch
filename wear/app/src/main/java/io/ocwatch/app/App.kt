@@ -65,6 +65,36 @@ class App : Application() {
     /** True while the activity is in front of the wearer. */
     @Volatile var visible = false
 
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val idleDisconnect = Runnable { if (!visible && quiet()) store.disconnect() }
+
+    /** Nothing running and nothing waiting for an answer. */
+    fun quiet() = store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty()
+
+    /** On screen again: the link comes back (it may have been dropped while the app was away). */
+    fun foregrounded() {
+        visible = true
+        main.removeCallbacks(idleDisconnect)
+        store.connect()
+    }
+
+    /**
+     * Off screen. With something running or waiting, the foreground service keeps the link; otherwise it is
+     * dropped after a short grace (a glance away and back costs nothing), so an idle watch keeps its radio quiet.
+     */
+    fun backgrounded() {
+        visible = false
+        LinkService.startIfNeeded(this, store)
+        main.removeCallbacks(idleDisconnect)
+        main.postDelayed(idleDisconnect, 30_000)
+    }
+
+    /** The service saw everything go quiet while the app is away: close the link now. */
+    fun linkNoLongerNeeded() {
+        main.removeCallbacks(idleDisconnect)
+        if (!visible && quiet()) store.disconnect()
+    }
+
     fun setTarget(host: String, name: String) {
         prefs.targetHost = host
         prefs.targetName = name

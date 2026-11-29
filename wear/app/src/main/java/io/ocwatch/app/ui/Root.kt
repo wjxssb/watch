@@ -98,7 +98,7 @@ internal object NavCodec {
         is kotlinx.serialization.json.JsonObject -> "J$arg"
         is CodeArgs -> if (arg.code.length <= 16_000) "c" + io.ocwatch.app.net.jsonOf("t" to arg.code, "l" to arg.lang) else null
         is OpenArgs -> "o" + io.ocwatch.app.net.jsonOf("t" to arg.target, "b" to arg.baseDir)
-        is TermArgs -> "t" + io.ocwatch.app.net.jsonOf("p" to arg.ptyId, "n" to arg.title, "c" to arg.cols)
+        is TermArgs -> "t" + io.ocwatch.app.net.jsonOf("p" to arg.ptyId, "n" to arg.title, "c" to arg.cols, "d" to arg.directory)
         is DocFind -> "f" + io.ocwatch.app.net.jsonOf("p" to arg.path, "d" to arg.digest, "q" to arg.query)
         is DiffArgs -> "d" + io.ocwatch.app.net.jsonOf("s" to arg.sessionId, "r" to arg.directory, "m" to arg.mode)
         is BrowseArgs -> if (arg.onPick == null) "b" + io.ocwatch.app.net.jsonOf("p" to arg.path, "k" to arg.pickDirectory) else null
@@ -118,7 +118,7 @@ internal object NavCodec {
         fun str(k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content
         return when (s[0]) {
             'o' -> OpenArgs(str("t") ?: return null, str("b"))
-            't' -> TermArgs(str("p") ?: return null, str("n") ?: "", str("c")?.toIntOrNull() ?: 0)
+            't' -> TermArgs(str("p") ?: return null, str("n") ?: "", str("c")?.toIntOrNull() ?: 0, str("d"))
             'f' -> DocFind(str("p") ?: return null, str("d") ?: "", str("q") ?: "")
             'd' -> DiffArgs(str("s"), str("r"), str("m") ?: "working")
             'b' -> BrowseArgs(str("p") ?: return null, str("k") == "true")

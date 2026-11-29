@@ -110,7 +110,7 @@ fun TerminalsScreen(sessionId: String?) {
     fun open() = store.act("打开终端") {
         val r = store.api.post("/api/pty", jsonOf("title" to "终端", "cwd" to dir, "env" to mapOf("TERM" to "xterm-256color", "COLORTERM" to "truecolor")))
         val pty = r["data"].obj ?: return@act
-        nav.go("terminal", TermArgs(pty["id"].text, shortPath(pty["cwd"].text).ifEmpty { "终端" }))
+        nav.go("terminal", TermArgs(pty["id"].text, shortPath(pty["cwd"].text).ifEmpty { "终端" }, directory = r.path("location", "directory").text.ifEmpty { null }))
     }
     // Terminals live per project directory: ask for every directory in use, not just the default one.
     val dirs = remember(store.sessions.size) { (listOfNotNull(dir) + store.sessions.map { it.directory }).filter { it.isNotEmpty() }.distinct().take(10) }
@@ -161,7 +161,8 @@ fun TerminalsScreen(sessionId: String?) {
                         closing.add(id)
                         store.act("关闭终端") {
                             try {
-                                store.api.delete("/watch/ptys/$id", dirs.take(1).associate { "dir" to it })
+                                // The terminal's own project location, as listed: terminals live per directory.
+                                store.api.delete("/watch/ptys/$id", listOfNotNull(p["directory"].text.ifEmpty { null } ?: dirs.firstOrNull()).associateBy { "dir" })
                             } catch (e: Exception) {
                                 closing.remove(id)
                                 refused[id] = (refused[id] ?: 0) + 1
@@ -172,7 +173,7 @@ fun TerminalsScreen(sessionId: String?) {
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(24.dp)).background(T.c.surface)
-                            .clickable { Haptics.tick(c); nav.go("terminal", TermArgs(id, shortPath(p["cwd"].text).ifEmpty { "终端" })) }.padding(start = 8.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+                            .clickable { Haptics.tick(c); nav.go("terminal", TermArgs(id, shortPath(p["cwd"].text).ifEmpty { "终端" }, directory = p["directory"].text.ifEmpty { null })) }.padding(start = 8.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconDisc(Ic.Terminal, tint, size = 34.dp)
@@ -200,11 +201,13 @@ fun TerminalsScreen(sessionId: String?) {
     }
 }
 
-class TermArgs(val ptyId: String, val title: String, val cols: Int = 0)
+class TermArgs(val ptyId: String, val title: String, val cols: Int = 0, val directory: String? = null)
 
 // ----------------------------------------------------------------- session
 
-private class TermSession(val store: Store, val ptyId: String) {
+private class TermSession(val store: Store, val ptyId: String, directory: String?) {
+    /** Every request about this terminal names its project location: terminals are kept per directory. */
+    private val loc = store.api.loc(directory)
     val handler = Handler(Looper.getMainLooper())
     var ws: WebSocket? = null
     var version by mutableIntStateOf(0)
@@ -268,18 +271,18 @@ private class TermSession(val store: Store, val ptyId: String) {
         cols = c; rows = r
         emulator.resize(c, r)
         version++
-        runCatching { store.api.put("/api/pty/$ptyId", jsonOf("size" to mapOf("rows" to r, "cols" to c))) }
+        runCatching { store.api.put("/api/pty/$ptyId", jsonOf("size" to mapOf("rows" to r, "cols" to c)), loc) }
     }
 
     suspend fun connect() {
         while (!closed) {
             status = "连接中"
             try {
-                runCatching { store.api.put("/api/pty/$ptyId", jsonOf("size" to mapOf("rows" to rows, "cols" to cols))) }
-                val ticket = store.api.call("POST", "/api/pty/$ptyId/connect-token", null, emptyMap(), mapOf("x-opencode-ticket" to "1")).path("data", "ticket").text
+                runCatching { store.api.put("/api/pty/$ptyId", jsonOf("size" to mapOf("rows" to rows, "cols" to cols)), loc) }
+                val ticket = store.api.call("POST", "/api/pty/$ptyId/connect-token", null, loc, mapOf("x-opencode-ticket" to "1")).path("data", "ticket").text
                 emulator = TerminalEmulator(output, cols, rows, 2000, client).also { tint(it) }
                 val done = kotlinx.coroutines.CompletableDeferred<String>()
-                ws = store.api.webSocket("/api/pty/$ptyId/connect", mapOf("ticket" to ticket, "cursor" to "0"), object : WebSocketListener() {
+                ws = store.api.webSocket("/api/pty/$ptyId/connect", mapOf("ticket" to ticket, "cursor" to "0") + loc, object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) { handler.post { status = "" } }
                     override fun onMessage(webSocket: WebSocket, text: String) { feed(text.toByteArray()) }
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) { feed(bytes.toByteArray()) }
@@ -318,7 +321,7 @@ fun TerminalScreen(args: TermArgs) {
     val nav = LocalNav.current
     val ctx = LocalContext.current
     val density = LocalDensity.current
-    val session = remember(args.ptyId) { TermSession(store, args.ptyId) }
+    val session = remember(args.ptyId) { TermSession(store, args.ptyId, args.directory) }
     var keys by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     // The edge swipe closes the key ring or the key list first, then leaves the terminal.
@@ -512,7 +515,7 @@ fun TerminalScreen(args: TermArgs) {
         else if (!keys && !more) Row(
             Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (session.status.contains("退出")) PillButton("关闭", icon = Ic.Close, primary = false) { store.act { runCatching { store.api.delete("/api/pty/${args.ptyId}") }; nav.back() } }
+            if (session.status.contains("退出")) PillButton("关闭", icon = Ic.Close, primary = false) { store.act { runCatching { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)) }; nav.back() } }
             else {
                 RoundAction(Ic.Mesh, size = 36.dp) { keys = true }
                 PillButton("输入", icon = Ic.Keyboard) { input("发送到终端", null) }
@@ -562,7 +565,7 @@ fun TerminalScreen(args: TermArgs) {
                 item { Section("", morph(lc.spec)) }
                 item {
                     Item(if (confirmKill) "再点一次确认关闭" else "关闭这个终端", sub = "结束里面正在运行的程序", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
-                        if (!confirmKill) confirmKill = true else store.act("关闭终端") { store.api.delete("/api/pty/${args.ptyId}"); nav.back() }
+                        if (!confirmKill) confirmKill = true else store.act("关闭终端") { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)); nav.back() }
                     }
                 }
                 item { Item("返回终端", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { more = false; keys = false; confirmKill = false } }

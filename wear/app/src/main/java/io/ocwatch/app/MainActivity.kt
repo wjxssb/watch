@@ -16,7 +16,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         val app = application as App
-        app.visible = true
+        app.foregrounded()
         LinkService.stop(this)
         if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED && !askedNotifications) {
             askedNotifications = true
@@ -25,10 +25,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        val app = application as App
-        app.visible = false
         // Stay connected in the background only while a session runs or waits for an answer.
-        LinkService.startIfNeeded(this, app.store)
+        (application as App).backgrounded()
         super.onStop()
     }
 
