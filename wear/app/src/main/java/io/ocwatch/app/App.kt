@@ -75,7 +75,7 @@ class App : Application() {
     }
 
     /** Nothing running, nothing waiting for an answer, nothing just sent, and the last refresh was complete. */
-    fun quiet() = store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty() && !store.refreshIncomplete &&
+    fun quiet() = store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty() && !store.stateUnknown() &&
         System.currentTimeMillis() - store.lastActionAt > 120_000
 
     /** Idle and away: close the event stream, stop the Tailscale node and give back the Wi-Fi request. */

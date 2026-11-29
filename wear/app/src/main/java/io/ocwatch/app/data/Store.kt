@@ -180,6 +180,7 @@ class Store(val api: Api, val link: Link) {
                     continue
                 }
                 conn = if (conn == Conn.Online) Conn.Online else Conn.Connecting
+                refreshIncomplete = true
                 try {
                     val status = api.get("/watch/status")
                     hostName = status["host"].text
@@ -225,6 +226,8 @@ class Store(val api: Api, val link: Link) {
     var unpaired by mutableStateOf(false)
 
     fun disconnect() {
+        stateRetry?.cancel()
+        refreshIncomplete = true
         eventJob?.cancel()
         eventJob = null
         conn = Conn.Offline
@@ -240,8 +243,25 @@ class Store(val api: Api, val link: Link) {
         transcripts.clear()
     }
 
-    /** The last refresh could not read every list: the state is not known to be quiet. */
-    @Volatile var refreshIncomplete = false
+    /**
+     * The state is not (yet) known from a complete read: true from the start and at every connection attempt,
+     * false only after a complete refresh. While true the watch never counts itself as quiet.
+     */
+    @Volatile var refreshIncomplete = true
+        set(v) {
+            if (v && !field) incompleteSince = System.currentTimeMillis()
+            field = v
+        }
+    @Volatile private var incompleteSince = System.currentTimeMillis()
+
+    /**
+     * Not known to be quiet: no complete read yet. Bounded, so a PC that cannot be reached (no network, gateway
+     * down) does not keep the watch busy for ever: after ten minutes of not knowing, it counts as quiet.
+     */
+    fun stateUnknown(): Boolean = refreshIncomplete && System.currentTimeMillis() - incompleteSince < 10 * 60_000
+
+    /** Counts live events that change what is running or waiting; a snapshot read across one is stale. */
+    @Volatile private var stateEvents = 0L
 
     suspend fun refreshAll() {
         refreshSessions()
@@ -256,10 +276,19 @@ class Store(val api: Api, val link: Link) {
      * it), and it is tried again shortly until a complete read replaces it.
      */
     suspend fun refreshState() {
+        val seenEvents = stateEvents
         var failed = false
         val active = runCatching { api.get("/api/session/active")["data"] as? JsonObject ?: throw IllegalStateException("bad active list") }
             .onFailure { failed = true }.getOrNull()
-        if (active != null) {
+        // Lists must really be lists: a reply of another shape is a failed read, not "nothing waiting".
+        suspend fun list(path: String, dir: String?): List<JsonObject> {
+            val data = api.data(path, api.loc(dir)) as? kotlinx.serialization.json.JsonArray ?: throw IllegalStateException("bad list: $path")
+            return data.map { it as? JsonObject ?: throw IllegalStateException("bad item: $path") }
+        }
+        // Something changed live while the snapshot was read: the stream already has it right, the snapshot
+        // may not. Leave the collections to the events and read again shortly.
+        fun overtaken() = stateEvents != seenEvents
+        if (active != null && !overtaken()) {
             busy.clear()
             active.forEach { (id, v) -> busy[id] = v["type"].text.ifEmpty { v["status"].text.ifEmpty { "busy" } } }
         }
@@ -268,22 +297,28 @@ class Store(val api: Api, val link: Link) {
         val perms = ArrayList<JsonObject>()
         val fms = ArrayList<JsonObject>()
         val failedDirs = HashSet<String?>()
+        val readDirs = HashSet<String>()
         for (dir in dirs) {
-            runCatching { perms.addAll(api.data("/api/permission/request", api.loc(dir)).arr.mapNotNull { it.obj }) }.onFailure { failedDirs.add(dir) }
-            runCatching { fms.addAll(api.data("/api/form", api.loc(dir)).arr.mapNotNull { it.obj }) }.onFailure { failedDirs.add(dir) }
+            val p = runCatching { list("/api/permission/request", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
+            val f = runCatching { list("/api/form", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
+            if (p != null && f != null) { perms.addAll(p); fms.addAll(f); dir?.let { readDirs.add(it) } }
         }
         if (failedDirs.isNotEmpty()) {
             failed = true
-            // Keep only what belongs to a directory that could not be read (or whose directory is unknown).
+            // Keep what was known except where a directory was read completely and the request is gone from it.
             fun unread(o: JsonObject): Boolean {
                 val dir = session(o["sessionID"].text)?.directory?.ifEmpty { null }
-                return dir == null || dir in failedDirs || null in failedDirs
+                return dir == null || dir !in readDirs
             }
             perms.addAll(permissions.filter { unread(it) })
             fms.addAll(forms.filter { unread(it) })
         }
-        permissions.clear(); permissions.addAll(perms.distinctBy { it["id"].text })
-        forms.clear(); forms.addAll(fms.distinctBy { it["id"].text })
+        if (overtaken()) {
+            failed = true
+        } else {
+            permissions.clear(); permissions.addAll(perms.distinctBy { it["id"].text })
+            forms.clear(); forms.addAll(fms.distinctBy { it["id"].text })
+        }
         refreshIncomplete = failed
         if (failed) scheduleStateRetry()
     }
@@ -292,9 +327,11 @@ class Store(val api: Api, val link: Link) {
 
     private fun scheduleStateRetry() {
         if (stateRetry?.isActive == true) return
+        val connection = eventJob
         stateRetry = scope.launch {
             var wait = 5_000L
-            while (refreshIncomplete && eventJob?.isActive == true) {
+            // Fenced to this connection: a reconnect takes its own snapshot and this loop ends.
+            while (refreshIncomplete && eventJob === connection && connection?.isActive == true) {
                 delay(wait)
                 runCatching { refreshState() }
                 wait = (wait * 2).coerceAtMost(60_000L)
@@ -488,6 +525,9 @@ class Store(val api: Api, val link: Link) {
         val type = ev["type"].text
         val d = ev["data"].obj ?: return
         val sid = d["sessionID"].text
+        if (type.startsWith("permission.") || type.startsWith("form.") || type.startsWith("session.execution.") ||
+            type == "session.status" || type == "session.idle"
+        ) stateEvents++
         when {
             type.startsWith("session.text.") || type.startsWith("session.reasoning.") -> {
                 val t = transcripts[sid]?.takeIf { it.loaded } ?: return

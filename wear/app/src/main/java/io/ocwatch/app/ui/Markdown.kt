@@ -61,7 +61,7 @@ sealed class MdBlock {
 
 fun parseMarkdown(src: String): List<MdBlock> {
     val out = ArrayList<MdBlock>()
-    val lines = splitDisplayMath(src.replace("\r\n", "\n").split('\n'))
+    val lines = splitDisplayMath(src.replace("\r\n", "\n").split('\n')).toMutableList()
     var i = 0
     val para = StringBuilder()
     fun flush() {
@@ -83,30 +83,32 @@ fun parseMarkdown(src: String): List<MdBlock> {
                 }
                 out.add(MdBlock.Code(lang, code.toString().trimEnd('\n')))
             }
-            t.startsWith("\\[") || (t.startsWith("\\begin{") && MATH_ENV.containsMatchIn(t)) -> {
+            t.startsWith("\\[") || t.startsWith("$$") || (t.startsWith("\\begin{") && MATH_ENV.containsMatchIn(t)) -> {
                 flush()
-                val bracket = t.startsWith("\\[")
-                val close = if (bracket) "\\]" else "\\end{" + t.substringAfter("\\begin{").substringBefore("}") + "}"
-                val body = StringBuilder(if (bracket) t.removePrefix("\\[") else t)
-                if (!t.contains(close) || (bracket && t.indexOf(close) < 2)) {
+                val kind = when { t.startsWith("\\[") -> 0; t.startsWith("$$") -> 1; else -> 2 }
+                val open = when (kind) { 0 -> "\\["; 1 -> "$$"; else -> "" }
+                val close = when (kind) { 0 -> "\\]"; 1 -> "$$"; else -> "\\end{" + t.substringAfter("\\begin{").substringBefore("}") + "}" }
+                // The formula runs to its closing delimiter, on this line or a later one. Whatever follows the
+                // delimiter on that line is put back as the next line, so no text after a formula is lost.
+                val first = t.substring(open.length)
+                val tex = StringBuilder()
+                var tail = ""
+                val sameLine = first.indexOf(close)
+                if (sameLine >= 0) {
+                    tex.append(first.substring(0, sameLine + if (kind == 2) close.length else 0))
+                    tail = first.substring(sameLine + close.length)
+                } else {
+                    tex.append(first)
                     i++
-                    while (i < lines.size && !lines[i].contains(close)) { body.append('\n').append(lines[i]); i++ }
-                    if (i < lines.size) body.append('\n').append(if (bracket) lines[i].substringBefore(close) else lines[i].substringBefore(close) + close)
-                }
-                val tex = if (bracket) body.toString().substringBefore(close).trim() else body.toString().trim()
-                out.add(MdBlock.Code("math", texToUnicode(tex)))
-            }
-            t.startsWith("$$") -> {
-                flush()
-                val body = StringBuilder(t.removePrefix("$$"))
-                if (!t.removePrefix("$$").endsWith("$$") || t.length < 4) {
-                    i++
-                    while (i < lines.size && !lines[i].contains("$$")) {
-                        body.append('\n').append(lines[i]); i++
+                    while (i < lines.size && !lines[i].contains(close)) { tex.append('\n').append(lines[i]); i++ }
+                    if (i < lines.size) {
+                        val at = lines[i].indexOf(close)
+                        tex.append('\n').append(lines[i].substring(0, at + if (kind == 2) close.length else 0))
+                        tail = lines[i].substring(at + close.length)
                     }
-                    if (i < lines.size) body.append('\n').append(lines[i].substringBefore("$$"))
                 }
-                out.add(MdBlock.Code("math", texToUnicode(body.toString().removeSuffix("$$").trim())))
+                out.add(MdBlock.Code("math", texToUnicode(tex.toString().trim())))
+                if (tail.isNotBlank() && i < lines.size) { lines[i] = tail.trimStart(); i-- } // parsed next
             }
             t.isEmpty() -> flush()
             Regex("^!\\[[^\\]]*\\]\\([^)\\s]+\\)$").matches(t) -> {
@@ -166,8 +168,12 @@ fun parseMarkdown(src: String): List<MdBlock> {
  */
 private fun splitDisplayMath(lines: List<String>): List<String> {
     val out = ArrayList<String>(lines.size)
+    var fence: String? = null
     for (line in lines) {
         val t = line.trimStart()
+        // Code blocks are kept exactly as written.
+        if (fence == null && (t.startsWith("```") || t.startsWith("~~~"))) { fence = t.take(3); out.add(line); continue }
+        if (fence != null) { if (t.startsWith(fence)) fence = null; out.add(line); continue }
         val (open, close) = when {
             t.startsWith("$$") -> "$$" to "$$"
             t.startsWith("\\[") -> "\\[" to "\\]"

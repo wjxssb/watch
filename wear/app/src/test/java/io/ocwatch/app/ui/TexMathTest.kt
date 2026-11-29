@@ -90,3 +90,30 @@ class DisplayMathSplitTest {
         org.junit.Assert.assertTrue(blocks.any { it is MdBlock.Para && it.text.contains("Next paragraph") })
     }
 }
+
+class DisplayMathBlocksTest {
+    private fun paras(md: String) = markdownBlocks(md).filterIsInstance<MdBlock.Para>().joinToString("|") { it.text }
+    private fun maths(md: String) = markdownBlocks(md).filterIsInstance<MdBlock.Code>().filter { it.lang == "math" }.map { it.text }
+
+    @Test
+    fun multilineCloseKeepsTrailingText() {
+        val md = "\\[\nx^2\n\\] where x is real.\n\$\$\ny_1\n\$\$ and more."
+        org.junit.Assert.assertEquals(listOf("x²", "y₁"), maths(md))
+        val p = paras(md)
+        org.junit.Assert.assertTrue(p, p.contains("where x is real.") && p.contains("and more."))
+    }
+
+    @Test
+    fun environmentWithTrailingText() {
+        val md = "\\begin{aligned} a &= b \\end{aligned} so a equals b."
+        org.junit.Assert.assertEquals(1, maths(md).size)
+        org.junit.Assert.assertTrue(paras(md).contains("so a equals b."))
+    }
+
+    @Test
+    fun fencedCodeIsVerbatim() {
+        val md = "```\n  \$\$x\$\$ suffix\n```"
+        val code = markdownBlocks(md).filterIsInstance<MdBlock.Code>().first { it.lang != "math" }
+        org.junit.Assert.assertEquals("  \$\$x\$\$ suffix", code.text)
+    }
+}
