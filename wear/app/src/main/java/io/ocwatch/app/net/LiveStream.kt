@@ -518,8 +518,12 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                             out.position(info.offset); out.limit(info.offset + info.size)
                             val n = track.write(out, info.size, AudioTrack.WRITE_NON_BLOCKING)
                             if (n > 0) written += n / 2
-                            // Start once a little is there, so the first words do not stutter.
-                            if (track.playState != AudioTrack.PLAYSTATE_PLAYING && queued + n / 2 > rate / 16) track.play()
+                            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                // Start once a little is there (so the first words do not stutter), or at the latest
+                                // 60 ms after the first of it (a short sound alone is not held back).
+                                if (queued + n / 2 > rate / 16) track.play()
+                                else if (!h.hasMessages(0, START)) h.postDelayed({ if (!released && !held) runCatching { track.play() } }, START, 60)
+                            }
                             if (audible) {
                                 lastSound = SystemClock.uptimeMillis()
                                 // Quiet for a while (the video paused or ended): the focus goes back to whoever wants it.
@@ -588,5 +592,5 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         }
     }
 
-    private companion object { val QUIET = Any(); val PING = Any(); val RECONNECT = Any(); val RETRY = Any(); val DARK = Any() }
+    private companion object { val QUIET = Any(); val START = Any(); val PING = Any(); val RECONNECT = Any(); val RETRY = Any(); val DARK = Any() }
 }
