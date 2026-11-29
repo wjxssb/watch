@@ -45,8 +45,13 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     var url by mutableStateOf(""); private set
     /** What is on the surface (null until its first frame). */
     var shown by mutableStateOf<Region?>(null); private set
-    /** The picture cannot come this way (the screen then falls back to still pictures). */
+    /** The picture cannot come this way at all (the screen then shows still pictures for good). */
     var videoError by mutableStateOf<String?>(null); private set
+    /**
+     * The live picture is not coming for now (the link or the capture keeps failing): still pictures meanwhile, while
+     * the live way keeps being tried; it is cleared only by a freshly decoded frame.
+     */
+    var stale by mutableStateOf(false); private set
     var audioError by mutableStateOf<String?>(null); private set
     var gone by mutableStateOf(false); private set
     var connected by mutableStateOf(false); private set
@@ -73,7 +78,6 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     private var darkRest = false
     private var hasSurface = false
     private var failures = 0
-    private var linkDown = false
     private var everOpen = false
     private val troubles = ArrayDeque<Long>()
     private var videoRequest: String? = null
@@ -215,9 +219,10 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         val now = SystemClock.uptimeMillis()
         troubles.addLast(now)
         while (troubles.isNotEmpty() && now - troubles.first() > 60_000) troubles.removeFirst()
-        if (troubles.size > 3) { videoError = why; return }
+        // Failing again and again: still pictures meanwhile, and the live way is tried again now and then.
+        if (troubles.size > 3) stale = true
         main.removeCallbacksAndMessages(RETRY)
-        main.postDelayed({ if (!closed && !dark && hasSurface) videoRequest?.let { ws?.send(it) } }, RETRY, 1500L * troubles.size)
+        main.postDelayed({ if (!closed && !dark && hasSurface) videoRequest?.let { ws?.send(it) } }, RETRY, if (stale) 30_000L else 1500L * troubles.size)
     }
 
     private fun scheduleReconnect() {
@@ -226,7 +231,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         if (dark && SystemClock.uptimeMillis() - lastSound > 3000) { darkRest = true; return }
         failures++
         // Still pictures meanwhile; the live picture comes back by itself once the link does.
-        if (failures >= 3 && videoError == null) { videoError = LINK_DOWN; linkDown = true }
+        if (failures >= 3) stale = true
         val delayMs = (1000L shl (failures - 1).coerceAtMost(4))
         main.removeCallbacksAndMessages(RECONNECT)
         main.postDelayed({ connect() }, RECONNECT, delayMs)
@@ -253,7 +258,6 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                 // The count of failures goes back to zero only once a picture came through again (below): a connection
                 // that opens and fails again and again still ends in still pictures.
                 connected = true; everOpen = true
-                if (linkDown) { linkDown = false; if (videoError == LINK_DOWN) videoError = null }
                 if (!dark && hasSurface) videoRequest?.let { webSocket.send(it) }
                 if (audioOn) webSocket.send("""{"audio":true}""")
                 main.removeCallbacksAndMessages(PING)
@@ -389,7 +393,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                         runCatching { mc.releaseOutputBuffer(index, info.size > 0) }
                         if (!firstOut && info.size > 0) {
                             firstOut = true
-                            main.post { if (!closed) { shown = meta; failures = 0 } }
+                            main.post { if (!closed) { shown = meta; failures = 0; stale = false; troubles.clear() } }
                         }
                     }
                     override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
@@ -503,7 +507,10 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                         val out = mc.getOutputBuffer(index)
                         // Never more than a quarter second behind the PC: what would queue beyond that is dropped.
                         val queued = written - (track.playbackHeadPosition.toLong() and 0xffffffffL)
-                        if (out != null && info.size > 0 && !focused && !yielded) {
+                        // Only what can be heard counts as sound (asks for the focus, keeps the screen on): near-silence
+                        // is decoded but neither asks nor plays.
+                        val audible = out != null && info.size > 0 && peak(out, info.offset, info.size) > 40
+                        if (audible && !focused && !yielded) {
                             focused = am.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
                             if (focused) held = false
                         }
@@ -513,10 +520,12 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                             if (n > 0) written += n / 2
                             // Start once a little is there, so the first words do not stutter.
                             if (track.playState != AudioTrack.PLAYSTATE_PLAYING && queued + n / 2 > rate / 16) track.play()
-                            lastSound = SystemClock.uptimeMillis()
-                            // Quiet for a while (the video paused or ended): the focus goes back to whoever wants it.
-                            h.removeCallbacksAndMessages(QUIET)
-                            h.postDelayed({ letGo() }, QUIET, 2500)
+                            if (audible) {
+                                lastSound = SystemClock.uptimeMillis()
+                                // Quiet for a while (the video paused or ended): the focus goes back to whoever wants it.
+                                h.removeCallbacksAndMessages(QUIET)
+                                h.postDelayed({ letGo() }, QUIET, 2500)
+                            }
                         }
                         mc.releaseOutputBuffer(index, false)
                     } catch (_: Exception) {}
@@ -526,6 +535,20 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             }, h)
             codec.configure(f, null, null, 0)
             codec.start()
+        }
+
+        /** The loudest sample of 16-bit PCM (little-endian) in [buf] from [offset], [size] bytes. */
+        private fun peak(buf: ByteBuffer, offset: Int, size: Int): Int {
+            var max = 0
+            var i = offset
+            val end = offset + size - 1
+            while (i < end) {
+                val v = (buf.get(i).toInt() and 0xff) or (buf.get(i + 1).toInt() shl 8)
+                val a = if (v < 0) -v else v
+                if (a > max) max = a
+                i += 2
+            }
+            return max
         }
 
         private fun letGo() {
@@ -565,5 +588,5 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         }
     }
 
-    private companion object { val QUIET = Any(); const val LINK_DOWN = "实时画面连不上"; val PING = Any(); val RECONNECT = Any(); val RETRY = Any(); val DARK = Any() }
+    private companion object { val QUIET = Any(); val PING = Any(); val RECONNECT = Any(); val RETRY = Any(); val DARK = Any() }
 }

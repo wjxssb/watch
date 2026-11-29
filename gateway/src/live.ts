@@ -378,10 +378,9 @@ export class Live {
         else if (!before && this.want) this.startVideo()
       } catch (err) {
         if (this.ended) return
-        if (++failures >= 3) {
-          this.text({ type: "error", what: "video", error: `窗口服务没有回应（${String((err as Error)?.message ?? err).slice(0, 80)}）` })
-          return this.end(1011, "feed unavailable")
-        }
+        // The window service is not answering: the connection ends (the watch connects again later and shows
+        // still pictures meanwhile); not a failure of the picture itself.
+        if (++failures >= 3) return this.end(1011, "feed unavailable")
         await Bun.sleep(1500)
       }
     }
@@ -548,9 +547,9 @@ export class Live {
       n++
       if (n === 1) return this.text({ type: "audio", head: Buffer.from(p).toString("base64"), rate: 48000, channels: 1 })
       if (n === 2) return // OpusTags
-      // Digital silence (nothing playing) is a packet of a few bytes: not worth a message each; the watch plays
-      // silence for what does not come.
-      if (p.length <= 3) return
+      // Digital silence (nothing playing) is a packet of a few bytes (measured: 5 at 40 ms; even a -70 dB tone is
+      // 95 and up): not sent; the watch plays silence for what does not come.
+      if (p.length <= 12) return
       if (this.ws.getBufferedAmount() > BACKLOG_CLOSE / 4) return
       this.binary(2, 0, p)
     })

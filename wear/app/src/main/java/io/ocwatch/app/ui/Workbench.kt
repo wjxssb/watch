@@ -1059,7 +1059,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     }
     var sound by remember { mutableStateOf(app.prefs.cardSound) }
     LaunchedEffect(live, sound) { live.setAudio(sound) }
-    val liveOk = live.shown != null && live.videoError == null
+    val liveOk = live.shown != null && live.videoError == null && !live.stale
     if (live.gone && status.isEmpty()) status = "窗口已关闭"
     // The live picture stands still while its connection is being made again: said, not hidden.
     LaunchedEffect(liveOk, live.connected) {
@@ -1422,7 +1422,8 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
                             scaleX = zoom; scaleY = zoom
                             translationX = posX() + region.x * s1 * zoom; translationY = posY() + region.y * s1 * zoom
-                            alpha = if (live.shown != null) 1f else 0f
+                            // Kept (its surface is how the live picture comes back) but hidden while still pictures stand in.
+                            alpha = if (liveOk) 1f else 0f
                         },
                 )
                 // Which part to send, at what size: settled a moment after the view stops moving. Whole (zoom 1): all
