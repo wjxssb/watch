@@ -279,7 +279,7 @@ fun MessageScreen(args: MessageArgs) {
             nav.back(); nav.go("compose", draft)
         } }
         item {
-            Item("撤销到这里", sub = "之后的改动都会还原", icon = Ic.Undo, tint = T.c.yellow, modifier = morph(ctx.spec)) {
+            Item("撤销到这里", sub = "这条及之后的改动都会还原", icon = Ic.Undo, tint = T.c.yellow, modifier = morph(ctx.spec)) {
                 store.act("撤销") {
                     if (store.busy.containsKey(args.sessionId)) store.interrupt(args.sessionId)
                     store.api.post("/api/session/${args.sessionId}/revert/stage", jsonOf("messageID" to args.msg.id, "files" to true))
