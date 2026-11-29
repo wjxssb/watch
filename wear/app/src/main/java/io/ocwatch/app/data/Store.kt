@@ -266,6 +266,9 @@ class Store(val api: Api, val link: Link) {
     /** Counts live events that change what is running or waiting; a snapshot read across one is stale. */
     @Volatile private var stateEvents = 0L
 
+    /** When such an event last arrived: activity seen this recently is fresh, whatever the inventory says. */
+    @Volatile var lastStateEventAt = 0L
+
     /** One number per stream connection; a snapshot or retry of an earlier one never commits. */
     @Volatile private var generation = 0L
 
@@ -288,11 +291,13 @@ class Store(val api: Api, val link: Link) {
         val active = runCatching { api.get("/api/session/active")["data"] as? JsonObject ?: throw IllegalStateException("bad active list") }
             .onFailure { failed = true }.getOrNull()
         // A request the watch cannot show or answer is not a request: the read is treated as failed.
-        fun usable(o: JsonObject) = o["id"].text.isNotEmpty() && o["sessionID"].text.isNotEmpty()
+        fun usable(o: JsonObject, form: Boolean) = o["id"].text.isNotEmpty() && o["sessionID"].text.isNotEmpty() &&
+            if (form) (o["fields"] as? kotlinx.serialization.json.JsonArray)?.let { f -> f.isNotEmpty() && f.all { (it as? JsonObject)?.get("key").text.isNotEmpty() } } == true
+            else o["action"].text.isNotEmpty() || o["title"].text.isNotEmpty() || o["resources"] is kotlinx.serialization.json.JsonArray
         // Lists must really be lists: a reply of another shape is a failed read, not "nothing waiting".
         suspend fun list(path: String, dir: String?): List<JsonObject> {
             val data = api.data(path, api.loc(dir)) as? kotlinx.serialization.json.JsonArray ?: throw IllegalStateException("bad list: $path")
-            return data.map { (it as? JsonObject)?.takeIf { o -> usable(o) } ?: throw IllegalStateException("bad item: $path") }
+            return data.map { (it as? JsonObject)?.takeIf { o -> usable(o, path.endsWith("/form")) } ?: throw IllegalStateException("bad item: $path") }
         }
         // Something changed live while the snapshot was read: the stream already has it right, the snapshot
         // may not. Leave the collections to the events and read again shortly.
@@ -306,7 +311,13 @@ class Store(val api: Api, val link: Link) {
         // bound), fall back to the sessions' directories and count the read as incomplete.
         val loaded = runCatching {
             (api.get("/api/debug/location") as? kotlinx.serialization.json.JsonArray ?: throw IllegalStateException("bad locations"))
-                .mapNotNull { (it as? JsonObject)?.get("directory").text.ifEmpty { null } }
+                .map { e ->
+                    val o = e as? JsonObject ?: throw IllegalStateException("bad location")
+                    val dir = o["directory"].text.ifEmpty { throw IllegalStateException("location without directory") }
+                    // A location in another workspace is not reachable by directory alone: do not claim completeness.
+                    if (o["workspaceID"].text.isNotEmpty()) failed = true
+                    dir
+                }
         }.getOrNull()
         if (loaded == null || loaded.size > 24) failed = true
         val dirs: List<String?> = listOf<String?>(null) + (loaded?.take(24) ?: sessions.map { it.directory }.filter { it.isNotEmpty() }).distinct()
@@ -545,7 +556,7 @@ class Store(val api: Api, val link: Link) {
         // Everything below that changes `busy`, `permissions` or `forms` (keep in step with the handlers).
         if (type.startsWith("permission.") || type.startsWith("form.") || type.startsWith("session.execution.") ||
             type.startsWith("session.step.") || type == "session.status" || type == "session.idle"
-        ) stateEvents++
+        ) { stateEvents++; lastStateEventAt = System.currentTimeMillis() }
         when {
             type.startsWith("session.text.") || type.startsWith("session.reasoning.") -> {
                 val t = transcripts[sid]?.takeIf { it.loaded } ?: return

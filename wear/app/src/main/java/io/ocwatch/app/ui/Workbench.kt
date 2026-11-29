@@ -246,14 +246,14 @@ private fun FileInfoScreen(d: JsonObject) {
  * the list does not jump; afterwards it takes the picture's (margins may have been cut away).
  */
 @Composable
-private fun PageImage(uri: String, zoomUri: String, ratio: Float, number: Int, modifier: Modifier = Modifier) {
+private fun PageImage(uri: String, ratio: Float, number: Int, modifier: Modifier = Modifier, onOpen: () -> Unit) {
     val app = LocalApp.current
     val nav = LocalNav.current
     val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, 1600) }
     val b = bmp
     Box(
         modifier.fillMaxWidth().aspectRatio(if (b != null) b.width.toFloat() / b.height else ratio).clip(RoundedCornerShape(8.dp)).background(Color.White)
-            .clickable { nav.go("image", zoomUri) },
+            .clickable(onClick = onOpen),
     ) {
         if (b != null) Image(b, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
         else Dots(T.c.faint, Modifier.align(Alignment.Center))
@@ -312,8 +312,10 @@ fun DocScreen(d: JsonObject) {
             }
         }
         items(pages, key = { "p$it" }) { i ->
-            if (slides) PageImage(pageUri(path, digest, i + 1, 800), pageUri(path, digest, i + 1, 1600), ratioOf(i), i + 1, morph(ctx.spec).padding(horizontal = 4.dp))
-            else PageImage(pageUri(path, digest, i + 1, 760, trim = true), pageUri(path, digest, i + 1, 1500, trim = true), ratioOf(i), i + 1, morph(ctx.spec))
+            // Tapping a page opens the page viewer there: zoom, pan, and turn pages without coming back.
+            val open = { nav.go("pages", PagesArgs(path, digest, pages, i + 1, trim = !slides)) }
+            if (slides) PageImage(pageUri(path, digest, i + 1, 800), ratioOf(i), i + 1, morph(ctx.spec).padding(horizontal = 4.dp), open)
+            else PageImage(pageUri(path, digest, i + 1, 760, trim = true), ratioOf(i), i + 1, morph(ctx.spec), open)
         }
     }
 }

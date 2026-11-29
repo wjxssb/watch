@@ -1,0 +1,183 @@
+package io.ocwatch.app.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.rotary.onRotaryScrollEvent
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.Text
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * A picture to look at closely: pinch, double-tap where you want to look, or turn the bezel to zoom; drag to
+ * move around once zoomed (never so far that the picture leaves the screen). When [onPage] is given and the
+ * picture is not zoomed, a swipe turns the page (left/up for the next one, right/down for the previous).
+ */
+@Composable
+fun ZoomableImage(bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)? = null, onZoomChanged: (Boolean) -> Unit = {}) {
+    var scale by remember(resetKey) { mutableFloatStateOf(1f) }
+    var offset by remember(resetKey) { mutableStateOf(Offset.Zero) }
+    val focus = remember { FocusRequester() }
+    val ctx = LocalContext.current
+    val density = LocalDensity.current
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(scale > 1.01f) { onZoomChanged(scale > 1.01f) }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        val w = with(density) { maxWidth.toPx() }
+        val h = with(density) { maxHeight.toPx() }
+        val b = bitmap
+        // The picture as drawn at scale 1 (fitted inside the screen).
+        val fit = if (b != null) min(w / b.width, h / b.height) else 1f
+        val dw = (b?.width ?: 1) * fit
+        val dh = (b?.height ?: 1) * fit
+        val center = Offset(w / 2, h / 2)
+        fun clamp(o: Offset, s: Float): Offset {
+            val mx = max(0f, (dw * s - w) / 2)
+            val my = max(0f, (dh * s - h) / 2)
+            return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
+        }
+        /** Zoom to [s2] keeping the content under [p] where it is. */
+        fun zoomAt(p: Offset, s2: Float) {
+            val s1 = scale
+            val n = s2.coerceIn(1f, 8f)
+            offset = clamp(p - center - (p - center - offset) * (n / s1), n)
+            scale = n
+            if (n <= 1.01f) { scale = 1f; offset = Offset.Zero }
+        }
+        val swipe = with(density) { 48.dp.toPx() }
+
+        Box(
+            Modifier.fillMaxSize()
+                .onRotaryScrollEvent { e -> zoomAt(center, scale * (1f + e.verticalScrollPixels / 500f)); true }
+                .focusRequester(focus).focusable()
+                .pointerInput(resetKey, b) {
+                    detectTapGestures(onDoubleTap = { p -> if (scale > 1.2f) zoomAt(center, 1f) else zoomAt(p, 2.6f) })
+                }
+                .pointerInput(resetKey, b) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var travel = Offset.Zero
+                        var pinched = false
+                        do {
+                            val event = awaitPointerEvent()
+                            val zoom = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            if (zoom != 1f) pinched = true
+                            if (pinched || scale > 1.01f) {
+                                val c = event.calculateCentroid(useCurrent = true)
+                                if (zoom != 1f && c != Offset.Unspecified) zoomAt(c, scale * zoom)
+                                offset = clamp(offset + pan, scale)
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } else travel += pan
+                        } while (event.changes.any { it.pressed })
+                        if (onPage != null && !pinched && scale <= 1.01f) {
+                            when {
+                                travel.x < -swipe && abs(travel.x) > abs(travel.y) -> onPage(1)
+                                travel.x > swipe && abs(travel.x) > abs(travel.y) -> onPage(-1)
+                                travel.y < -swipe -> onPage(1)
+                                travel.y > swipe -> onPage(-1)
+                            }
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (b == null) Dots()
+            else Image(
+                b, null, contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
+            )
+        }
+        if (b != null && scale <= 1.01f && onPage == null) Text(
+            "双击或转动表圈放大", style = T.t.tiny, color = T.c.faint,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp).clip(CircleShape).background(Color(0xB0000000)).padding(horizontal = 9.dp, vertical = 3.dp),
+        )
+    }
+}
+
+private fun androidx.compose.ui.input.pointer.PointerInputChange.positionChanged() = position != previousPosition
+
+/** One picture, zoomable. */
+@Composable
+fun ImageScreen(uri: String) {
+    val app = LocalApp.current
+    val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, 1400) }
+    ZoomableImage(bmp, uri)
+}
+
+/** A document's pages, one at a time, each zoomable like a picture. */
+class PagesArgs(val path: String, val digest: String, val pages: Int, val start: Int, val trim: Boolean)
+
+@Composable
+fun PagesScreen(a: PagesArgs) {
+    val app = LocalApp.current
+    val ctx = LocalContext.current
+    var page by rememberSaveable(a.path) { mutableStateOf(a.start.coerceIn(1, a.pages.coerceAtLeast(1))) }
+    var zoomed by remember { mutableStateOf(false) }
+    fun uri(n: Int) = pageUri(a.path, a.digest, n, 1200, trim = a.trim)
+    val bmp by produceState<ImageBitmap?>(null, page) { value = loadImage(app, uri(page), 1200) }
+    // The next page is fetched in the background so turning to it is instant.
+    LaunchedEffect(page) { if (page < a.pages) runCatching { loadImage(app, uri(page + 1), 1200) } }
+    fun turn(d: Int) {
+        val n = (page + d).coerceIn(1, a.pages)
+        if (n != page) { Haptics.tick(ctx); page = n }
+    }
+    Box(Modifier.fillMaxSize()) {
+        ZoomableImage(bmp, page, onPage = { turn(it) }, onZoomChanged = { zoomed = it })
+        // Page controls: slim, at the bottom edge, and out of the way while zoomed in.
+        if (!zoomed && a.pages > 1) Row(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xE6151518)),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+        ) {
+            Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = page > 1) { turn(-1) }, contentAlignment = Alignment.Center) {
+                Icon(Ic.Back, "上一页", Modifier.size(14.dp), tint = if (page > 1) T.c.text else T.c.faint)
+            }
+            Text("$page / ${a.pages}", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 4.dp))
+            Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = page < a.pages) { turn(1) }, contentAlignment = Alignment.Center) {
+                Icon(Ic.Forward, "下一页", Modifier.size(14.dp), tint = if (page < a.pages) T.c.text else T.c.faint)
+            }
+        }
+    }
+}

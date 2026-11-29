@@ -70,7 +70,7 @@ class TextEntryActivity : Activity() {
             gravity = Gravity.CENTER
             background = GradientDrawable().apply { setColor(accent); cornerRadius = dp(20f).toFloat() }
             setPadding(dp(22f), dp(8f), dp(22f), dp(8f))
-            setOnClickListener { finishWithText() }
+            setOnClickListener { field.postDelayed({ finishWithText() }, 150) }
         }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -106,16 +106,14 @@ class TextEntryActivity : Activity() {
     }
 
     private fun onBack() {
-        // Same as "done": the text may still be on its way from the keyboard.
-        field.postDelayed({ onBackNow() }, 150)
-    }
-
-    private fun onBackNow() {
-        // The watch keyboard is a full-screen window over this one: while it is up this screen has no focus, and
-        // a back that arrives just as focus returns is the keyboard closing with ✓.
+        // Decided now, as the back arrives: the watch keyboard is a full-screen window over this one, so while it is
+        // up this screen has no focus, and a back that comes just as focus returns is the keyboard closing with ✓.
         val keyboardJustClosed = !hasWindowFocus() || System.currentTimeMillis() - imeSeenAt < 1500 || isKeyboardUp()
-        if (done) return
-        if (keyboardJustClosed && field.text.isNotBlank()) finishWithText() else { done = true; setResult(RESULT_CANCELED); finish() }
+        // The text itself is read a moment later: the keyboard commits it after its action.
+        field.postDelayed({
+            if (done) return@postDelayed
+            if (keyboardJustClosed && field.text.isNotBlank()) finishWithText() else { done = true; setResult(RESULT_CANCELED); finish() }
+        }, 150)
     }
 
     private fun isKeyboardUp(): Boolean = window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true

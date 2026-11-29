@@ -427,28 +427,5 @@ fun PatchScreen(args: TextArgs) {
 // ------------------------------------------------------------ image viewer
 
 /** Full-screen image: drag to pan, double-tap or turn the bezel to zoom. */
-@Composable
-fun ImageScreen(uri: String) {
-    val app = LocalApp.current
-    val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, 1600) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    Box(
-        Modifier.fillMaxSize().background(T.c.bg)
-            .onRotaryScrollEvent { e -> scale = (scale * (1f + e.verticalScrollPixels / 600f)).coerceIn(1f, 8f); if (scale == 1f) offset = Offset.Zero; true }
-            .focusRequester(focus).focusable()
-            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { if (scale > 1.2f) { scale = 1f; offset = Offset.Zero } else scale = 3f }) }
-            .pointerInput(Unit) { detectTransformGestures { _, pan, zoom, _ -> scale = (scale * zoom).coerceIn(1f, 8f); if (scale > 1f) offset += pan else offset = Offset.Zero } },
-        contentAlignment = Alignment.Center,
-    ) {
-        val b = bmp
-        if (b == null) Dots()
-        else Image(b, null, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }, contentScale = ContentScale.Fit)
-        if (b != null && scale == 1f) Text("转动表圈或双击放大", style = T.t.tiny, color = T.c.faint, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp))
-    }
-}
-
 @Suppress("unused")
 private fun unused(o: JsonObject) = o["x"].bool to o["y"].double

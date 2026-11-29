@@ -99,6 +99,7 @@ internal object NavCodec {
         is CodeArgs -> if (arg.code.length <= 16_000) "c" + io.ocwatch.app.net.jsonOf("t" to arg.code, "l" to arg.lang) else null
         is OpenArgs -> "o" + io.ocwatch.app.net.jsonOf("t" to arg.target, "b" to arg.baseDir)
         is TermArgs -> "t" + io.ocwatch.app.net.jsonOf("p" to arg.ptyId, "n" to arg.title, "c" to arg.cols, "d" to arg.directory)
+        is PagesArgs -> "p" + io.ocwatch.app.net.jsonOf("p" to arg.path, "d" to arg.digest, "n" to arg.pages, "s" to arg.start, "t" to arg.trim)
         is DocFind -> "f" + io.ocwatch.app.net.jsonOf("p" to arg.path, "d" to arg.digest, "q" to arg.query)
         is DiffArgs -> "d" + io.ocwatch.app.net.jsonOf("s" to arg.sessionId, "r" to arg.directory, "m" to arg.mode)
         is BrowseArgs -> if (arg.onPick == null) "b" + io.ocwatch.app.net.jsonOf("p" to arg.path, "k" to arg.pickDirectory) else null
@@ -119,6 +120,7 @@ internal object NavCodec {
         return when (s[0]) {
             'o' -> OpenArgs(str("t") ?: return null, str("b"))
             't' -> TermArgs(str("p") ?: return null, str("n") ?: "", str("c")?.toIntOrNull() ?: 0, str("d"))
+            'p' -> PagesArgs(str("p") ?: return null, str("d") ?: "", str("n")?.toIntOrNull() ?: 1, str("s")?.toIntOrNull() ?: 1, str("t") == "true")
             'f' -> DocFind(str("p") ?: return null, str("d") ?: "", str("q") ?: "")
             'd' -> DiffArgs(str("s"), str("r"), str("m") ?: "working")
             'b' -> BrowseArgs(str("p") ?: return null, str("k") == "true")
@@ -235,6 +237,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "note" to { k -> LocalNav.current.arg<io.ocwatch.app.data.Msg>(k)?.let { NoteScreen(it) } },
     "message" to { k -> LocalNav.current.arg<MessageArgs>(k)?.let { MessageScreen(it) } },
     "image" to { k -> ImageScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "pages" to { k -> LocalNav.current.arg<PagesArgs>(k)?.let { PagesScreen(it) } },
     "workbench" to { k -> WorkbenchScreen(LocalNav.current.arg<String>(k)) },
     "wbFiles" to { k -> WbFilesScreen(LocalNav.current.arg<String>(k) ?: "") },
     "open" to { k ->

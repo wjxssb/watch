@@ -56,6 +56,22 @@ class App : Application() {
         ui = UiSettings(prefs)
         Haptics.enabled = prefs.haptics
         link.start()
+        // On screen = any of our activities started (the conversation, the text entry over it…). Moving between
+        // them is not leaving the app; only the last one stopping is.
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            private var started = 0
+            override fun onActivityStarted(a: android.app.Activity) {
+                if (started++ == 0) { foregrounded(); LinkService.stop(a) }
+            }
+            override fun onActivityStopped(a: android.app.Activity) {
+                if (--started == 0 && !a.isChangingConfigurations) backgrounded()
+            }
+            override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) {}
+            override fun onActivityResumed(a: android.app.Activity) {}
+            override fun onActivityPaused(a: android.app.Activity) {}
+            override fun onActivitySaveInstanceState(a: android.app.Activity, b: android.os.Bundle) {}
+            override fun onActivityDestroyed(a: android.app.Activity) {}
+        })
         // When the app is not on screen, turn events into notifications.
         store.scope.launch {
             store.alerts.collect { alert -> if (!visible) Notifier.alert(this@App, store, alert) }
@@ -79,8 +95,11 @@ class App : Application() {
         if (System.currentTimeMillis() - store.lastActionAt <= 120_000) return false
         // Not read completely: busy for up to ten minutes; after that what is held is stale (the PC cannot be
         // reached) and must not keep the watch connected for ever.
-        if (store.refreshIncomplete) return !store.stateUnknown()
-        return store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty()
+        val idle = store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty()
+        if (!store.refreshIncomplete) return idle
+        if (store.stateUnknown()) return false
+        // Unknown for over ten minutes: what is held only counts if a live event refreshed it recently.
+        return idle || System.currentTimeMillis() - store.lastStateEventAt > 10 * 60_000
     }
 
     /** Idle and away: close the event stream, stop the Tailscale node and give back the Wi-Fi request. */
