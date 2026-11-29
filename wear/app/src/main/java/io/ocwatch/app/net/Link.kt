@@ -77,6 +77,11 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putInt("termCols", v).apply()
 
     /** Live windows: whether dragging is locked to the program (the watch view itself does not move). */
+    /** A live window's sound plays on the watch (the PC's agent screen is silent itself). */
+    var cardSound: Boolean
+        get() = sp.getBoolean("cardSound", true)
+        set(v) = sp.edit().putBoolean("cardSound", v).apply()
+
     var cardLock: Boolean
         get() = sp.getBoolean("cardLock", true) // locked by default: the window fills the dial, tools behind the lock
         set(v) = sp.edit().putBoolean("cardLock", v).apply()

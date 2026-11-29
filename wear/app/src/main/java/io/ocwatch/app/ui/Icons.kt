@@ -47,6 +47,9 @@ object Ic {
     val Check = line("check", "M5.5,12.5 L10,17 L18.5,7.5", width = 2.2f)
     val Lock = line("lock", "M6.5,11 H17.5 a1.5,1.5 0 0,1 1.5,1.5 V18.5 a1.5,1.5 0 0,1 -1.5,1.5 H6.5 A1.5,1.5 0 0,1 5,18.5 V12.5 A1.5,1.5 0 0,1 6.5,11z", "M8.5,11 V8 a3.5,3.5 0 0,1 7,0 V11", fills = listOf(dot(12f, 15.5f, 1.3f)))
     val Unlock = line("unlock", "M6.5,11 H17.5 a1.5,1.5 0 0,1 1.5,1.5 V18.5 a1.5,1.5 0 0,1 -1.5,1.5 H6.5 A1.5,1.5 0 0,1 5,18.5 V12.5 A1.5,1.5 0 0,1 6.5,11z", "M8.5,11 V8 a3.5,3.5 0 0,1 6.8,-1.2", fills = listOf(dot(12f, 15.5f, 1.3f)))
+    /** A speaker with its sound, and without. */
+    val Volume = line("volume", "M4.5,9.5 H8 L12.5,5.5 V18.5 L8,14.5 H4.5z", "M15.5,9 a4,4 0 0,1 0,6", "M18,6.5 a7.5,7.5 0 0,1 0,11")
+    val Mute = line("mute", "M4.5,9.5 H8 L12.5,5.5 V18.5 L8,14.5 H4.5z", "M15.5,9.5 L20,14", "M20,9.5 L15.5,14")
     val Reply = line("reply", "M9.5,6.5 L4.5,11.5 L9.5,16.5", "M4.5,11.5 H13.5 a6,6 0 0,1 6,6 V19")
     val Close = line("close", "M6.5,6.5 L17.5,17.5", "M17.5,6.5 L6.5,17.5")
     val Back = line("back", "M14.5,6 L8.5,12 L14.5,18")

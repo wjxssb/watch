@@ -64,7 +64,7 @@ function feedSocket() {
 }
 
 /** One request to the agent-screens feed: a JSON line out, a JSON line back, then `bytes` raw bytes if announced. */
-function feedCall(request: Record<string, unknown>, timeoutMs: number): Promise<{ reply: any; bytes: Uint8Array }> {
+export function feedCall(request: Record<string, unknown>, timeoutMs: number): Promise<{ reply: any; bytes: Uint8Array }> {
   return new Promise((done, fail) => {
     const sock = connect(feedSocket())
     const chunks: Buffer[] = []

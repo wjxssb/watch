@@ -1,0 +1,457 @@
+package io.ocwatch.app.net
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Base64
+import android.view.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * A window of the PC's agent screen, live (the gateway's /watch/live): its picture as H.264 into a [Surface], its sound
+ * as Opus out of the watch's speaker (or earbuds). Both are decoded by the watch's media hardware, so a playing video
+ * costs little; the PC sends only frames that changed, and only the part of the window the dial shows, at the dial's
+ * size ([requestVideo]).
+ *
+ * State for the screen ([window], [shown], ...) is written on the main thread. Decoding runs on two threads of its own.
+ */
+class LiveStream(context: Context, private val api: Api, val cardId: String) {
+    /** The part of the window the surface shows now: [x], [y], [w], [h] in window pixels, decoded at [outW] x [outH]. */
+    data class Region(val gen: Int, val x: Int, val y: Int, val w: Int, val h: Int, val outW: Int, val outH: Int, val winW: Int, val winH: Int)
+
+    var windowW by mutableStateOf(0); private set
+    var windowH by mutableStateOf(0); private set
+    var title by mutableStateOf(""); private set
+    var url by mutableStateOf(""); private set
+    /** What is on the surface (null until its first frame). */
+    var shown by mutableStateOf<Region?>(null); private set
+    /** The picture cannot come this way (the screen then falls back to still pictures). */
+    var videoError by mutableStateOf<String?>(null); private set
+    var audioError by mutableStateOf<String?>(null); private set
+    var gone by mutableStateOf(false); private set
+    var connected by mutableStateOf(false); private set
+    /** When sound last played (uptime ms): something is playing, keep the screen on. */
+    @Volatile var lastSound = 0L; private set
+
+    private val app = context.applicationContext
+    private val main = Handler(Looper.getMainLooper())
+    private var ws: WebSocket? = null
+    private var closed = false
+    private var failures = 0
+    private var everOpen = false
+    private var videoRequest: String? = null
+    private var requested: Region? = null
+    private var audioOn = false
+    private val metas = ConcurrentHashMap<Int, Region>()
+    private val video = VideoSink()
+    private var audio: AudioSink? = null
+    private var pings = 0
+
+    // ---------------------------------------------------------------- connection (main thread)
+
+    fun connect() {
+        if (closed || ws != null) return
+        ws = api.webSocket("/watch/live", mapOf("card" to cardId), Listener())
+        if (ws == null) videoError = "未连接"
+    }
+
+    /** The screen went away for now (the watch's screen turned off): the PC stops capturing until [resume]. */
+    fun pause() {
+        if (closed) return
+        main.removeCallbacksAndMessages(PING)
+        ws?.close(1000, null)
+        ws = null
+        connected = false
+        audio?.release(); audio = null
+    }
+
+    fun resume() = connect()
+
+    /**
+     * The watch's screen went dark (the wrist turned, a palm over it): no picture to show, so none is sent. Sound that
+     * is playing goes on (a video can be listened to); with nothing playing, the stream rests until [screenOn].
+     */
+    fun screenOff() {
+        if (closed) return
+        dark = true
+        ws?.send("""{"video":null}""")
+        if (SystemClock.uptimeMillis() - lastSound > 3000) pause()
+    }
+
+    fun screenOn() {
+        if (closed || !dark) return
+        dark = false
+        if (ws == null) connect() else if (hasSurface) videoRequest?.let { ws?.send(it) }
+    }
+
+    private var dark = false
+
+    /** Frames decoded so far (the screen compares two counts to tell a playing video from a still page). */
+    @Volatile var frames = 0L; private set
+
+    /** Ends everything: the socket (the PC stops capturing), the decoders, the sound. */
+    fun close() {
+        if (closed) return
+        closed = true
+        main.removeCallbacksAndMessages(null)
+        ws?.close(1000, null)
+        ws = null
+        video.release()
+        audio?.release()
+        audio = null
+    }
+
+    /** Show [crop] of the window (window pixels; null: all of it) at [outW] x [outH] dial pixels. */
+    fun requestVideo(crop: IntArray?, outW: Int, outH: Int) {
+        val c = crop?.let { "[${it[0]},${it[1]},${it[2]},${it[3]}]" } ?: "null"
+        val body = """{"video":{"crop":$c,"out":[$outW,$outH],"fps":30}}"""
+        val w = windowW; val h = windowH
+        requested = if (crop != null) Region(-1, crop[0], crop[1], crop[2], crop[3], outW, outH, w, h) else Region(-1, 0, 0, w, h, outW, outH, w, h)
+        if (body == videoRequest) return
+        videoRequest = body
+        if (!dark && hasSurface) ws?.send(body)
+    }
+
+    /** The region last asked for (it shows once its first frame is decoded). */
+    fun requestedRegion(): Region? = requested
+
+    fun setAudio(on: Boolean) {
+        if (audioOn == on) return
+        audioOn = on
+        ws?.send(if (on) """{"audio":true}""" else """{"audio":false}""")
+        if (!on) { audio?.release(); audio = null }
+    }
+
+    /** The surface the picture goes to (null: none now, e.g. a menu covers the screen). */
+    fun setSurface(surface: Surface?) {
+        video.setSurface(surface)
+        hasSurface = surface != null
+        // Nothing to draw into (a menu over the screen): the PC stops sending the picture. A new surface needs a whole
+        // new picture: the same request again starts a new stream (with a key frame).
+        if (surface == null) ws?.send("""{"video":null}""")
+        else if (!dark) videoRequest?.let { ws?.send(it) }
+    }
+
+    private var hasSurface = false
+    private var videoFailures = 0
+
+    private fun scheduleReconnect() {
+        if (closed) return
+        failures++
+        if (!everOpen && failures >= 3) { videoError = videoError ?: "实时画面连不上"; return }
+        val delayMs = (1000L shl (failures - 1).coerceAtMost(3))
+        main.postDelayed({ if (!closed && ws == null && !dark) connect() }, delayMs)
+    }
+
+    private fun ping() {
+        if (closed) return
+        ws?.send("""{"ping":${++pings}}""")
+        main.postDelayed({ ping() }, PING, 10_000)
+    }
+
+    private inner class Listener : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) = main.post {
+            if (closed || ws !== webSocket) return@post
+            connected = true; everOpen = true; failures = 0
+            if (!dark && hasSurface) videoRequest?.let { webSocket.send(it) }
+            if (audioOn) webSocket.send("""{"audio":true}""")
+            main.removeCallbacksAndMessages(PING)
+            main.postDelayed({ ping() }, PING, 10_000)
+        }.let { }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            val m = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+            when (m["type"].text) {
+                "video" -> {
+                    val out = m["out"].arr; val crop = m["crop"].arr; val size = m["size"].arr
+                    val r = Region(m["gen"].long.toInt(), crop.getOrNull(0).long.toInt(), crop.getOrNull(1).long.toInt(), crop.getOrNull(2).long.toInt(), crop.getOrNull(3).long.toInt(),
+                        out.getOrNull(0).long.toInt(), out.getOrNull(1).long.toInt(), size.getOrNull(0).long.toInt(), size.getOrNull(1).long.toInt())
+                    metas[r.gen] = r
+                    if (metas.size > 8) metas.keys.sorted().dropLast(4).forEach { metas.remove(it) }
+                }
+                "audio" -> {
+                    val head = runCatching { Base64.decode(m["head"].text, Base64.DEFAULT) }.getOrNull() ?: return
+                    main.post {
+                        if (closed || !audioOn) return@post
+                        audio?.release()
+                        audio = runCatching { AudioSink(head) }.onFailure { audioError = "声音放不出来：${it.message}" }.getOrNull()
+                    }
+                }
+                else -> main.post { if (!closed) onText(m) }
+            }
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (closed || bytes.size < 8) return
+            val b = bytes.toByteArray()
+            val kind = b[0].toInt()
+            val key = b[1].toInt() and 1 == 1
+            val gen = ((b[2].toInt() and 0xff) shl 8) or (b[3].toInt() and 0xff)
+            when (kind) {
+                1 -> video.feed(gen, key, b)
+                2 -> audio?.feed(b)
+            }
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = main.post {
+            if (ws !== webSocket) return@post
+            connected = false
+            ws = null
+            // Ended on purpose (the window closed, another screen took over, the watch was unpaired): not again.
+            if (gone || code == 1000 || code == 4000 || code == 4004 || code == 4401) { if (!gone && code != 1000) videoError = videoError ?: "实时画面已结束"; return@post }
+            scheduleReconnect()
+        }.let { }
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = main.post {
+            if (ws !== webSocket) return@post
+            connected = false
+            // An old gateway has no live windows: still pictures, as before.
+            ws = null
+            if (response?.code == 404 || response?.code == 400) { videoError = "电脑端不支持实时画面"; return@post }
+            scheduleReconnect()
+        }.let { }
+    }
+
+    private fun onText(m: JsonObject) {
+        when (m["type"].text) {
+            "card" -> {
+                val size = m["size"].arr
+                windowW = size.getOrNull(0).long.toInt(); windowH = size.getOrNull(1).long.toInt()
+                title = m["title"].text; url = m["url"].text
+            }
+            "error" -> if (m["what"].text == "audio") audioError = m["error"].text.ifEmpty { "没有声音" }
+            else if (++videoFailures <= 2) main.postDelayed({ if (!closed && !dark && hasSurface) videoRequest?.let { ws?.send(it) } }, 1500L * videoFailures)
+            else videoError = m["error"].text.ifEmpty { "实时画面出错" }
+            "gone" -> { gone = true; close() }
+        }
+    }
+
+    // ---------------------------------------------------------------- picture
+
+    private inner class VideoSink {
+        private val thread = HandlerThread("ocw-live-video").apply { start() }
+        private val h = Handler(thread.looper)
+        private var surface: Surface? = null
+        private var codec: MediaCodec? = null
+        private var codecGen = -1
+        private var firstOut = false
+        private val queue = ArrayDeque<Pair<ByteArray, Long>>()
+        private val inputs = ArrayDeque<Int>()
+
+        fun setSurface(s: Surface?) = h.post {
+            if (s === surface) return@post
+            stopCodec()
+            surface = s
+        }.let { }
+
+        fun feed(gen: Int, key: Boolean, data: ByteArray) = h.post {
+            val s = surface ?: return@post
+            if (gen != codecGen) {
+                // A new stream (another part of the window, another size): only from its key frame on.
+                if (!key) return@post
+                val meta = metas[gen] ?: return@post
+                if (!startCodec(s, meta)) return@post
+                codecGen = gen
+            }
+            if (queue.size > 90) {
+                // The decoder fell far behind: start over from a fresh key frame.
+                queue.clear(); stopCodec()
+                main.post { videoRequest?.let { ws?.send(it) } }
+                return@post
+            }
+            queue.addLast(data to SystemClock.elapsedRealtimeNanos() / 1000)
+            pumpInput()
+            frames++
+        }.let { }
+
+        private fun startCodec(s: Surface, meta: Region): Boolean {
+            stopCodec()
+            return try {
+                val c = codec ?: MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).also { codec = it }
+                val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, meta.outW, meta.outH)
+                f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                f.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                c.setCallback(object : MediaCodec.Callback() {
+                    override fun onInputBufferAvailable(mc: MediaCodec, index: Int) { if (mc === codec) { inputs.addLast(index); pumpInput() } }
+                    override fun onOutputBufferAvailable(mc: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+                        if (mc !== codec) return
+                        runCatching { mc.releaseOutputBuffer(index, info.size > 0) }
+                        if (!firstOut && info.size > 0) {
+                            firstOut = true
+                            main.post { if (!closed) { shown = meta; videoFailures = 0 } }
+                        }
+                    }
+                    override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
+                        if (mc !== codec) return
+                        stopCodec(release = true)
+                        main.post { videoRequest?.let { ws?.send(it) } }
+                    }
+                    override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) {}
+                }, h)
+                c.configure(f, s, null, 0)
+                c.start()
+                firstOut = false
+                true
+            } catch (e: Exception) {
+                stopCodec(release = true)
+                main.post { if (!closed) videoError = "解码器打不开：${e.message ?: e.javaClass.simpleName}" }
+                false
+            }
+        }
+
+        private fun pumpInput() {
+            val c = codec ?: return
+            while (inputs.isNotEmpty() && queue.isNotEmpty()) {
+                val index = inputs.removeFirst()
+                val (data, pts) = queue.removeFirst()
+                try {
+                    val buf = c.getInputBuffer(index) ?: continue
+                    buf.clear()
+                    buf.put(data, 8, data.size - 8)
+                    c.queueInputBuffer(index, 0, data.size - 8, pts, 0)
+                } catch (_: Exception) {
+                    return
+                }
+            }
+        }
+
+        private fun stopCodec(release: Boolean = false) {
+            codecGen = -1
+            queue.clear(); inputs.clear()
+            val c = codec ?: return
+            runCatching { c.stop() }
+            if (release) { runCatching { c.release() }; codec = null }
+        }
+
+        fun release() = h.post {
+            stopCodec(release = true)
+            surface = null
+            thread.quitSafely()
+        }.let { }
+    }
+
+    // ---------------------------------------------------------------- sound
+
+    private inner class AudioSink(head: ByteArray) {
+        private val thread = HandlerThread("ocw-live-audio").apply { start() }
+        private val h = Handler(thread.looper)
+        private val codec: MediaCodec
+        private val track: AudioTrack
+        private val inputs = ArrayDeque<Int>()
+        private val queue = ArrayDeque<ByteArray>()
+        private var written = 0L
+        private val am = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build()
+        private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener { change ->
+                h.post {
+                    if (change < 0) { runCatching { track.pause(); track.flush() }; written = 0 }
+                    // Another player took the sound for good (the wearer started music): this page stays quiet
+                    // rather than take it back; for a moment (a notification): it pauses until the focus returns.
+                    if (change == AudioManager.AUDIOFOCUS_LOSS) yielded = true
+                    held = change < 0
+                }
+            }
+            .build()
+        /** Audio focus is asked for when there is something to hear (a silent page never stops the wearer's music). */
+        private var focused = false
+        private var yielded = false
+        private var held = false
+        @Volatile private var released = false
+
+        init {
+            val rate = 48000
+            val preSkip = if (head.size >= 12) (head[10].toInt() and 0xff) or ((head[11].toInt() and 0xff) shl 8) else 312
+            val f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, rate, 1)
+            f.setByteBuffer("csd-0", ByteBuffer.wrap(head))
+            f.setByteBuffer("csd-1", ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(preSkip * 1_000_000_000L / rate).flip() as ByteBuffer)
+            f.setByteBuffer("csd-2", ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(80_000_000L).flip() as ByteBuffer)
+            val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            track = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setBufferSizeInBytes(maxOf(min, rate * 2 * 3 / 10)) // 300 ms
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                .build()
+            codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+            codec.setCallback(object : MediaCodec.Callback() {
+                override fun onInputBufferAvailable(mc: MediaCodec, index: Int) { if (!released) { inputs.addLast(index); pump() } }
+                override fun onOutputBufferAvailable(mc: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+                    if (released) return
+                    try {
+                        val out = mc.getOutputBuffer(index)
+                        // Never more than a quarter second behind the PC: what would queue beyond that is dropped.
+                        val queued = written - (track.playbackHeadPosition.toLong() and 0xffffffffL)
+                        if (out != null && info.size > 0 && !focused && !yielded) focused = am.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                        if (out != null && info.size > 0 && focused && !yielded && !held && queued < rate / 4) {
+                            out.position(info.offset); out.limit(info.offset + info.size)
+                            val n = track.write(out, info.size, AudioTrack.WRITE_NON_BLOCKING)
+                            if (n > 0) written += n / 2
+                            // Start once a little is there, so the first words do not stutter.
+                            if (track.playState != AudioTrack.PLAYSTATE_PLAYING && queued + n / 2 > rate / 16) track.play()
+                            lastSound = SystemClock.uptimeMillis()
+                        }
+                        mc.releaseOutputBuffer(index, false)
+                    } catch (_: Exception) {}
+                }
+                override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) { main.post { if (!closed) audioError = "声音解码出错" } }
+                override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) {}
+            }, h)
+            codec.configure(f, null, null, 0)
+            codec.start()
+        }
+
+        fun feed(data: ByteArray) = h.post {
+            if (released) return@post
+            if (queue.size > 50) queue.removeFirst() // a second's worth waiting: the oldest go
+            queue.addLast(data)
+            pump()
+        }.let { }
+
+        private fun pump() {
+            while (inputs.isNotEmpty() && queue.isNotEmpty()) {
+                val index = inputs.removeFirst()
+                val data = queue.removeFirst()
+                try {
+                    val buf = codec.getInputBuffer(index) ?: continue
+                    buf.clear(); buf.put(data, 8, data.size - 8)
+                    codec.queueInputBuffer(index, 0, data.size - 8, SystemClock.elapsedRealtimeNanos() / 1000, 0)
+                } catch (_: Exception) { return }
+            }
+        }
+
+        fun release() {
+            released = true
+            h.post {
+                runCatching { codec.stop() }; runCatching { codec.release() }
+                runCatching { track.pause(); track.flush() }; runCatching { track.release() }
+                if (focused) am.abandonAudioFocusRequest(focus)
+                thread.quitSafely()
+            }
+        }
+    }
+
+    private companion object { val PING = Any() }
+}

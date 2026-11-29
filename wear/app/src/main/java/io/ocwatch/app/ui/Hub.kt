@@ -112,6 +112,14 @@ fun ComputerScreen() {
                     modifier = morph(ctx.spec),
                 )
             }
+            // Which computer this is: its full name here (the home screen shows only a dot for it).
+            item {
+                Item(
+                    s["host"].text.ifEmpty { app.ui.targetName.ifEmpty { "电脑" } },
+                    sub = listOf(app.ui.targetName.takeIf { it.isNotEmpty() && it != s["host"].text }, if (app.ui.mode == "direct") "直连" else "Tailscale").filterNotNull().joinToString(" · "),
+                    icon = Ic.Computer, tint = T.c.green, modifier = morph(ctx.spec),
+                )
+            }
             item { Section("明细", morph(ctx.spec)) }
             item { Item("处理器", sub = "负载 ${String.format("%.2f", load)} · $cpus 线程", trailing = "${(load * 100 / cpus).toInt()}%", icon = Ic.Gauge, tint = T.c.blue, modifier = morph(ctx.spec)) }
             item { Item("内存", sub = String.format("%.1f / %.0f GB", memUsed / 1e9, memTotal / 1e9), trailing = "${(memUsed * 100 / memTotal).toInt()}%", icon = Ic.Stack, tint = T.c.purple, modifier = morph(ctx.spec)) }

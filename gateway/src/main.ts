@@ -18,6 +18,7 @@ import { stat } from "node:fs/promises"
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto"
 import type { Server, ServerWebSocket } from "bun"
 import { handleDocs } from "./docs"
+import { liveSocket, liveCount, type LiveData } from "./live"
 
 export const VERSION = "0.1.0"
 
@@ -604,7 +605,8 @@ const WS_QUEUE_MAX_BYTES = 1024 * 1024
 const WS_BUFFER_MAX_BYTES = 8 * 1024 * 1024
 const WS_CONNECT_TIMEOUT_MS = 15_000
 
-type WsData = {
+type ProxyData = {
+  kind?: undefined
   target: string
   auth: string
   device: string
@@ -619,7 +621,9 @@ type WsData = {
   connectTimer?: ReturnType<typeof setTimeout>
 }
 
-function closeBoth(ws: ServerWebSocket<WsData>, code: number, reason: string) {
+type WsData = ProxyData | LiveData
+
+function closeBoth(ws: ServerWebSocket<ProxyData>, code: number, reason: string) {
   const data = ws.data
   if (data.closed) return
   data.closed = true
@@ -634,10 +638,8 @@ function closeBoth(ws: ServerWebSocket<WsData>, code: number, reason: string) {
   } catch {}
 }
 
-const websocket = {
-  idleTimeout: 0,
-  maxPayloadLength: 16 * 1024 * 1024,
-  open(ws: ServerWebSocket<WsData>) {
+const proxySocket = {
+  open(ws: ServerWebSocket<ProxyData>) {
     const data = ws.data
     if (data.pty) touchPty(data.pty, +1, { directory: data.ptyDir })
     data.untrack = trackLive(data.device, () => closeBoth(ws, 4401, "device revoked"))
@@ -665,7 +667,7 @@ const websocket = {
       if (!data.closed) closeBoth(ws, 1011, "upstream error")
     }
   },
-  message(ws: ServerWebSocket<WsData>, message: string | Buffer) {
+  message(ws: ServerWebSocket<ProxyData>, message: string | Buffer) {
     const data = ws.data
     if (data.closed) return
     // What the wearer types counts as activity (at most one note per 10 s).
@@ -688,7 +690,7 @@ const websocket = {
     data.queue.push(payload)
     data.queued += size
   },
-  close(ws: ServerWebSocket<WsData>) {
+  close(ws: ServerWebSocket<ProxyData>) {
     const data = ws.data
     if (data.pty) touchPty(data.pty, -1)
     data.untrack?.()
@@ -698,6 +700,30 @@ const websocket = {
     try {
       data.up?.close()
     } catch {}
+  },
+}
+
+/** One socket handler for both kinds: OpenCode's sockets relayed, and live windows. */
+const websocket = {
+  idleTimeout: 0,
+  maxPayloadLength: 16 * 1024 * 1024,
+  // A live window sends far more than it receives; Bun keeps what the link has not taken yet (see live.ts).
+  backpressureLimit: 8 * 1024 * 1024,
+  open(ws: ServerWebSocket<WsData>) {
+    if (ws.data.kind === "live") {
+      const live = ws as ServerWebSocket<LiveData>
+      live.data.untrack = trackLive(live.data.device, () => live.data.live?.end(4401, "device revoked"))
+      return liveSocket.open(live)
+    }
+    proxySocket.open(ws as ServerWebSocket<ProxyData>)
+  },
+  message(ws: ServerWebSocket<WsData>, message: string | Buffer) {
+    if (ws.data.kind === "live") return liveSocket.message(ws as ServerWebSocket<LiveData>, message)
+    proxySocket.message(ws as ServerWebSocket<ProxyData>, message)
+  },
+  close(ws: ServerWebSocket<WsData>) {
+    if (ws.data.kind === "live") return liveSocket.close(ws as ServerWebSocket<LiveData>)
+    proxySocket.close(ws as ServerWebSocket<ProxyData>)
   },
 }
 
@@ -1278,6 +1304,15 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     return thumbnail({ bytes }, size)
   }
 
+  // A window of the agent screen, live: picture and sound on one socket (live.ts).
+  if (path === "/watch/live") {
+    const card = url.searchParams.get("card") ?? ""
+    if ((req.headers.get("upgrade") ?? "").toLowerCase() !== "websocket" || !/^[A-Za-z0-9_.:-]{1,80}$/.test(card)) return json({ error: "bad_request" }, 400)
+    const data: LiveData = { kind: "live", device: device.id, card }
+    if (server.upgrade(req, { data })) return undefined
+    return json({ error: "upgrade_failed" }, 400)
+  }
+
   if (path.startsWith("/watch/wb/") || path === "/watch/feed" || path.startsWith("/watch/web/") || path === "/watch/open") {
     server.timeout(req, 0)
     const res = await handleDocs(req, url, () => {
@@ -1297,7 +1332,7 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
       }
       const ptyId = path.match(/^\/api\/pty\/(pty_[^/]+)\/connect$/)?.[1]
       if (ptyId && reaping.has(ptyId)) return json({ error: "terminal_closing" }, 409)
-      const data: WsData = {
+      const data: ProxyData = {
         target: `ws://127.0.0.1:${u.port}${path}${url.search}`,
         auth: upstreamAuth(u),
         device: device.id,
@@ -1322,6 +1357,7 @@ async function admin(req: Request, path: string): Promise<Response> {
       version: VERSION,
       port: config.port,
       listening: [...listeners.keys()],
+      live: liveCount(),
       tailscale: tsSelf,
       devices: Object.values(devices).map(({ secretHash, ...d }) => d),
       pending: [...pending.values()].map(({ secretHash, ...p }) => p),

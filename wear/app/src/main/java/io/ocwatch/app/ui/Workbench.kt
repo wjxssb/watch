@@ -1028,8 +1028,55 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     var lastTap by remember { mutableStateOf<Offset?>(null) }
     var pageZoom by remember(cardId) { mutableIntStateOf(if (closeOnLeave) WEB_PAGE_ZOOM else 100) }
     var cardHeight by remember(cardId) { mutableIntStateOf(0) }
+    /** The window's own size (pixels on the PC), from the live stream or the still pictures. */
+    var stillW by remember(cardId) { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
+
+    // The window live: its picture decoded by the watch's video hardware, its sound on the watch's speaker. Still
+    // pictures (below) are only the first look and the fallback when the live way cannot run.
+    val live = remember(cardId) { io.ocwatch.app.net.LiveStream(ctx, app.api, cardId) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(live, lifecycle) {
+        val watcher = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_START) live.resume()
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) live.pause() // screen off: the PC stops capturing
+        }
+        lifecycle.lifecycle.addObserver(watcher)
+        if (lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) live.connect()
+        // A dark screen keeps the app resumed on a watch (dimmed, ready to come back): it is told by the screen itself.
+        val screen = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+                if (i.action == android.content.Intent.ACTION_SCREEN_OFF) live.screenOff() else live.screenOn()
+            }
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            ctx, screen, android.content.IntentFilter().apply { addAction(android.content.Intent.ACTION_SCREEN_OFF); addAction(android.content.Intent.ACTION_SCREEN_ON) },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose { runCatching { ctx.unregisterReceiver(screen) }; lifecycle.lifecycle.removeObserver(watcher); live.close() }
+    }
+    var sound by remember { mutableStateOf(app.prefs.cardSound) }
+    LaunchedEffect(live, sound) { live.setAudio(sound) }
+    val liveOk = live.shown != null && live.videoError == null
+    if (live.gone && status.isEmpty()) status = "窗口已关闭"
+    // The live picture stands still while its connection is being made again: said, not hidden.
+    LaunchedEffect(liveOk, live.connected) {
+        val again = "实时画面重新连接中…"
+        if (liveOk && !live.connected && !live.gone) { delay(1500); status = again } else if (status == again) status = ""
+    }
+    // A video playing (frames keep coming, or sound): the screen stays on, as in a video player; a still page lets it
+    // sleep as usual. (Held by the picture's own view, so it never touches the app's other reasons to stay awake.)
+    var playing by remember { mutableStateOf(false) }
+    LaunchedEffect(live) {
+        var before = live.frames
+        while (isActive) {
+            delay(2000)
+            val now = live.frames
+            playing = now - before >= 16 || android.os.SystemClock.uptimeMillis() - live.lastSound < 3000
+            before = now
+        }
+    }
 
     fun act(body: JsonObject) = scope.launch { runCatching { app.api.feed(body) }.onFailure { status = store.describe(it) } }
     val typing = rememberTextInput { text -> act(jsonOf("op" to "text", "card" to cardId, "text" to text)) }
@@ -1041,7 +1088,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // Zoomed in, the window comes at its full resolution (sharp details for fine work); otherwise dial-sized.
     val sharp = zoom > 1.01f
     LaunchedEffect(cardId) { runCatching { focus.requestFocus() } }
-    LaunchedEffect(cardId, sharp) {
+    LaunchedEffect(cardId, sharp, liveOk) {
+        // Live: no still pictures at all (the stream carries every change, smaller and sooner).
+        if (liveOk) return@LaunchedEffect
         var stamp: Long? = null
         while (isActive) {
             try {
@@ -1057,6 +1106,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 }
                 stamp = meta["stamp"].long.takeIf { it > 0 } ?: stamp
                 meta["size"].arr.getOrNull(1).long.toInt().takeIf { it > 0 }?.let { cardHeight = it }
+                meta["size"].arr.getOrNull(0).long.toInt().takeIf { it > 0 }?.let { stillW = it }
                 status = ""
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1067,14 +1117,20 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             }
         }
     }
-    LaunchedEffect(cardId) {
+    LaunchedEffect(cardId, live.connected) {
         while (isActive) {
             runCatching {
                 val c = app.api.feed(jsonOf("op" to "cards")).first["cards"].arr.mapNotNull { it.obj }.firstOrNull { it["id"].text == cardId }
                 if (c != null) { title = c["title"].text; kind = c["kind"].text; pageUrl = c["url"].text }
             }
+            // Live, the stream says when the title or address changes: once is enough here (for the kind).
+            if (live.connected) break
             delay(4000)
         }
+    }
+    LaunchedEffect(live.title, live.url) {
+        if (live.title.isNotEmpty()) title = live.title
+        if (live.url.isNotEmpty()) pageUrl = live.url
     }
     DisposableEffect(cardId) {
         // A page the watch opened for itself is closed by the screen that opened it (WebScreen), when the wearer
@@ -1110,6 +1166,12 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     RoundAction(Ic.Text, size = 40.dp, label = "字大") { pageZoom = (pageZoom + 25).coerceAtMost(300); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
                 }
             }
+            if (live.videoError == null) item {
+                Item(
+                    "声音", sub = live.audioError ?: if (sound) "在手表上播放" else "已关闭",
+                    icon = if (sound) Ic.Volume else Ic.Mute, tint = if (sound) T.c.accent else T.c.muted, modifier = morph(lc.spec),
+                ) { sound = !sound; app.prefs.cardSound = sound }
+            }
             item { Item(if (zoom > 1.01f) "看全貌" else "放大画面", sub = if (zoom > 1.01f) null else "也可双指捏合或双击", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2.5f; pan = Offset.Zero; menu = false } } // 2.5x of the whole window, centred
             item { Item("退格", icon = Ic.Undo, tint = T.c.muted, modifier = morph(lc.spec)) { act(jsonOf("op" to "key", "card" to cardId, "key" to "BackSpace")) } }
             item {
@@ -1131,8 +1193,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         val w = with(density) { maxWidth.toPx() }
         val h = with(density) { maxHeight.toPx() }
         val b = frame
-        val bw = b?.width ?: 0
-        val bh = b?.height ?: 0
+        // The window's own size: everything below is in its terms, whatever the size of the picture showing it.
+        val bw = if (live.windowW > 0) live.windowW else if (stillW > 0 && cardHeight > 0) stillW else b?.width ?: 0
+        val bh = if (live.windowH > 0) live.windowH else if (stillW > 0 && cardHeight > 0) cardHeight else b?.height ?: 0
         // At [zoom] 1 the whole window is in view, like a video's "完整画面": fitted so its diagonal matches the dial's
         // diameter, so even its corners are inside the round screen (some of the dial stays unused). Pinch or
         // double-tap to work on a part of it.
@@ -1333,7 +1396,44 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                         scaleX = zoom; scaleY = zoom
                         translationX = posX(); translationY = posY()
                     },
-            ) else Dots(modifier = Modifier.align(Alignment.Center))
+            ) else if (!liveOk) Dots(modifier = Modifier.align(Alignment.Center))
+            if (live.videoError == null && bw > 0 && bh > 0) {
+                // The live picture: the part of the window the PC sends, laid where that part is and moved with the
+                // view by the GPU (pinching stays smooth; the sharp part for the new view follows a moment later).
+                val region = live.shown ?: live.requestedRegion()?.takeIf { it.w > 0 } ?: io.ocwatch.app.net.LiveStream.Region(-1, 0, 0, bw, bh, 2, 2, bw, bh)
+                val s1 = imgW(1f) / bw
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = { c -> LiveSurface(c, live) },
+                    update = { v -> v.keepScreenOn = playing },
+                    modifier = Modifier.wrapContentSize(Alignment.TopStart, unbounded = true)
+                        .requiredSize(with(density) { (region.w * s1).coerceAtLeast(1f).toDp() }, with(density) { (region.h * s1).coerceAtLeast(1f).toDp() })
+                        .graphicsLayer {
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                            scaleX = zoom; scaleY = zoom
+                            translationX = posX() + region.x * s1 * zoom; translationY = posY() + region.y * s1 * zoom
+                            alpha = if (live.shown != null) 1f else 0f
+                        },
+                )
+                // Which part to send, at what size: settled a moment after the view stops moving. Whole (zoom 1): all
+                // of it at the dial's size. Zoomed: what is in view and a margin around it, at the dial's sharpness.
+                LaunchedEffect(live, zoom, pan, w, h, bw, bh, live.connected) {
+                    if (live.shown != null) delay(220)
+                    fun even(v: Float) = (kotlin.math.round(v / 2f) * 2).toInt().coerceAtLeast(16)
+                    if (zoom <= 1.01f) { live.requestVideo(null, even(imgW(1f)), even(imgH(1f))); return@LaunchedEffect }
+                    val per = imgW() / bw // dial pixels per window pixel now
+                    val vx0 = ((0f - posX()) / per).coerceIn(0f, bw.toFloat()); val vx1 = ((w - posX()) / per).coerceIn(0f, bw.toFloat())
+                    val vy0 = ((0f - posY()) / per).coerceIn(0f, bh.toFloat()); val vy1 = ((h - posY()) / per).coerceIn(0f, bh.toFloat())
+                    if (vx1 - vx0 < 4f || vy1 - vy0 < 4f) return@LaunchedEffect
+                    val sharpness = kotlin.math.min(1f, per)
+                    val cur = live.requestedRegion()
+                    if (cur != null && cur.w > 0 && cur.x <= vx0 && cur.y <= vy0 && cur.x + cur.w >= vx1 && cur.y + cur.h >= vy1 &&
+                        kotlin.math.abs(cur.outW.toFloat() / cur.w - sharpness) / sharpness < 0.2f) return@LaunchedEffect
+                    val mx = (vx1 - vx0) * 0.25f; val my = (vy1 - vy0) * 0.25f
+                    val x0 = (vx0 - mx).coerceAtLeast(0f).toInt(); val x1 = (vx1 + mx).coerceAtMost(bw.toFloat()).toInt()
+                    val y0 = (vy0 - my).coerceAtLeast(0f).toInt(); val y1 = (vy1 + my).coerceAtMost(bh.toFloat()).toInt()
+                    live.requestVideo(intArrayOf(x0, y0, x1 - x0, y1 - y0), even((x1 - x0) * sharpness), even((y1 - y0) * sharpness))
+                }
+            }
             lastTap?.let { p ->
                 LaunchedEffect(p) { delay(350); lastTap = null }
                 Box(Modifier.graphicsLayer { translationX = p.x - 9.dp.toPx(); translationY = p.y - 9.dp.toPx() }.size(18.dp).clip(CircleShape).border(2.dp, T.c.accent, CircleShape))
@@ -1376,9 +1476,17 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             // Mark up what is on screen for the agent.
             Box(
                 Modifier.size(22.dp).clip(CircleShape).background(Color(0xFF2E2E35))
-                    .clickable(enabled = frame != null) {
+                    .clickable(enabled = frame != null || liveOk) {
                         Haptics.click(ctx)
-                        frame?.let { f -> nav.go("mark", MarkArgs(f, "「${title.ifEmpty { "窗口" }}」窗口（card $cardId）", store.lastSessionId)) }
+                        val label = "「${title.ifEmpty { "窗口" }}」窗口（card $cardId）"
+                        if (!liveOk) frame?.let { f -> nav.go("mark", MarkArgs(f, label, store.lastSessionId)) }
+                        // Live, the still picture is old: mark up the window as it is now.
+                        else scope.launch {
+                            runCatching {
+                                val (_, bytes) = app.api.feed(jsonOf("op" to "card", "card" to cardId, "max" to listOf(1600, 1600), "quality" to 85))
+                                bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
+                            }.onFailure { status = store.describe(it) }.getOrNull()?.let { f -> frame = f; nav.go("mark", MarkArgs(f, label, store.lastSessionId)) }
+                        }
                     },
                 contentAlignment = Alignment.Center,
             ) { Icon(Ic.Pencil, "标记画面", Modifier.size(11.dp), tint = T.c.text) }
@@ -1430,5 +1538,28 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             lockNote, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 36.dp).clip(CircleShape).background(Color(0xE6151518)).padding(horizontal = 8.dp, vertical = 2.dp),
         )
+    }
+}
+
+/** The live window's picture: a TextureView whose surface the stream decodes into (moved and scaled with the view). */
+private class LiveSurface(context: android.content.Context, private val live: io.ocwatch.app.net.LiveStream) : android.view.TextureView(context) {
+    private var surface: android.view.Surface? = null
+
+    init {
+        isClickable = false
+        isFocusable = false
+        isOpaque = false
+        surfaceTextureListener = object : SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, width: Int, height: Int) {
+                surface = android.view.Surface(st).also { live.setSurface(it) }
+            }
+            override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, width: Int, height: Int) {}
+            override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                live.setSurface(null)
+                surface?.release(); surface = null
+                return true
+            }
+            override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+        }
     }
 }

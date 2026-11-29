@@ -46,24 +46,24 @@ fun Home() {
         overlay = { Bezel(busy = store.conn == Conn.Connecting, attention = attention.isNotEmpty() || orphanRequests.isNotEmpty(), track = false) },
     ) { ctx ->
         item {
-            Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            // Connected: only a small green dot by the name (which computer it is, is one tap away: the computer's
+            // page). Connecting or offline: the dot's colour, and a few words on why.
+            val context = LocalContext.current
+            Column(
+                morph(ctx.spec).fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { Haptics.tick(context); nav.go("computer") }.padding(vertical = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Ic.Prompt, null, Modifier.size(17.dp), tint = T.c.accent)
                     Spacer(Modifier.width(3.dp))
                     Text("OpenCode", style = T.t.title, color = T.c.text)
+                    Spacer(Modifier.width(6.dp))
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(when (store.conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.yellow; else -> T.c.red }))
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(when (store.conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.yellow; else -> T.c.red }))
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        when (store.conn) {
-                            Conn.Online -> store.hostName.ifEmpty { app.ui.targetName }
-                            Conn.Connecting -> store.connError.ifEmpty { "连接中…" }
-                            else -> store.connError.ifEmpty { "未连接" }
-                        },
-                        style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                if (store.conn != Conn.Online) Text(
+                    if (store.conn == Conn.Connecting) store.connError.ifEmpty { "连接中…" } else store.connError.ifEmpty { "未连接" },
+                    style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         item {
