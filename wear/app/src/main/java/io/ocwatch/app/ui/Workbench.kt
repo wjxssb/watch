@@ -835,7 +835,7 @@ private const val WEB_PAGE_ZOOM = 80
 
 /** The window a WebScreen opened, and whether the wearer has already gone back past that screen. */
 private class OpenedPage {
-    @Volatile var id: String? = null
+    var id by mutableStateOf<String?>(null)
     @Volatile var left = false
     @Volatile var opening = false
 }
@@ -865,17 +865,17 @@ fun WebScreen(url: String, navKey: String? = null) {
     // The page belongs to this screen's place in the navigation: kept while that place exists (another screen opened
     // on top, such as marking or reading mode, comes back to the same window), and closed when the wearer goes back
     // past it, including a page whose window was still opening then.
-    val activity = LocalContext.current as? android.app.Activity
+    // (Also when the activity is rebuilt for a settings change: the rebuilt screen opens the page afresh, so the old
+    // window must not be left behind.)
     val page = remember(url, navKey) {
         if (navKey == null) OpenedPage()
         else nav.hold(navKey, { OpenedPage() }) { p ->
-            if (activity?.isChangingConfigurations != true) {
-                p.left = true
-                p.id?.let { closeOpenedPage(app, it) }
-            }
+            p.left = true
+            p.id?.let { closeOpenedPage(app, it) }
         }
     }
-    var cardId by remember(url) { mutableStateOf(page.id ?: "") }
+    // Observed, so a screen that came back while the window was still opening shows it as soon as it is open.
+    val cardId = page.id ?: ""
     LaunchedEffect(url) {
         if (page.id != null || page.opening) return@LaunchedEffect // already open (back from a screen on top)
         page.opening = true
@@ -891,7 +891,6 @@ fun WebScreen(url: String, navKey: String? = null) {
                 opened
             }
             if (id.isNotEmpty() && page.left) { closeOpenedPage(app, id); return@LaunchedEffect }
-            cardId = id
             if (id.isEmpty()) { page.opening = false; error = "窗口没有打开" }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
