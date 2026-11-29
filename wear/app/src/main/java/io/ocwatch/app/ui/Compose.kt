@@ -74,7 +74,17 @@ class Draft {
         return b in originsOf(a) || a in originsOf(b)
     }
     fun hasFile(path: String): Boolean = files.any { same(it, path) }
-    fun removeFile(path: String) { files.removeAll { same(it, path) } }
+    /**
+     * Removes the attachment [path] means: that exact file, else the one copy of it. When several distinct copies
+     * stand for it (versions of one original), nothing is removed (returns false): which one is the wearer's call.
+     */
+    fun removeFile(path: String): Boolean {
+        val p = normPath(path)
+        if (files.removeAll { normPath(it) == p }) return true
+        val matches = files.filter { same(it, p) }
+        if (matches.size != 1) return false
+        files.remove(matches.single()); return true
+    }
     /**
      * Adds a file unless it (or a copy of it) is already attached. [origin] is the original a copy was saved from;
      * when not given, a copy the watch saved itself is recognised (see [SavedCopies]). Paths are kept normalised.

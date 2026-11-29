@@ -279,8 +279,10 @@ fun AttachScreen(draft: Draft) {
             // Already attached shows as selected; tapping it again takes it off (and stays here).
             Item(p.trimEnd('/').substringAfterLast('/'), sub = p, icon = if (results[i]["type"].text == "directory") Ic.Folder else Ic.File, tint = T.c.blue, selected = draft.hasFile(path), modifier = morph(ctx.spec)) {
                 Haptics.tick(ctxA)
-                if (draft.hasFile(path)) draft.removeFile(path)
-                else {
+                if (draft.hasFile(path)) {
+                    // Several versions of this file are attached: they are removed one by one above, not all at once.
+                    if (!draft.removeFile(path)) store.toast("附加了它的多个版本，在上面逐个移除")
+                } else {
                     draft.addFile(path)
                     nav.back()
                 }

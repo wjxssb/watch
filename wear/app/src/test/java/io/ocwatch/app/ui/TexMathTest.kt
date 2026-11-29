@@ -181,6 +181,11 @@ class QuoteTest {
         org.junit.Assert.assertTrue(g.addFile("/c/v1-w.pdf"))
         org.junit.Assert.assertTrue(g.addFile("/c/v2-w.pdf"))
         org.junit.Assert.assertFalse(g.addFile("/work/w.pdf"))
+        org.junit.Assert.assertFalse(g.removeFile("/work/w.pdf")) // ambiguous: two versions, neither removed
+        org.junit.Assert.assertEquals(2, g.files.size)
+        org.junit.Assert.assertTrue(g.removeFile("/c/v1-w.pdf"))
+        org.junit.Assert.assertTrue(g.removeFile("/work/w.pdf")) // now one copy left: that one
+        org.junit.Assert.assertTrue(g.files.isEmpty())
     }
 
     @Test
