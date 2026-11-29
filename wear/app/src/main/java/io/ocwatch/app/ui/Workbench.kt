@@ -1058,6 +1058,16 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         onDispose { runCatching { ctx.unregisterReceiver(screen) }; lifecycle.lifecycle.removeObserver(watcher); live.close() }
     }
     var sound by remember { mutableStateOf(app.prefs.cardSound) }
+    val audioManager = remember { ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager }
+    val volumeMax = remember { audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) }
+    var volume by remember { mutableIntStateOf(audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)) }
+    // Kept current while the menu shows it (the wearer may change it elsewhere: the quick panel, earbuds).
+    LaunchedEffect(menu) { while (isActive && menu) { volume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC); delay(1500) } }
+    fun setVolume(direction: Int) {
+        Haptics.tick(ctx)
+        audioManager.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, direction, 0)
+        volume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+    }
     LaunchedEffect(live, sound) { live.setAudio(sound) }
     val liveOk = live.shown != null && live.videoError == null && !live.stale
     if (live.gone && status.isEmpty()) status = "窗口已关闭"
@@ -1069,6 +1079,16 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // A video playing (frames keep coming, or sound): the screen stays on, as in a video player; a still page lets it
     // sleep as usual. (Held by the picture's own view, so it never touches the app's other reasons to stay awake.)
     var playing by remember { mutableStateOf(false) }
+    // Sound is coming but the watch's media volume is 0: said once, briefly (the menu has the volume).
+    LaunchedEffect(live, sound) {
+        val hint = "手表媒体音量为 0 · ⋯ 里调高"
+        while (isActive && sound) {
+            delay(2000)
+            if (android.os.SystemClock.uptimeMillis() - live.lastSound > 3000) continue
+            volume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            if (volume == 0) { status = hint; delay(4000); if (status == hint) status = ""; break }
+        }
+    }
     LaunchedEffect(live) {
         var before = live.frames
         while (isActive) {
@@ -1180,9 +1200,17 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             }
             item {
                 Item(
-                    "声音", sub = live.audioError ?: if (sound) "在手表上播放" else "已关闭",
+                    "声音", sub = live.audioError ?: if (!sound) "已关闭" else if (volume == 0) "手表媒体音量为 0，下面调高" else "在手表上播放",
                     icon = if (sound) Ic.Volume else Ic.Mute, tint = if (sound) T.c.accent else T.c.muted, modifier = morph(lc.spec),
                 ) { sound = !sound; app.prefs.cardSound = sound }
+            }
+            // The watch's own media volume, right here (at 0 the window's sound is there but silent).
+            if (sound) item {
+                Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    RoundAction(Ic.Mute, size = 30.dp, label = "小声") { setVolume(android.media.AudioManager.ADJUST_LOWER) }
+                    Text("音量 $volume/$volumeMax", style = T.t.small, color = if (volume == 0) T.c.yellow else T.c.muted)
+                    RoundAction(Ic.Volume, size = 40.dp, label = "大声") { setVolume(android.media.AudioManager.ADJUST_RAISE) }
+                }
             }
             item { Item(if (zoom > 1.01f) "看全貌" else "放大画面", sub = if (zoom > 1.01f) null else "也可双指捏合或双击", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2.5f; pan = Offset.Zero; menu = false } } // 2.5x of the whole window, centred
             item { Item("退格", icon = Ic.Undo, tint = T.c.muted, modifier = morph(lc.spec)) { act(jsonOf("op" to "key", "card" to cardId, "key" to "BackSpace")) } }
