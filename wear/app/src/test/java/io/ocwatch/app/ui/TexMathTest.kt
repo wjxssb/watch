@@ -140,6 +140,10 @@ class QuoteTest {
         eq("/home/u/project/report.pdf", pcPath("../project/report.pdf", "/home/u/project", null))
         eq("/home/u/a.md", pcPath("a.md#heading", "/home/u", null))
         eq("100%", pctDecode("100%"))
+        eq("/home/u/c#1.md", pcPath("/home/u/c#1.md", null, null, literal = true))
+        eq("/home/u/report:123", pcPath("file:///home/u/report%3A123", null, null))
+        eq("/home/u/a.kt", pcPath("file:///home/u/a.kt:12", null, null))
+        eq("/home/u/\uD83D\uDE00 notes.txt", pcPath("file:///home/u/\uD83D\uDE00%20notes.txt", null, null))
     }
 
     @Test
@@ -152,6 +156,12 @@ class QuoteTest {
         org.junit.Assert.assertTrue(d.files.isEmpty())
         org.junit.Assert.assertTrue(d.addFile("/home/u/p/../p/r.pdf"))
         org.junit.Assert.assertFalse(d.addFile("/home/u/p/r.pdf"))
+        // One saved copy standing for two originals: attaching either original after the copy is a repeat.
+        SavedCopies.put("/c/x-r.pdf", "/a/r.pdf"); SavedCopies.put("/c/x-r.pdf", "/b/r.pdf")
+        val e = Draft()
+        org.junit.Assert.assertTrue(e.addFile("/c/x-r.pdf"))
+        org.junit.Assert.assertFalse(e.addFile("/b/r.pdf"))
+        org.junit.Assert.assertEquals(null, SavedCopies.originOf("/c/x-r.pdf"))
     }
 
     @Test

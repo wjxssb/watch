@@ -65,9 +65,12 @@ class Draft {
      * path the message named. A copy and its original are one file here (quoting a document and its link adds it once).
      */
     val origins = HashMap<String, String>()
+    private fun originsOf(p: String): Set<String> = setOfNotNull(origins[p]) + SavedCopies.originsOf(p)
     private fun same(x: String, y: String): Boolean {
         val a = normPath(x); val b = normPath(y)
-        return a == b || origins[a] == b || origins[b] == a || (origins[a] != null && origins[a] == origins[b])
+        if (a == b) return true
+        val oa = originsOf(a); val ob = originsOf(b)
+        return b in oa || a in ob || oa.any { it in ob }
     }
     fun hasFile(path: String): Boolean = files.any { same(it, path) }
     fun removeFile(path: String) { files.removeAll { same(it, path) } }
@@ -255,12 +258,19 @@ fun normPath(p: String): String {
  * as one file, and keeps a copy's folder (a cache) from becoming a conversation's workspace. In memory, bounded.
  */
 object SavedCopies {
-    private val map = object : LinkedHashMap<String, String>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 64
+    // One saved file can stand for several originals (equal bytes and names saved once): all are kept.
+    private val map = object : LinkedHashMap<String, MutableSet<String>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableSet<String>>?) = size > 64
     }
-    @Synchronized fun put(copy: String, origin: String?) { map[normPath(copy)] = origin?.let { normPath(it) } ?: "" }
+    @Synchronized fun put(copy: String, origin: String?) {
+        val set = map.getOrPut(normPath(copy)) { LinkedHashSet() }
+        if (origin != null) set.add(normPath(origin))
+    }
     @Synchronized fun isCopy(p: String) = map.containsKey(normPath(p))
-    @Synchronized fun originOf(p: String): String? = map[normPath(p)]?.ifEmpty { null }
+    /** Every original this copy stands for. */
+    @Synchronized fun originsOf(p: String): Set<String> = map[normPath(p)]?.toSet() ?: emptySet()
+    /** The original, only when it is unambiguous. */
+    @Synchronized fun originOf(p: String): String? = originsOf(p).singleOrNull()
 }
 
 /** Percent-decoding as in a URI path (not a form): "%XX" bytes as UTF-8, '+' left alone; a stray '%' is kept. */
@@ -271,8 +281,11 @@ fun pctDecode(s: String): String {
     while (i < s.length) {
         val c = s[i]
         val hex = if (c == '%' && i + 2 < s.length) s.substring(i + 1, i + 3).toIntOrNull(16) else null
-        if (hex != null) { out.write(hex); i += 3 }
-        else { out.write(c.toString().toByteArray(Charsets.UTF_8)); i++ }
+        if (hex != null) { out.write(hex); i += 3; continue }
+        // Unescaped text is copied whole, by code point (a surrogate pair stays one character).
+        val cp = s.codePointAt(i)
+        out.write(String(Character.toChars(cp)).toByteArray(Charsets.UTF_8))
+        i += Character.charCount(cp)
     }
     return out.toString("UTF-8")
 }

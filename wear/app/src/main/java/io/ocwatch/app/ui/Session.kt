@@ -463,7 +463,7 @@ fun AttachmentView(a: Attachment, modifier: Modifier = Modifier, large: Boolean 
     if (a.image && a.thumb != null) {
         RemoteImage(
             a.thumb, modifier.fillMaxWidth().heightIn(max = if (large) 220.dp else 120.dp).clip(RoundedCornerShape(10.dp)),
-            size = if (large) 900 else 420, zoomUri = a.zoom,
+            size = if (large) 900 else 420, zoomUri = a.zoom, origin = a.path,
         )
     } else Row(
         // Tap opens it; long-press quotes the whole file into the message being gathered.
@@ -642,7 +642,7 @@ private fun ToolLine(p: Part, onClick: () -> Unit) {
         }
         val images = p.content.filter { it["type"].text == "file" }.map { toolFile(it) }.filter { it.image && it.thumb != null }
         for (img in images.take(2)) {
-            RemoteImage(img.thumb!!, Modifier.padding(top = 5.dp).fillMaxWidth().heightIn(max = 120.dp).clip(RoundedCornerShape(8.dp)), zoomUri = img.zoom)
+            RemoteImage(img.thumb!!, Modifier.padding(top = 5.dp).fillMaxWidth().heightIn(max = 120.dp).clip(RoundedCornerShape(8.dp)), zoomUri = img.zoom, origin = img.path)
         }
         // A failed tool says so in one short line; the tool page has the whole message.
         if (p.status == "error" && p.error.isNotEmpty()) Text(
@@ -831,7 +831,7 @@ suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? = wi
  * Puts a picture into the message being gathered: a file on the PC is attached as it is; a picture that only
  * exists in a message (or on the watch) is saved on the PC first, so the agent receives the image itself.
  */
-fun quoteImage(app: App, uri: String, shown: ImageBitmap) {
+fun quoteImage(app: App, uri: String, shown: ImageBitmap, origin: String? = null) {
     val store = app.store
     val target = store.lastSessionId
     val here = app.ui.directory // both decided at the long-press, not when the save finishes // decided at the long-press, not when the save finishes
@@ -841,7 +841,7 @@ fun quoteImage(app: App, uri: String, shown: ImageBitmap) {
             uri.startsWith("/") -> uri
             uri.startsWith("gw:/watch/attachment?") -> {
                 val q = uri.substringAfter('?').split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }.filterKeys { it != "size" }
-                app.api.get("/watch/attachment", q + ("save" to "1"))["path"].text.also { if (it.isNotEmpty()) SavedCopies.put(it, null) }
+                app.api.get("/watch/attachment", q + ("save" to "1"))["path"].text.also { if (it.isNotEmpty()) SavedCopies.put(it, origin) }
             }
             else -> {
                 // A data: picture or a page view: send the pixels shown.
@@ -852,7 +852,7 @@ fun quoteImage(app: App, uri: String, shown: ImageBitmap) {
         }
         if (path.isEmpty()) { store.toast("这张图片引用不了"); return@act }
         val draft = AskState.gather(target, here)
-        store.toast(if (draft.draft.addFile(path)) "已引用图片" else "已引用过")
+        store.toast(if (draft.draft.addFile(path, origin = origin?.takeIf { normPath(it) != normPath(path) })) "已引用图片" else "已引用过")
     }
 }
 
@@ -873,7 +873,7 @@ fun quoteLink(app: App, raw: String, baseDir: String?) {
             store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "链接"))) "已引用链接" else "已引用过")
         t.startsWith("opencode://file") -> {
             val named = t.substringAfter('?', "").split('&').firstOrNull { it.startsWith("path=") }?.let { pctDecode(it.removePrefix("path=")) }
-            val abs = named?.let { pcPath(it, baseDir, app.ui.directory) }
+            val abs = named?.let { pcPath(it, baseDir, app.ui.directory, literal = true) }
             // Somewhere the watch cannot place: the words are quoted instead of attaching a guess.
             if (abs != null) file(abs) else store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(named ?: t, "路径"))) "已引用" else "已引用过")
         }
@@ -891,11 +891,17 @@ fun quoteLink(app: App, raw: String, baseDir: String?) {
  * A link's path as an absolute path on the PC: file URLs decoded, a ":line" or "#anchor" dropped, a relative path
  * taken from [base], and "~" from the home folder seen in [base] or [here]. Null when it cannot be known.
  */
-fun pcPath(raw: String, base: String?, here: String?): String? {
-    // A file URL: query and fragment come off first, then %XX is decoded (a '+' stays a '+', a '%23' a '#').
-    var p = if (raw.startsWith("file://")) pctDecode(raw.removePrefix("file://").substringBefore('?').substringBefore('#'))
-    else raw.replace(Regex("#[^/#]*$"), "") // a heading anchor after a plain path
-    p = p.replace(Regex(":\\d+(:\\d+)?$"), "").trim()
+fun pcPath(raw: String, base: String?, here: String?, literal: Boolean = false): String? {
+    val lineSuffix = Regex(":\\d+(:\\d+)?$")
+    val p = when {
+        // Already a decoded file name (an opencode://file path): every character is part of it.
+        literal -> raw
+        // A file URL: query, fragment and a ":line" come off while still encoded, then %XX is decoded, so a '%23'
+        // or '%3A' in the name stays in the name and a '+' stays a '+'.
+        raw.startsWith("file://") -> pctDecode(raw.removePrefix("file://").substringBefore('?').substringBefore('#').replace(lineSuffix, ""))
+        // A plain path in text: a heading anchor or ":line" after it is not part of the name.
+        else -> raw.replace(Regex("#[^/#]*$"), "").replace(lineSuffix, "")
+    }.trim()
     if (p.isEmpty()) return null
     val homeRe = Regex("^/(home/[^/]+|root)(?=/|$)")
     return when {
@@ -923,7 +929,7 @@ fun quoteAttachment(app: App, a: Attachment) {
 }
 
 @Composable
-fun RemoteImage(uri: String, modifier: Modifier = Modifier, size: Int = 420, scale: ContentScale = ContentScale.Fit, zoomUri: String? = null) {
+fun RemoteImage(uri: String, modifier: Modifier = Modifier, size: Int = 420, scale: ContentScale = ContentScale.Fit, zoomUri: String? = null, origin: String? = null) {
     val app = LocalApp.current
     val nav = LocalNav.current
     val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, size) }
@@ -934,7 +940,7 @@ fun RemoteImage(uri: String, modifier: Modifier = Modifier, size: Int = 420, sca
         b, null,
         modifier.combinedClickable(
             onClick = { nav.go("image", zoomUri ?: uri) },
-            onLongClick = { Haptics.click(ctx); quoteImage(app, zoomUri ?: uri, b) },
+            onLongClick = { Haptics.click(ctx); quoteImage(app, zoomUri ?: uri, b, origin) },
         ),
         contentScale = scale,
     )
