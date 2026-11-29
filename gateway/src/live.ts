@@ -543,7 +543,7 @@ export class Live {
     if (!card) return // known in a moment (follow): started then
     const token = ++this.audioToken
     void (async () => {
-      const source = await sourceOf(this.cardId, card.kind).catch(() => undefined)
+      const source = await sourceOf(this.cardId, card.kind, agentScreen(), card.xid).catch(() => undefined)
       if (token !== this.audioToken || this.ended || !this.wantAudio) return
       if (!source) return this.text({ type: "error", what: "audio", error: "分不出这个窗口自己的声音" })
       const args = [

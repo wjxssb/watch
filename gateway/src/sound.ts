@@ -77,8 +77,16 @@ async function run(args: string[], env: Record<string, string>, ms = 3000): Prom
   }
 }
 
-/** Where a card's sound comes from; undefined when it cannot be told (then it has none). */
-export async function sourceOf(card: string, kind: string): Promise<Source | undefined> {
+/** The --user-data-dir a Chrome process runs with (its command line may be one rewritten string). */
+function profileOf(pid: number): string | undefined {
+  return ` ${argsOf(pid).join(" ")} `.match(/ --user-data-dir=(\S+) /)?.[1]
+}
+
+/**
+ * Where a card's sound comes from; undefined when it cannot be told (then it has none). [screen] is the agent screen's
+ * X server, [xid] the card's window there.
+ */
+export async function sourceOf(card: string, kind: string, screen?: { display: string; auth: string }, xid?: number): Promise<Source | undefined> {
   const pids = scopePids(card)
   // A mirror: its host shows a desktop window; the sound is that program's, on the user's desktop.
   for (const pid of pids) {
@@ -102,11 +110,17 @@ export async function sourceOf(card: string, kind: string): Promise<Source | und
     return { graph: "private", what: `scope:${card}`, owns: (pid) => cgroupOf(pid)?.endsWith(mark) === true }
   }
   if (kind === "web") {
+    // Only a page of a Chrome whose profile is known: the one this card's window belongs to (asked of the window
+    // itself). Its pages share that Chrome's audio process; another Chrome (another profile) is never heard.
+    if (!screen || !xid) return undefined
+    const out = await run(["xprop", "-display", screen.display, "-id", String(xid), "_NET_WM_PID"], { PATH: "/usr/bin:/bin", XAUTHORITY: screen.auth })
+    const wpid = Number(out.match(/=\s*(\d+)/)?.[1] ?? 0)
+    const profile = wpid ? profileOf(wpid) : undefined
+    if (!profile || profile !== AGENT_CHROME) return undefined
     return {
       graph: "private",
       what: "agent-chrome",
-      // Chrome rewrites its command line into one string (its process title): read as text, the profile folder whole.
-      owns: (pid) => !cgroupOf(pid)?.includes("/opencode-panel-") && ` ${argsOf(pid).join(" ")} `.includes(` --user-data-dir=${AGENT_CHROME} `),
+      owns: (pid) => !cgroupOf(pid)?.includes("/opencode-panel-") && profileOf(pid) === profile,
     }
   }
   return undefined
@@ -166,12 +180,27 @@ export class Tap {
     if (this.busy || this.stopped) return
     this.busy = true
     try {
+      await this.linkOnce()
+    } catch (err) {
+      // pw-dump/pw-link could not be run: this sound ends (said to the watch); the gateway goes on.
+      if (!this.stopped) {
+        this.stop()
+        this.onEnd(`声音连接失败：${String(err).slice(0, 120)}`)
+      }
+    } finally {
+      this.busy = false
+    }
+  }
+
+  private async linkOnce() {
+    {
       const env = graphEnv(this.source.graph)
       let graph: any[]
+      const dump = await run(["pw-dump"], env)
       try {
-        graph = JSON.parse(await run(["pw-dump"], env))
+        graph = JSON.parse(dump)
       } catch {
-        return
+        return // a graph that changed while it was written out: next second
       }
       const props = (o: any) => o?.info?.props ?? {}
       const me = graph.find((o) => String(o.type).endsWith(":Node") && props(o)["node.name"] === this.name)
@@ -197,8 +226,6 @@ export class Tap {
       }
       for (const out of want) if (!have.has(out)) await run(["pw-link", String(out), String(inputs[0])], env)
       for (const [out, link] of have) if (!want.has(out)) await run(["pw-link", "-d", String(link)], env)
-    } finally {
-      this.busy = false
     }
   }
 }
