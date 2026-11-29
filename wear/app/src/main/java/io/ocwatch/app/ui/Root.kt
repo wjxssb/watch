@@ -23,7 +23,7 @@ import io.ocwatch.app.App
 import io.ocwatch.app.data.Store
 
 /** Navigation with in-memory arguments: detail screens receive live objects, not strings. */
-class Nav(private val controller: NavHostController, private val saved: HashMap<String, String>) {
+class Nav(private val controller: NavHostController, private val saved: LinkedHashMap<String, String>) {
     private val args = HashMap<String, Any?>()
     private var seq = 0
     // Keys are unique to this process: a back stack restored after Android killed the app names keys this
@@ -35,7 +35,17 @@ class Nav(private val controller: NavHostController, private val saved: HashMap<
         args[key] = arg
         // Plain text arguments (session ids, paths, URLs) also go into saved state, so these screens come back
         // after Android has killed the app; live objects (drafts, callbacks) cannot, and those screens go home.
-        NavCodec.encode(arg)?.let { saved[key] = it }
+        NavCodec.encode(arg)?.takeIf { it.length <= NavCodec.MAX_ONE }?.let { saved[key] = it }
+        // The whole of it travels in one binder transaction when the app goes to the background: keep it small,
+        // dropping the oldest screens' arguments first (those screens then go home if ever restored).
+        var total = saved.values.sumOf { it.length }
+        val it = saved.entries.iterator()
+        while (total > NavCodec.MAX_ALL && it.hasNext()) {
+            val e = it.next()
+            if (e.key == key) continue
+            total -= e.value.length
+            it.remove()
+        }
         controller.navigate("$route/$key") { launchSingleTop = false }
     }
 
@@ -51,7 +61,8 @@ class Nav(private val controller: NavHostController, private val saved: HashMap<
     fun raw(key: String?): Any? {
         if (key == null) return null
         if (args.containsKey(key)) return args[key]
-        val decoded = saved[key]?.let { NavCodec.decode(it) } ?: return null
+        val raw = saved[key] ?: return null
+        val decoded = NavCodec.decode(raw)
         args[key] = decoded
         return decoded
     }
@@ -76,7 +87,12 @@ class Nav(private val controller: NavHostController, private val saved: HashMap<
  * screens go home instead.
  */
 internal object NavCodec {
+    const val MAX_ONE = 16_000 // characters for one screen's argument
+    const val MAX_ALL = 120_000 // for all of them together
+
     fun encode(arg: Any?): String? = when (arg) {
+        null -> "n" // a screen that needs no argument
+        is List<*> -> if (arg.all { row -> row is List<*> && row.all { it is String } }) "T" + kotlinx.serialization.json.JsonArray(arg.map { row -> kotlinx.serialization.json.JsonArray((row as List<*>).map { kotlinx.serialization.json.JsonPrimitive(it as String) }) }) else null
         // Bounded: saved state travels through a binder transaction; a picture as a data: URI must not ride along.
         is String -> if (arg.length <= 4096) "s$arg" else null
         is CodeArgs -> if (arg.code.length <= 16_000) "c" + io.ocwatch.app.net.jsonOf("t" to arg.code, "l" to arg.lang) else null
@@ -90,9 +106,12 @@ internal object NavCodec {
     }
 
     fun decode(s: String): Any? {
-        if (s.isEmpty()) return null
+        if (s.isEmpty() || s == "n") return null
         val body = s.substring(1)
         if (s[0] == 's') return body
+        if (s[0] == 'T') return runCatching {
+            (io.ocwatch.app.net.LenientJson.parseToJsonElement(body) as kotlinx.serialization.json.JsonArray).map { row -> (row as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content } }
+        }.getOrNull()
         val o = runCatching { io.ocwatch.app.net.LenientJson.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject }.getOrNull() ?: return null
         fun str(k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content
         return when (s[0]) {
@@ -132,7 +151,21 @@ fun Root(app: App) {
 private fun Main(app: App) {
     val store = app.store
     val controller = rememberSwipeDismissableNavController()
-    val savedArgs = androidx.compose.runtime.saveable.rememberSaveable { HashMap<String, String>() }
+    // Saved as a flat list: a Bundle hands any Map back as a plain HashMap, losing the order (and the type).
+    val savedArgs = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.runtime.saveable.Saver<LinkedHashMap<String, String>, Any>(
+            save = { m -> ArrayList<String>(m.size * 2).apply { m.forEach { (k, v) -> add(k); add(v) } } },
+            // Also reads the plain map an earlier version saved, rather than failing on it.
+            restore = { v ->
+                LinkedHashMap<String, String>().apply {
+                    when (v) {
+                        is List<*> -> for (i in 0 until v.size - 1 step 2) { val k = v[i]; val x = v[i + 1]; if (k is String && x is String) put(k, x) }
+                        is Map<*, *> -> v.forEach { (k, x) -> if (k is String && x is String) put(k, x) }
+                    }
+                }
+            },
+        ),
+    ) { LinkedHashMap<String, String>() }
     val nav = remember(controller) { Nav(controller, savedArgs) }
     val ctx = LocalContext.current
 

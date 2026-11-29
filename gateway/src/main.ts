@@ -836,7 +836,8 @@ function slimEventStream(body: ReadableStream<Uint8Array>): ReadableStream<Uint8
   const encoder = new TextEncoder()
   let carry = ""
   const slimLine = (line: string) => {
-    if (line.length <= INLINE_KEEP || !line.startsWith("data:")) return line
+    // Only tool results with an embedded file are touched (cheap test first); small ones still get a reference.
+    if (!line.startsWith("data:") || !line.includes("session.tool.") || !line.includes('"uri":"data:')) return line
     try {
       const ev = JSON.parse(line.slice(line[5] === " " ? 6 : 5))
       const d = ev?.data
