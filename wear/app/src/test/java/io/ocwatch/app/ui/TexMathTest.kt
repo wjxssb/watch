@@ -172,6 +172,15 @@ class QuoteTest {
         org.junit.Assert.assertTrue(e.addFile("/c/x-r.pdf"))
         org.junit.Assert.assertFalse(e.addFile("/b/r.pdf"))
         org.junit.Assert.assertEquals(null, SavedCopies.originOf("/c/x-r.pdf"))
+        // Copy <-> original only: two different originals, and two different copies of one original, stay distinct.
+        val f = Draft()
+        org.junit.Assert.assertTrue(f.addFile("/a/r.pdf"))
+        org.junit.Assert.assertTrue(f.addFile("/b/r.pdf"))
+        SavedCopies.put("/c/v1-w.pdf", "/work/w.pdf"); SavedCopies.put("/c/v2-w.pdf", "/work/w.pdf")
+        val g = Draft()
+        org.junit.Assert.assertTrue(g.addFile("/c/v1-w.pdf"))
+        org.junit.Assert.assertTrue(g.addFile("/c/v2-w.pdf"))
+        org.junit.Assert.assertFalse(g.addFile("/work/w.pdf"))
     }
 
     @Test

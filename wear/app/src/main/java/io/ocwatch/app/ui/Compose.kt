@@ -69,8 +69,9 @@ class Draft {
     private fun same(x: String, y: String): Boolean {
         val a = normPath(x); val b = normPath(y)
         if (a == b) return true
-        val oa = originsOf(a); val ob = originsOf(b)
-        return b in oa || a in ob || oa.any { it in ob }
+        // Copy <-> original only: two different copies (two versions of one file) stay two files, and two
+        // different originals stay two files, even when one copy stands for both.
+        return b in originsOf(a) || a in originsOf(b)
     }
     fun hasFile(path: String): Boolean = files.any { same(it, path) }
     fun removeFile(path: String) { files.removeAll { same(it, path) } }
