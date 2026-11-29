@@ -83,7 +83,8 @@ fun GamesScreen() {
     val posters = remember { mutableStateMapOf<Int, Bitmap?>() }
     var attempt by remember { mutableStateOf(0) }
 
-    DisposableEffect(Unit) { onDispose { GameNet.release(ctx) } }
+    // One hold on Wi-Fi for the whole screen, however often it retries.
+    DisposableEffect(Unit) { GameNet.hold(ctx); onDispose { GameNet.release(ctx) } }
     LaunchedEffect(attempt) {
         busy = true; state = "连接中…"
         try {
@@ -98,15 +99,15 @@ fun GamesScreen() {
             gpu = s["gpu"].text
             gpuApps = s["gpuApps"].arr.map { it.text }.toSet()
             httpsPort = s["httpsPort"].long.toInt().takeIf { it > 0 } ?: 47984
-            if (GameNet.acquire(ctx) == null) { state = "没有 Wi-Fi：手表要和电脑在同一个网络"; busy = false; return@LaunchedEffect }
+            if (GameNet.await() == null) { state = "没有 Wi-Fi：手表要和电脑在同一个网络"; busy = false; return@LaunchedEffect }
             val h = client.findHost(s["hosts"].arr.map { it.text })
             if (h == null) { state = "手表在这个 Wi-Fi 上找不到电脑"; busy = false; return@LaunchedEffect }
             host = h
             if (client.pairState(h) != PairingManager.PairState.PAIRED) {
                 state = "配对中…"
-                val r = client.pair(h) { pin ->
+                val r = client.pair(h, enterPin = { pin ->
                     store.api.post("/watch/game/pin", buildJsonObject { put("pin", JsonPrimitive(pin)); put("name", JsonPrimitive("OpenCode Watch")) })
-                }
+                }, manual = { pin -> state = "在电脑的 Sunshine 网页输入 PIN  $pin" })
                 if (r != PairingManager.PairState.PAIRED) { state = "配对没有成功"; busy = false; return@LaunchedEffect }
             }
             apps = client.apps(h)
@@ -144,9 +145,18 @@ fun GamesScreen() {
         items(rows.size) { r ->
             Row(morph(ctx2.spec).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                 for (a in rows[r]) {
-                    val needsGpu = a.appName in gpuApps && gpu == "model"
                     Poster(a, posters[a.appId], armed = armed == a.appId) {
-                        if (needsGpu && armed != a.appId) { armed = a.appId; return@Poster }
+                        // An app that takes the NVIDIA cards starts without asking only when the PC says, right now,
+                        // that they are already given to games; otherwise (models, switching, unknown) a second tap.
+                        if (a.appName in gpuApps && armed != a.appId) {
+                            scope.launch {
+                                val now = runCatching { store.api.get("/watch/game").obj["gpu"].text }.getOrDefault("")
+                                gpu = now.ifEmpty { gpu }
+                                if (now == "game") GameActivity.start(ctx, h, httpsPort, a, quality.width, quality.height, quality.kbps)
+                                else armed = a.appId
+                            }
+                            return@Poster
+                        }
                         armed = null
                         GameActivity.start(ctx, h, httpsPort, a, quality.width, quality.height, quality.kbps)
                     }

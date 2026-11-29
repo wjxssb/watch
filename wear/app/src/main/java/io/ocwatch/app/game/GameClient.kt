@@ -36,48 +36,59 @@ object GameNet {
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var holders = 0
+    private val waiting = ArrayList<(Network) -> Unit>()
 
-    /** The Wi-Fi network, brought up and held (counted: the list screen and the stream each hold it). */
-    suspend fun acquire(ctx: Context): Network? {
-        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+    /**
+     * Brings Wi-Fi up and holds it in low-latency mode, counted (the list screen and the stream each hold it once,
+     * and each [release] once).
+     */
+    fun hold(ctx: Context) {
         synchronized(this) {
-            holders++
-            if (wifiLock == null) {
-                // Wi-Fi power saving adds tens of milliseconds per packet: off while a game screen is open.
-                val wm = ctx.applicationContext.getSystemService(WifiManager::class.java)
-                wifiLock = runCatching {
-                    wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "ocw:game").apply { setReferenceCounted(false); acquire() }
-                }.getOrNull()
+            if (holders++ > 0) return
+            val app = ctx.applicationContext
+            // Wi-Fi power saving adds tens of milliseconds per packet: off while a game screen is open.
+            wifiLock = runCatching {
+                app.getSystemService(WifiManager::class.java).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "ocw:game")
+                    .apply { setReferenceCounted(false); acquire() }
+            }.getOrNull()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(n: Network) {
+                    val ready = synchronized(this@GameNet) { network = n; ArrayList(waiting).also { waiting.clear() } }
+                    ready.forEach { it(n) }
+                }
+                override fun onLost(n: Network) { synchronized(this@GameNet) { if (network == n) network = null } }
             }
+            callback = cb
+            runCatching {
+                app.getSystemService(ConnectivityManager::class.java)
+                    .requestNetwork(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
+            }.onFailure { callback = null }
         }
-        network?.let { return it }
-        return withTimeoutOrNull(10_000) {
-            suspendCancellableCoroutine { cont ->
-                val cb = object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(n: Network) {
-                        network = n
-                        if (cont.isActive) cont.resume(n)
-                    }
-                    override fun onLost(n: Network) { if (network == n) network = null }
+    }
+
+    /** The held Wi-Fi network once it is up (null after 10 s without one, or when it was never held). */
+    suspend fun await(): Network? = withTimeoutOrNull(10_000) {
+        suspendCancellableCoroutine { cont ->
+            val now = synchronized(this@GameNet) {
+                network ?: run {
+                    if (callback == null) return@run null
+                    val w: (Network) -> Unit = { n -> if (cont.isActive) cont.resume(n) }
+                    waiting += w
+                    cont.invokeOnCancellation { synchronized(this@GameNet) { waiting.remove(w) } }
+                    return@suspendCancellableCoroutine
                 }
-                synchronized(this@GameNet) {
-                    callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
-                    callback = cb
-                }
-                runCatching {
-                    cm.requestNetwork(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
-                }.onFailure { if (cont.isActive) cont.resume(null) }
             }
+            cont.resume(now)
         }
     }
 
     fun release(ctx: Context) {
         synchronized(this) {
-            if (--holders > 0) return
-            holders = 0
-            callback?.let { runCatching { ctx.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
+            if (holders == 0 || --holders > 0) return
+            callback?.let { runCatching { ctx.applicationContext.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
             callback = null
             network = null
+            waiting.clear()
             runCatching { wifiLock?.release() }
             wifiLock = null
         }
@@ -123,11 +134,12 @@ class GameClient(private val ctx: Context) {
 
     /**
      * Pairs with Sunshine: Moonlight's PIN exchange, with the PIN entered on the PC by the gateway ([enterPin], called
-     * while the exchange waits for it), so nothing has to be typed anywhere.
+     * while the exchange waits for it), so nothing has to be typed anywhere. When the gateway cannot enter it (the
+     * user's own Sunshine login), [manual] shows the PIN to type in Sunshine's web page; the wait is bounded (NvHTTP).
      */
-    suspend fun pair(host: String, enterPin: suspend (String) -> Unit): PairingManager.PairState = coroutineScope {
+    suspend fun pair(host: String, enterPin: suspend (String) -> Unit, manual: (String) -> Unit): PairingManager.PairState = coroutineScope {
         val pin = PairingManager.generatePinString()
-        val entering = async { runCatching { enterPin(pin) } }
+        val entering = async { runCatching { enterPin(pin) }.onFailure { if (it !is kotlinx.coroutines.CancellationException) manual(pin) } }
         val state = withContext(Dispatchers.IO) {
             val http = http(host)
             val pm = PairingManager(http, crypto)

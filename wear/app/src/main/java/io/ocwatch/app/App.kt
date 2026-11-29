@@ -50,6 +50,8 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // The game stream runs in a process of its own (":game"): none of the app's connections start there.
+        if (android.app.Application.getProcessName().endsWith(":game")) return
         instance = this
         prefs = Prefs(this)
         link = Link(this, prefs)

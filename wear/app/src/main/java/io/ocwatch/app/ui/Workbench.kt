@@ -1201,8 +1201,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         onDispose { }
     }
 
-    // A keyboard paired with the watch types into this window, in order (the key pad's queue), while it is on screen.
-    DisposableEffect(cardId) {
+    // A keyboard paired with the watch types into this window, in order (the key pad's queue), only while the window
+    // is the screen in front and its menu is closed: covered by another screen or the menu, the keys are the watch's.
+    val resumed = lifecycle.lifecycle.currentStateAsState().value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    DisposableEffect(cardId, resumed && !menu) {
+        if (!resumed || menu) return@DisposableEffect onDispose { }
         val hook: (android.view.KeyEvent) -> Boolean = hook@{ e ->
             val dev = e.device ?: return@hook false
             if (dev.keyboardType != android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC || dev.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD)) return@hook false

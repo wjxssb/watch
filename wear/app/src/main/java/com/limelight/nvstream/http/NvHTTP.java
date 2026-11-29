@@ -193,8 +193,10 @@ public class NvHTTP {
                 .connectTimeout(SHORT_CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS)
                 .build();
 
+        // OpenCode Watch: pairing waits for the PIN to be entered on the PC (the gateway does it in seconds, a person
+        // typing it in Sunshine's web page in a minute or two): bounded, so a pairing nobody completes ends.
         httpClientLongConnectNoReadTimeout = httpClientLongConnectTimeout.newBuilder()
-                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .readTimeout(150_000, TimeUnit.MILLISECONDS)
                 .build();
     }
 

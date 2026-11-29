@@ -88,6 +88,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var controls by mutableStateOf(false)
     private var fill by mutableStateOf(true)
     private var backArmed by mutableStateOf(false)
+    private var deviceListener: InputManager.InputDeviceListener? = null
+    private var boundBefore: android.net.Network? = null
+    private var bound = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -122,14 +125,18 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             .setColorSpace(decoder.preferredColorSpace)
             .setColorRange(decoder.preferredColorRange)
             .build()
+        // The PC's certificate comes with the launch (this process may hold an older copy of the shared settings).
+        val cert = intent.getByteArrayExtra(EXTRA_CERT)?.let { runCatching {
+            java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(it.inputStream()) as java.security.cert.X509Certificate
+        }.getOrNull() } ?: return finish()
         conn = NvConnection(applicationContext, ComputerDetails.AddressTuple(host, 47989), intent.getIntExtra(EXTRA_HTTPS_PORT, 47984),
-            GameClient.UNIQUE_ID, config, client.crypto, client.serverCert)
+            GameClient.UNIQUE_ID, config, client.crypto, cert)
         pads = Pads(conn) { runOnUiThread { leave() } }
-        getSystemService(InputManager::class.java).registerInputDeviceListener(object : InputManager.InputDeviceListener {
+        deviceListener = object : InputManager.InputDeviceListener {
             override fun onInputDeviceAdded(id: Int) {}
             override fun onInputDeviceChanged(id: Int) {}
-            override fun onInputDeviceRemoved(id: Int) { pads.deviceRemoved(id) }
-        }, null)
+            override fun onInputDeviceRemoved(id: Int) { if (!stopped) pads.deviceRemoved(id) }
+        }.also { getSystemService(InputManager::class.java).registerInputDeviceListener(it, null) }
 
         surface = SurfaceView(this).apply {
             holder.addCallback(this@GameActivity)
@@ -146,11 +153,16 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 if (backArmed) leave() else { backArmed = true; controls = true }
             }
         })
+        GameNet.hold(this)
         lifecycleScope.launch {
-            // Wi-Fi for the native sockets too: the whole process uses it while the stream runs.
-            val net = GameNet.acquire(this@GameActivity)
-            if (net != null) getSystemService(ConnectivityManager::class.java).bindProcessToNetwork(net)
-            else status = "没有 Wi-Fi：手表要和电脑在同一个网络"
+            // Wi-Fi for the native sockets too. This activity runs in a process of its own (":game"), so binding the
+            // process touches nothing else of the app (its gateway and Tailscale connections live in the main one).
+            val net = GameNet.await()
+            if (net != null) {
+                val cm = getSystemService(ConnectivityManager::class.java)
+                boundBefore = cm.boundNetworkForProcess
+                bound = cm.bindProcessToNetwork(net)
+            } else status = "没有 Wi-Fi：手表要和电脑在同一个网络"
             while (true) { pads.tick(); delay(100) }
         }
     }
@@ -205,13 +217,17 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     // ---- surface ---------------------------------------------------------------------------------------------------
     override fun surfaceCreated(holder: SurfaceHolder) {}
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        if (started || stopped) return
+        if (started || stopped || isFinishing) return
         started = true
         decoder.setRenderTarget(holder)
         conn.start(AndroidAudioRenderer(this, false), decoder, this)
     }
     override fun surfaceDestroyed(holder: SurfaceHolder) { stopStream() }
 
+    /**
+     * The one way a stream ends (left, failed, cut off): every key and button let go of, the decoder told, and the
+     * connection stopped — also one still starting, which then never reaches the native side (NvConnection.stop).
+     */
     private fun stopStream() {
         if (stopped) return
         stopped = true
@@ -231,7 +247,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     override fun onDestroy() {
         super.onDestroy()
         stopStream()
-        getSystemService(ConnectivityManager::class.java).bindProcessToNetwork(null)
+        deviceListener?.let { getSystemService(InputManager::class.java).unregisterInputDeviceListener(it) }
+        deviceListener = null
+        if (bound) getSystemService(ConnectivityManager::class.java).bindProcessToNetwork(boundBefore)
         GameNet.release(this)
     }
 
@@ -239,7 +257,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     override fun stageStarting(stage: String) { runOnUiThread { status = "连接中…" } }
     override fun stageComplete(stage: String) {}
     override fun stageFailed(stage: String, portFlags: Int, errorCode: Int) {
-        runOnUiThread { status = "连不上电脑（$stage）"; stopped = true }
+        runOnUiThread { status = "连不上电脑（$stage）"; stopStream() }
     }
     override fun connectionStarted() {
         runOnUiThread {
@@ -252,7 +270,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     override fun connectionTerminated(errorCode: Int) {
         runOnUiThread {
             if (errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) leave()
-            else { status = "串流中断（$errorCode）"; stopped = true }
+            else { status = "串流中断（$errorCode）"; stopStream() }
         }
     }
     override fun connectionStatusUpdate(connectionStatus: Int) {
@@ -285,10 +303,11 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     companion object {
         const val EXTRA_HOST = "host"; const val EXTRA_HTTPS_PORT = "httpsPort"; const val EXTRA_APP_ID = "appId"
         const val EXTRA_APP_NAME = "appName"; const val EXTRA_WIDTH = "width"; const val EXTRA_HEIGHT = "height"
-        const val EXTRA_BITRATE = "bitrate"
+        const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"
 
         fun start(ctx: Context, host: String, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int) {
-            ctx.startActivity(Intent(ctx, GameActivity::class.java)
+            val cert = GameClient(ctx).serverCert ?: return
+            ctx.startActivity(Intent(ctx, GameActivity::class.java).putExtra(EXTRA_CERT, cert.encoded)
                 .putExtra(EXTRA_HOST, host).putExtra(EXTRA_HTTPS_PORT, httpsPort)
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
                 .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate))
