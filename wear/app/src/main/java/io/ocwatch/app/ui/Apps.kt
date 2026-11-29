@@ -199,10 +199,12 @@ fun AppsScreen(sessionId: String) {
             .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
 
         fun startGame(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, quality.width, quality.height, quality.kbps)
+        // The PC's desktop (an app that takes no NVIDIA card): sharp enough to read when zoomed in on the watch.
+        fun startDesktop(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, 1920, 1080, 10000, desktop = true)
         fun tapGame(g: NvApp) {
             if (launching?.isActive == true) return
             val takesGpu = GameHub.gpuApps?.contains(g.appName) ?: true
-            if (!takesGpu) { armed = null; startGame(g); return }
+            if (!takesGpu) { armed = null; startDesktop(g); return }
             // A game that takes the NVIDIA cards starts without asking only when the PC says, right now, that they
             // are already given to games; otherwise a second tap, which tells the PC (its launch script refuses
             // without it: the local models never stop unasked). Tied to this screen: leaving cancels it.

@@ -88,6 +88,11 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var fill by mutableStateOf(true)
     private var backArmed by mutableStateOf(false)
     private var deviceListener: InputManager.InputDeviceListener? = null
+    /** The whole desktop (zoom, pan, pointer on the watch) rather than a game (controller, picture fitted). */
+    private var desktop: Desktop? = null
+    private var ctrlHeld = false
+    private var typing = false                  // the watch's keyboard is open over the stream: not a reason to end it
+    private var zoomed by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -131,6 +136,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         conn = NvConnection(applicationContext, ComputerDetails.AddressTuple(GameNet.LOOPBACK, 47989), intent.getIntExtra(EXTRA_HTTPS_PORT, 47984),
             GameClient.UNIQUE_ID, config, client.crypto, cert)
         pads = Pads(conn) { runOnUiThread { leave() } }
+        if (intent.getBooleanExtra(EXTRA_DESKTOP, false)) desktop = Desktop(conn, prefs.width, prefs.height).also { d ->
+            d.onChange = { d.applyTo(surface); zoomed = d.zoom > 1.01f }
+        }
         deviceListener = object : InputManager.InputDeviceListener {
             override fun onInputDeviceAdded(id: Int) {}
             override fun onInputDeviceChanged(id: Int) {}
@@ -140,7 +148,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         surface = SurfaceView(this).apply {
             holder.addCallback(this@GameActivity)
             // A mouse paired with the watch is held by the stream (relative moves, like a game expects).
-            setOnCapturedPointerListener { _, e -> pads.captured(e) }
+            setOnCapturedPointerListener { _, e -> desktop?.mouse(e, ctrlHeld) ?: pads.captured(e) }
             isFocusable = true
             isFocusableInTouchMode = true
         }
@@ -162,22 +170,52 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
     @Composable
     private fun Screen() {
-        Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) {
+        val dk = desktop
+        // A game: a tap shows the controls, a long press the numbers. The desktop: the screen is the PC's (tap,
+        // long press, drag, two fingers), and the controls are behind the small handle at 12 o'clock.
+        val touch = if (dk == null) Modifier.pointerInput(Unit) {
             detectTapGestures(onTap = { controls = !controls; backArmed = false }, onLongPress = { showStats = !showStats })
-        }, contentAlignment = Alignment.Center) {
+        } else Modifier
+        Box(Modifier.fillMaxSize().background(Color.Black).then(touch), contentAlignment = Alignment.Center) {
             val d = resources.displayMetrics.widthPixels.toFloat()
             val aspect = prefs.width.toFloat() / prefs.height
             // Fill: the picture as wide as the dial (its corners fall outside the round screen); fit: all of it
-            // inside the circle (its diagonal = the dial's diameter).
-            val w = if (fill) d else d * cos(atan2(1f, aspect))
+            // inside the circle (its diagonal = the dial's diameter). The desktop always starts filled, then zooms.
+            val w = if (fill || dk != null) d else d * cos(atan2(1f, aspect))
             val h = w / aspect
             val density = resources.displayMetrics.density
             AndroidView({ FrameLayout(it).apply { addView(surface) } },
                 Modifier.size((w / density).dp, (h / density).dp))
+            if (dk != null) {
+                dk.baseW = w; dk.baseH = h; dk.cx = d / 2f; dk.cy = resources.displayMetrics.heightPixels / 2f
+                // The whole screen takes the touches (also outside the picture), as the desktop's.
+                AndroidView({ c -> View(c).apply { setOnTouchListener { v, e -> dk.touch(v, e) } } }, Modifier.fillMaxSize())
+                val typeText = io.ocwatch.app.ui.rememberTextInput(raw = true) { t -> typing = false; conn.sendUtf8Text(t) }
+                // The handle: a small pill at 12 o'clock, out of the way of the desktop.
+                Box(Modifier.align(Alignment.TopCenter).padding(top = 6.dp).size(34.dp, 18.dp).clip(CircleShape).background(Color(0x99202024))
+                    .clickable(onClickLabel = "控制") { controls = !controls; backArmed = false }, contentAlignment = Alignment.Center) {
+                    Icon(Ic.More, "控制", Modifier.size(14.dp), tint = Color(0xCCFFFFFF))
+                }
+                AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut()) {
+                    LaunchedEffect(controls, backArmed) { delay(if (backArmed) 2500 else 4000); controls = false; backArmed = false }
+                    Column(Modifier.fillMaxSize().background(Color(0x66000000)), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Round(Ic.Keyboard, "键盘") { controls = false; typing = true; typeText("输入到电脑", null) }
+                            Round(Ic.Shrink, "复位", enabled = zoomed) { dk.reset() }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Round(Ic.Gauge, "统计") { showStats = !showStats }
+                            Round(Ic.Close, "退出", Color(0xFF4A1F24), Color(0xFFE06C75)) { leave() }
+                        }
+                        if (backArmed) { Spacer(Modifier.height(8.dp)); Text("再按一次返回键退出", color = Color(0xFFB8B0A6), fontSize = 11.sp) }
+                    }
+                }
+            }
             if (status.isNotEmpty()) Text(status, color = Color(0xFFE8E2DA), fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(30.dp))
             if (showStats && stats.isNotEmpty()) Text(stats, color = Color(0xCCFFFFFF), fontSize = 9.sp, textAlign = TextAlign.Center,
                 lineHeight = 11.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp).background(Color(0x99000000)).padding(4.dp))
-            AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut()) {
+            if (dk == null) AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut()) {
                 LaunchedEffect(controls, backArmed) { delay(if (backArmed) 2500 else 3500); controls = false; backArmed = false }
                 Column(Modifier.fillMaxSize().background(Color(0x66000000)), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -192,9 +230,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     }
 
     @Composable
-    private fun Round(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, bg: Color = Color(0xCC2A2A30), tint: Color = Color.White, onClick: () -> Unit) {
-        Box(Modifier.size(46.dp).clip(CircleShape).background(bg).clickable(onClickLabel = label) { onClick() }, contentAlignment = Alignment.Center) {
-            Icon(icon, label, Modifier.size(22.dp), tint = tint)
+    private fun Round(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, bg: Color = Color(0xCC2A2A30), tint: Color = Color.White, enabled: Boolean = true, onClick: () -> Unit) {
+        Box(Modifier.size(46.dp).clip(CircleShape).background(bg).clickable(enabled = enabled, onClickLabel = label) { onClick() }, contentAlignment = Alignment.Center) {
+            Icon(icon, label, Modifier.size(22.dp), tint = if (enabled) tint else tint.copy(alpha = 0.3f))
         }
     }
 
@@ -204,8 +242,29 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     }
 
     // ---- input: everything from a paired device goes to the PC; the watch's own buttons and touch stay here --------
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean = (started && pads.key(event)) || super.dispatchKeyEvent(event)
-    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean = (started && pads.motion(ev)) || super.dispatchGenericMotionEvent(ev)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Ctrl is the PC's too (Ctrl+C), and also turns the mouse into the view's zoom and pan on the desktop.
+        if (event.keyCode == KeyEvent.KEYCODE_CTRL_LEFT || event.keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) ctrlHeld = event.action == KeyEvent.ACTION_DOWN
+        return (started && pads.key(event)) || super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        val dk = desktop
+        if (started && dk != null) {
+            // The bezel or crown zooms the desktop around the pointer.
+            if (ev.isFromSource(android.view.InputDevice.SOURCE_ROTARY_ENCODER) && ev.actionMasked == MotionEvent.ACTION_SCROLL) {
+                val r = -ev.getAxisValue(MotionEvent.AXIS_SCROLL)
+                if (r != 0f) dk.zoomAtPointer(if (r > 0) 1.15f else 1 / 1.15f)
+                return true
+            }
+            // A mouse the stream does not hold (capture refused): its wheel, and its pointer where it hovers.
+            if (ev.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) {
+                if (ev.actionMasked == MotionEvent.ACTION_SCROLL) return dk.mouse(ev, ctrlHeld)
+                if (ev.actionMasked == MotionEvent.ACTION_HOVER_MOVE) { dk.pointTo(ev.x, ev.y); return true }
+            }
+        }
+        return (started && pads.motion(ev)) || super.dispatchGenericMotionEvent(ev)
+    }
 
     // ---- surface ---------------------------------------------------------------------------------------------------
     override fun surfaceCreated(holder: SurfaceHolder) {}
@@ -226,16 +285,23 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         stopped = true
         if (started) {
             runCatching { pads.releaseAll() }
+            runCatching { desktop?.releaseAll() }
             decoder.prepareForStop()
             conn.cancel()      // at once: nothing more goes to the PC
             Thread { runCatching { conn.stop() } }.start()   // the native teardown may block: off the main thread
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        typing = false   // back from the watch's keyboard (typed or not)
+    }
+
     override fun onStop() {
         super.onStop()
-        // Out of sight (another app, the watch face): the stream ends rather than running for nobody.
-        if (!isChangingConfigurations) leave()
+        // Out of sight (another app, the watch face): the stream ends rather than running for nobody — except under
+        // the watch's own keyboard, opened from the stream to type into the PC.
+        if (!isChangingConfigurations && !typing) leave()
     }
 
     override fun onDestroy() {
@@ -301,12 +367,12 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         const val EXTRA_HTTPS_PORT = "httpsPort"; const val EXTRA_APP_ID = "appId"
         const val EXTRA_APP_NAME = "appName"; const val EXTRA_WIDTH = "width"; const val EXTRA_HEIGHT = "height"
         const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"
-        const val EXTRA_TARGET = "target"; const val EXTRA_PLAIN = "plain"
+        const val EXTRA_TARGET = "target"; const val EXTRA_PLAIN = "plain"; const val EXTRA_DESKTOP = "desktop"
 
-        fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int) {
+        fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false) {
             val cert = GameClient(ctx).serverCert ?: return
             ctx.startActivity(Intent(ctx, GameActivity::class.java).putExtra(EXTRA_CERT, cert.encoded)
-                .putExtra(EXTRA_TARGET, target).putExtra(EXTRA_PLAIN, plain).putExtra(EXTRA_HTTPS_PORT, httpsPort)
+                .putExtra(EXTRA_TARGET, target).putExtra(EXTRA_PLAIN, plain).putExtra(EXTRA_DESKTOP, desktop).putExtra(EXTRA_HTTPS_PORT, httpsPort)
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
                 .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate))
         }
