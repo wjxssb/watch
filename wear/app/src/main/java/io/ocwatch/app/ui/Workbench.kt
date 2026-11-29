@@ -785,8 +785,6 @@ fun AppsScreen(sessionId: String) {
     val nav = LocalNav.current
     var filter by remember { mutableStateOf("") }
     val search = rememberTextInput { filter = it }
-    /** Apps being opened right now (by desktop id). */
-    val opening = remember { java.util.Collections.synchronizedSet(HashSet<String>()) }
     Loaded("apps", "应用", load = {
         store.api.rpc(WB, "applications", jsonOf()).arr.mapNotNull { it.obj }.map { a -> Triple(a, decodeIcon(a["icon"].obj), a["running"].bool) }
     }) { all, _ ->
@@ -811,8 +809,8 @@ fun AppsScreen(sessionId: String) {
         fun open(a: JsonObject) {
             // A second tap while the first is still opening is the same open (never two windows of one app).
             val id = a["id"].text
-            if (!opening.add(id)) return
-            openApp(a).invokeOnCompletion { opening.remove(id) }
+            if (!openingApps.add(id)) return
+            openApp(a).invokeOnCompletion { openingApps.remove(id) }
         }
         ListScreen { ctx ->
             item { Heading("应用", sub = if (filter.isEmpty()) "在电脑的代理屏幕上打开，画面传到手表" else "筛选：$filter", modifier = morph(ctx.spec)) }
@@ -843,6 +841,9 @@ fun AppsScreen(sessionId: String) {
 // ------------------------------------------------------------- live windows
 
 /** A web page the watch opens: desktop-sized window, page at 80 % (see WebScreen). */
+/** Apps being opened right now (by desktop id), for as long as the app runs: leaving the list does not forget them. */
+private val openingApps: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet<String>())
+
 private const val APP_WIDTH = 1600
 private const val APP_HEIGHT = 1000
 private const val WEB_WIDTH = 1280

@@ -576,7 +576,13 @@ export class Live {
         },
       )
       this.audio = { enc, tap }
-      tap.start()
+      try {
+        tap.start()
+      } catch (err) {
+        // No recorder (pw-record missing, no process to be had): nothing of this sound is left running.
+        this.stopAudio()
+        return this.text({ type: "error", what: "audio", error: `录音开不起来：${String(err).slice(0, 160)}` })
+      }
       let n = 0
       const packets = new OggPackets((p) => {
         if (this.audio?.enc !== enc || this.ended) return
