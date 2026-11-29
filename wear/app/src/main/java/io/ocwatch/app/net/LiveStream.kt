@@ -316,12 +316,13 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
 
         fun setSurface(s: Surface?) {
             val done = java.util.concurrent.CountDownLatch(1)
-            h.post {
+            val posted = h.post {
                 if (s !== surface) { stopCodec(); surface = s }
                 done.countDown()
             }
-            // Going away: wait (briefly) until the decoder no longer draws into the old surface.
-            if (s == null) done.await(1, java.util.concurrent.TimeUnit.SECONDS)
+            // Going away: wait (briefly) until the decoder no longer draws into the old surface. A stream already
+            // closed has no decoder thread left (nothing draws, nothing to wait for).
+            if (s == null && posted) done.await(1, java.util.concurrent.TimeUnit.SECONDS)
         }
 
         /** A new connection: its streams are new, so is the decoder's. */

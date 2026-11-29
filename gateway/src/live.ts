@@ -23,7 +23,7 @@
 // that is not, from the window itself (whole even when covered).
 
 import type { ServerWebSocket, Subprocess } from "bun"
-import { readFileSync, readdirSync, statSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { feedCall } from "./docs"
 
@@ -243,6 +243,9 @@ function cardOf(c: any): Card | undefined {
 }
 
 const even = (n: number) => Math.max(16, Math.round(n / 2) * 2)
+
+/** ffmpeg dies with the gateway (also one started by hand and killed): it writes to no pipe that would tell it. */
+const WITH_PARENT = existsSync("/usr/bin/setpriv") ? ["/usr/bin/setpriv", "--pdeathsig", "KILL"] : []
 
 export class Live {
   private card?: Card
@@ -465,7 +468,7 @@ export class Live {
       }
       if (token !== this.videoToken || this.ended) return udp.close()
       const args = [
-        "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
+        ...WITH_PARENT, "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
         "-f", "x11grab", "-draw_mouse", "0", "-framerate", String(fps), ...input,
         "-vf", filters.join(","), "-fps_mode", "vfr",
         "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-profile:v", "main",
@@ -526,7 +529,7 @@ export class Live {
   private startAudio() {
     if (this.audio || this.ended) return
     const args = [
-      "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
+      ...WITH_PARENT, "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
       "-f", "pulse", "-server", pulseServer(), "-name", "opencode-watch", "-fragment_size", "3840", "-i", "auto_null.monitor",
       // Mono at 40 kb/s in 40 ms frames: clear on a watch speaker or earbuds, 25 messages a second.
       "-ac", "1", "-c:a", "libopus", "-b:a", "40k", "-vbr", "on", "-application", "audio", "-frame_duration", "40",
