@@ -1787,7 +1787,11 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
         WindowClipboard.armed = null
         onDispose { if (WindowClipboard.session == session) WindowClipboard.session = 0L; WindowClipboard.armed = null }
     }
+
+    /** Pressed in a pad that is gone, or for a window that is no longer behind the card: not done (its keys were for that one). */
+    fun stale() = WindowClipboard.session != session
     fun key(k: String) = KeyQueue.send(store.scope) {
+        if (stale()) { note = "窗口已经变了，按键没有发出"; return@send }
         runCatching { app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to k)) }.onFailure { note = store.describe(it) }
     }
     /** The window's clipboard: its text, and whether the PC cut it (over a million characters: its length unknown). */
@@ -1802,6 +1806,7 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
         WindowClipboard.pending++
         KeyQueue.send(work, dropped = { WindowClipboard.pending-- }) {
             try {
+                if (stale()) { KeyQueue.abandon(); note = "窗口已经变了，没有复制"; return@send }
                 // The program's own copy (its key: a terminal's is Ctrl+Shift+C), seen by its clipboard changing. The
                 // clipboard is only read, never written: nothing of the PC's clipboard is ever overwritten here.
                 val before = clip().first
@@ -1843,6 +1848,7 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
             val own = picked ?: WindowClipboard.text
             try {
                 runCatching {
+                    if (stale()) { note = "窗口已经变了，没有粘贴"; return@runCatching }
                     // Decided when its turn comes, with the very text that would go in (nothing copied on the watch:
                     // what is on the PC's clipboard, read for this): several lines into a terminal may run as they
                     // arrive (a shell without bracketed paste), so that text goes only on a second tap within 3 s.
