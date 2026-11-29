@@ -1214,7 +1214,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         modifier = Modifier.size(1.dp),
     )
     if (keys) {
-        KeyPad(cardId = cardId, program = program, title = title, onClose = { keys = false }, act = { act(it) })
+        KeyPad(cardId = cardId, program = program, title = title, window = live.window, onClose = { keys = false }, act = { act(it) })
         return
     }
     if (menu) {
@@ -1690,8 +1690,10 @@ object WindowClipboard {
     var pending by androidx.compose.runtime.mutableIntStateOf(0)
     val busy: Boolean get() = pending > 0
     /** A paste of several lines into a terminal waiting for its second tap: when, of exactly what, into which window. */
-    data class Armed(val at: Long, val text: String, val card: String)
+    data class Armed(val at: Long, val text: String, val session: Long)
     var armed: Armed? = null
+    /** The key pad open now (one opening of it, for one window behind one card): 0 when none is. */
+    @Volatile var session = 0L
     private var store: android.content.SharedPreferences? = null
     private const val MOST = 30
     private const val LONGEST = 100_000
@@ -1765,7 +1767,7 @@ private val TERMINALS = listOf("terminal", "终端", "kitty", "alacritty", "kons
  * in a terminal, an editor or a page), also into another window than the one it came from.
  */
 @Composable
-private fun KeyPad(cardId: String, program: String, title: String, onClose: () -> Unit, act: (JsonObject) -> Unit) {
+private fun KeyPad(cardId: String, program: String, title: String, window: Long, onClose: () -> Unit, act: (JsonObject) -> Unit) {
     val app = LocalApp.current
     val store = app.store
     // A terminal is known by its program (what the PC says runs it), never by a page or document title that happens to
@@ -1777,8 +1779,14 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
     remember { WindowClipboard.load(ctx); 0 }
     var page by remember { mutableStateOf("keys") }
     BackHandler(enabled = page == "clips") { page = "keys" }
-    // A confirmation asked here is for this window while its pad is open: gone when the pad closes.
-    DisposableEffect(cardId) { onDispose { if (WindowClipboard.armed?.card == cardId) WindowClipboard.armed = null } }
+    // This opening of the pad, for the window behind the card now: a confirmation belongs to it alone, and is void once the
+    // pad closes or another window takes the card's place (a paste still queued then neither sets nor uses one).
+    val session = remember(cardId, window) { System.nanoTime() }
+    DisposableEffect(session) {
+        WindowClipboard.session = session
+        WindowClipboard.armed = null
+        onDispose { if (WindowClipboard.session == session) WindowClipboard.session = 0L; WindowClipboard.armed = null }
+    }
     fun key(k: String) = KeyQueue.send(store.scope) {
         runCatching { app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to k)) }.onFailure { note = store.describe(it) }
     }
@@ -1844,10 +1852,12 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                     if (fromPc && cut) { note = "电脑剪贴板太长或没读全，没有粘贴"; return@runCatching }
                     if (fromPc && text.isEmpty()) { note = "剪贴板是空的"; return@runCatching }
                     if (terminal && text.any { it == '\n' || it == '\r' }) {
+                        // The pad it was pressed in is gone (or now shows another window): nothing goes, nothing is armed.
+                        if (WindowClipboard.session != session) { note = "窗口已经变了，没有粘贴"; return@runCatching }
                         val a = WindowClipboard.armed
                         val now = android.os.SystemClock.uptimeMillis()
-                        if (a == null || a.text != text || a.card != cardId || now - a.at > 3000) {
-                            WindowClipboard.armed = WindowClipboard.Armed(now, text, cardId)
+                        if (a == null || a.text != text || a.session != session || now - a.at > 3000) {
+                            WindowClipboard.armed = WindowClipboard.Armed(now, text, session)
                             note = "多行内容：终端可能逐行执行，再点一次粘贴"
                             return@runCatching
                         }

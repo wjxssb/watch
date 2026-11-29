@@ -376,8 +376,8 @@ export class Live {
         }
         const before = this.card
         this.card = c
-        if (!before || before.size[0] !== c.size[0] || before.size[1] !== c.size[1] || before.title !== c.title || before.url !== c.url || before.program !== c.program) {
-          this.text({ type: "card", size: c.size, title: c.title, program: c.program, ...(c.url ? { url: c.url } : {}) })
+        if (!before || before.size[0] !== c.size[0] || before.size[1] !== c.size[1] || before.title !== c.title || before.url !== c.url || before.program !== c.program || before.xid !== c.xid) {
+          this.text({ type: "card", size: c.size, title: c.title, program: c.program, window: c.xid, ...(c.url ? { url: c.url } : {}) })
         }
         if (!before && this.wantAudio && !this.audio) this.startAudio()
         // Another window (or kind) under this card: its sound is found again, never the old window's kept.
