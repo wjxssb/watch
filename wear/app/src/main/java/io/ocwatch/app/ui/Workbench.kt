@@ -1097,7 +1097,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                             if (pressed.size > 1 && !held) {
                                 // Moving the view: a click still waiting (from a tap just before) is dropped, not sent to
                                 // whatever ends up under that spot.
-                                if (!multi) { pendingClick?.cancel(); pendingClick = null }
+                                if (!multi) { pendingClick?.cancel(); pendingClick = null; lastTapAt = 0L }
                                 multi = true
                                 val z = event.calculateZoom()
                                 val c = event.calculateCentroid(useCurrent = true)
@@ -1108,7 +1108,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                 val ch = pressed[0]
                                 val d = ch.position - ch.previousPosition
                                 travel += d
-                                if (!moved && travel.getDistance() > slop) { moved = true; if (!held) { pendingClick?.cancel(); pendingClick = null } }
+                                if (!moved && travel.getDistance() > slop) { moved = true; if (!held) { pendingClick?.cancel(); pendingClick = null; lastTapAt = 0L } }
                                 if (held) {
                                     // Drawing the drag's way, a point every few pixels (the program gets all of them at the end).
                                     if (path.isEmpty() || (ch.position - path.last()).getDistance() > 6f) { path.add(ch.position); if (path.size <= 400) dragPath = path.toList() }

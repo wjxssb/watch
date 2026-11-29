@@ -189,9 +189,11 @@ fun CommandsScreen(draft: Draft) {
     val nav = LocalNav.current
     var filter by remember { mutableStateOf("") }
     val search = rememberTextInput { filter = it }
-    Loaded("commands", "命令", load = {
-        val cmds = store.api.data("/api/command").arr.mapNotNull { it.obj }
-        val skills = runCatching { store.api.data("/api/skill").arr.mapNotNull { it.obj } }.getOrDefault(emptyList())
+    // The conversation's own workspace (asked of the PC if need be; an error rather than another project's commands).
+    Loaded("commands:${draft.sessionId}:${draft.directory}", "命令", load = {
+        val loc = store.api.loc(pickerDir(store, draft.sessionId, draft))
+        val cmds = store.api.data("/api/command", loc).arr.mapNotNull { it.obj }
+        val skills = runCatching { store.api.data("/api/skill", loc).arr.mapNotNull { it.obj } }.getOrDefault(emptyList())
         cmds to skills
     }) { (cmds, skills), _ ->
         val c = cmds.filter { filter.isEmpty() || it["name"].text.contains(filter, true) || it["description"].text.contains(filter, true) }
