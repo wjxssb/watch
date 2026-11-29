@@ -303,12 +303,7 @@ fun DocScreen(d: JsonObject) {
                 RoundAction(Ic.Search, size = 34.dp, label = "查找") { find("在文档里找", null) }
                 RoundAction(Ic.Forward, size = 34.dp, label = if (slides) "跳到" else "跳页") { jump("页码 1–$pages", null) }
                 RoundAction(Ic.Text, size = 34.dp, label = "文字") { nav.go("docText", DocFind(path, digest, pages.toString())) }
-                RoundAction(Ic.Chat, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) {
-                    val a = ComposeArgs(null)
-                    a.draft.files.add(path)
-                    a.draft.directory = path.substringBeforeLast('/')
-                    nav.go("compose", a)
-                }
+                RoundAction(Ic.Chat, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) { askAbout(nav, path) }
             }
         }
         items(pages, key = { "p$it" }) { i ->
@@ -321,6 +316,21 @@ fun DocScreen(d: JsonObject) {
 }
 
 class DocFind(val path: String, val digest: String, val query: String)
+
+/** A file's name as the wearer knows it (attachments saved from messages carry a digest prefix on the PC). */
+fun displayName(path: String): String = path.substringAfterLast('/').replace(Regex("^[0-9a-f]{24}-"), "")
+
+/**
+ * "问它" on a file: the file goes into the unsent new-conversation draft (kept like any other draft). That
+ * draft's folder becomes the file's only while it holds nothing else, so a draft already in progress keeps its own.
+ */
+fun askAbout(nav: Nav, path: String) {
+    val a = Drafts.forSession(null)
+    // A file saved from a message lives in the watch cache, which is no place to work in.
+    if (a.isEmpty() && !path.contains("/.cache/opencode-watch/")) a.draft.directory = path.substringBeforeLast('/')
+    if (path !in a.draft.files) a.draft.files.add(path)
+    nav.go("compose", a)
+}
 
 /** Rebuilds running text from the words of a page and where they sit on it. */
 private fun flowWords(words: List<JsonObject>): String {
@@ -438,11 +448,7 @@ private fun WbTextScreen(d: JsonObject) {
     val blocks = remember(text, markdown) { if (markdown) markdownBlocks(text) else emptyList() }
     val chunks = remember(text, markdown) { if (markdown) emptyList() else text.lines().chunked(12).map { it.joinToString("\n") } }
     androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { t -> openLink(app, nav, t, dir) }) {
-        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = {
-            val a = ComposeArgs(null)
-            a.draft.files.add(path); a.draft.directory = dir
-            nav.go("compose", a)
-        }) { ctx ->
+        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = { askAbout(nav, path) }) { ctx ->
             item { Heading(d["name"].text, sub = shortPath(dir) + " · " + humanBytes(d["bytes"].long), modifier = morph(ctx.spec)) }
             if (markdown) markdownItems("f", blocks, ctx)
             else items(chunks.size, key = { "c$it" }) { i -> CodeBlock(chunks[i], if (i == 0) lang else lang, reading(ctx), piece = if (chunks.size == 1) 0 else if (i == 0) 1 else if (i == chunks.lastIndex) 3 else 2) }

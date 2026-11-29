@@ -60,6 +60,17 @@ class Draft {
 
 class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: Boolean = false) {
     val draft = Draft().also { it.text = initial; it.shell = shell }
+    /** When it was started, in order: a failed send is reconciled into the newest draft, whatever finished first. */
+    val created = order.incrementAndGet()
+
+    /** What this message's mode cannot carry: a shell command takes only its text, a slash command no skills. */
+    fun blocked(): String? = when {
+        draft.shell && (draft.quotes.isNotEmpty() || draft.files.isNotEmpty() || draft.agents.isNotEmpty() || draft.skills.isNotEmpty()) -> "命令模式不带引用和附件"
+        draft.command != null && draft.skills.isNotEmpty() -> "命令不带技能"
+        else -> null
+    }
+
+    companion object { private val order = java.util.concurrent.atomic.AtomicLong() }
     var prompted = false
     /** Set once it went out: a later "问问" then starts a new message instead of adding to this one. */
     var sent by mutableStateOf(false)
@@ -102,10 +113,14 @@ object Drafts {
      * switches to the newer draft, which shows the whole result, mode included, before anything is sent again.
      */
     @Synchronized
-    fun restore(a: ComposeArgs) {
-        val key = a.sessionId ?: ""
-        val newer = map[key]
-        if (newer == null || newer === a) { map[key] = a; return }
+    fun restore(failed: ComposeArgs) {
+        val key = failed.sessionId ?: ""
+        val current = map[key]
+        if (current == null || current === failed) { map[key] = failed; return }
+        // Into whichever was started later (sends can fail out of order); the earlier one is folded in ahead of it.
+        val newer = if (current.created > failed.created) current else failed
+        val a = if (newer === current) failed else current
+        map[key] = newer
         val o = a.draft; val n = newer.draft
         n.text = listOf(o.text.trim(), n.text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
         n.quotes.addAll(0, o.quotes)
@@ -147,7 +162,7 @@ fun ComposeScreen(args: ComposeArgs) {
         val quoted = if (d.shell) "" else quotesToText(d.quotes)
         val body = if (quoted.isEmpty()) typed else if (typed.isEmpty()) quoted else "$quoted\n\n$typed"
         if (body.isEmpty() && d.command == null && d.skills.isEmpty() && d.files.isEmpty()) return
-        if (d.shell && d.quotes.isNotEmpty()) return // a shell command carries no quotes: shown, never silently dropped
+        if (args.blocked() != null) return // never send while something shown would be left out
         args.sending = true
         Drafts.detach(args) // frozen: quotes gathered from now on start a new message
         // Everything sent is read now, once: the request does not depend on what happens on screen meanwhile.
@@ -198,7 +213,7 @@ fun ComposeScreen(args: ComposeArgs) {
         }
     }
 
-    val canSend = !sending && !(d.shell && d.quotes.isNotEmpty()) &&
+    val canSend = !sending && args.blocked() == null &&
         (d.text.isNotBlank() || d.command != null || d.skills.isNotEmpty() || (!d.shell && (d.files.isNotEmpty() || d.quotes.isNotEmpty())))
     androidx.compose.runtime.DisposableEffect(args) {
         args.onScreen = true
@@ -239,7 +254,7 @@ fun ComposeScreen(args: ComposeArgs) {
                         ) {
                             Icon(if (f.endsWith(".pdf", true)) Ic.Book else Ic.File, null, Modifier.size(11.dp), tint = if (f.endsWith(".pdf", true)) T.c.red else T.c.blue)
                             Spacer(Modifier.width(4.dp))
-                            Text(f.substringAfterLast('/'), style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 80.dp))
+                            Text(displayName(f), style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 80.dp))
                         }
                     }
                     val tags = listOfNotNull(d.command?.let { "/$it" }) + d.agents.map { "@$it" } + d.skills.map { it.second }
@@ -259,7 +274,7 @@ fun ComposeScreen(args: ComposeArgs) {
                 Chip(Ic.Sliders, "选项", active = d.shell || d.command != null || (busy && d.delivery == "queue")) { if (!sending) nav.go("composeMore", ComposeMore(args) { send(it) }) }
             }
             val hint = when {
-                d.shell && d.quotes.isNotEmpty() -> "命令模式不带引用"
+                args.blocked() != null -> args.blocked()!!
                 d.shell -> "命令模式"
                 busy -> if (d.delivery == "queue") "排队：这一轮结束后处理" else "立即插入当前这一轮"
                 sid == null -> listOfNotNull(shortPath(d.directory).ifEmpty { "~" }, d.model?.second, d.agent).joinToString(" · ")
