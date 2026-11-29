@@ -250,6 +250,7 @@ fun SessionScreen(sessionId: String) {
 
     val title = info?.title?.ifEmpty { "新会话" } ?: "会话"
     val linkBase = info?.directory?.ifEmpty { null }
+    QuoteSource("这段对话")
     androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { target -> openLink(app, nav, target, linkBase) }) {
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ScreenScaffold(
@@ -496,7 +497,9 @@ private fun UserBubble(msg: Msg, onClick: () -> Unit) {
         ) {
             // A long instruction is folded: the transcript is for reading the answer; tap to see all of it.
             // Links and file paths in it open like links in the answer.
-            val text = j["text"].text
+            // Quoted passages show as small cards above the wearer's own words.
+            val (quotes, text) = remember(j) { splitQuotes(j["text"].text) }
+            for (q in quotes.take(3)) QuoteCard(q, Modifier.padding(bottom = 4.dp))
             if (text.isNotBlank()) {
                 val styled = remember(text, colors) { linkifiedText(text, colors) { links(it) } }
                 Text(styled, style = T.t.body, color = T.c.text, maxLines = 7, overflow = TextOverflow.Ellipsis)

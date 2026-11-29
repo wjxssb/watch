@@ -358,6 +358,7 @@ private fun flowWords(words: List<JsonObject>): String {
 /** A document as running text, reflowed for the dial: for reading rather than looking. */
 @Composable
 fun DocTextScreen(args: DocFind) {
+    QuoteSource("《${args.path.substringAfterLast('/')}》")
     val store = LocalApp.current.store
     val pages = args.query.toIntOrNull() ?: 1
     ListScreen { ctx ->
@@ -432,6 +433,7 @@ private fun WbTextScreen(d: JsonObject) {
     }
     LaunchedEffect(path, version) { if (kept == null) more() }
     val dir = path.substringBeforeLast('/')
+    QuoteSource("《${d["name"].text}》")
     val lang = remember(path) { languageForPath(path) }
     val blocks = remember(text, markdown) { if (markdown) markdownBlocks(text) else emptyList() }
     val chunks = remember(text, markdown) { if (markdown) emptyList() else text.lines().chunked(12).map { it.joinToString("\n") } }
@@ -693,12 +695,12 @@ fun CardCloseScreen(a: CardClose) {
             Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 IconDisc(Ic.Warn, T.c.yellow, size = 30.dp)
                 Spacer(Modifier.height(4.dp))
-                Text("${a.name} 关闭前在问你", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 14.dp))
-                Text("它弹出了确认框，所以窗口还开着", style = T.t.tiny, color = T.c.muted, textAlign = TextAlign.Center)
+                Text("${a.name} 在确认", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 14.dp))
+                
             }
         }
         item {
-            Item("只从手表上移除", sub = "程序留在电脑上继续运行，不会退出登录", icon = Ic.Eye, tint = T.c.accent, modifier = morph(ctx.spec)) {
+            Item("只从手表上移除", sub = "程序继续运行", icon = Ic.Eye, tint = T.c.accent, modifier = morph(ctx.spec)) {
                 store.act("移除") {
                     // Dismiss the question it just asked, so the program is left as it was.
                     runCatching { app.api.feed(jsonOf("op" to "key", "card" to a.id, "key" to "Escape")) }
@@ -710,14 +712,14 @@ fun CardCloseScreen(a: CardClose) {
             }
         }
         item {
-            Item("看看它问了什么", sub = "在窗口画面里自己选择", icon = Ic.Image, modifier = morph(ctx.spec)) {
+            Item("看看它问了什么", sub = null, icon = Ic.Image, modifier = morph(ctx.spec)) {
                 nav.back()
                 if (!a.fromCard) nav.go("card", a.id)
             }
         }
         item {
             Item(
-                if (confirmForce) "再点一次：结束 ${a.name}" else "结束程序", sub = "立即结束，不再询问；聊天软件会退出登录",
+                if (confirmForce) "再点一次：结束 ${a.name}" else "结束程序", sub = "会退出登录",
                 icon = Ic.Power, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec),
             ) {
                 if (!confirmForce) confirmForce = true
@@ -813,6 +815,7 @@ fun WebScreen(url: String) {
 fun WebReaderScreen(url: String) {
     val app = LocalApp.current
     val nav = LocalNav.current
+    QuoteSource(url.removePrefix("https://").removePrefix("http://").substringBefore('/'))
     Loaded("reader$url", "阅读", load = { app.api.get("/watch/web/read", mapOf("url" to url)).obj ?: JsonObject(emptyMap()) }) { r, _ ->
         val blocks = remember(r) { markdownBlocks(r["markdown"].text.ifEmpty { "（这个页面没有可读的正文）" }) }
         androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { t -> openLink(app, nav, t) }) {

@@ -117,3 +117,20 @@ class DisplayMathBlocksTest {
         org.junit.Assert.assertEquals("  \$\$x\$\$ suffix", code.text)
     }
 }
+
+class QuoteTest {
+    @Test
+    fun quotesRoundTrip() {
+        val text = quotesToText(listOf(Quote("第一行\n第二行", "这段对话"), Quote("x = 1"))) + "\n\n这是什么意思？"
+        val (quotes, rest) = splitQuotes(text)
+        org.junit.Assert.assertEquals(listOf(Quote("第一行\n第二行", "这段对话"), Quote("x = 1", "")), quotes)
+        org.junit.Assert.assertEquals("这是什么意思？", rest)
+    }
+
+    @Test
+    fun plainTextHasNoQuotes() {
+        val (quotes, rest) = splitQuotes("没有引用的消息")
+        org.junit.Assert.assertTrue(quotes.isEmpty())
+        org.junit.Assert.assertEquals("没有引用的消息", rest)
+    }
+}

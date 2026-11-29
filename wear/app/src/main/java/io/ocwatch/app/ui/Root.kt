@@ -199,7 +199,13 @@ private fun Main(app: App) {
         if (route != "home" && Routes.containsKey(route)) nav.go(route, arg)
     }
 
-    CompositionLocalProvider(LocalNav provides nav, LocalLinks provides { target -> openLink(app, nav, target, app.ui.directory.ifEmpty { null }) }) {
+    // Selecting text anywhere shows "问问 OpenCode" (instead of the system copy menu), which quotes it in a new message.
+    val askToolbar = remember { AskToolbar() }
+    CompositionLocalProvider(
+        LocalNav provides nav, LocalLinks provides { target -> openLink(app, nav, target, app.ui.directory.ifEmpty { null }) },
+        androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider provides askToolbar, LocalAskToolbar provides askToolbar,
+    ) {
+      Box(Modifier.fillMaxSize()) {
         SwipeDismissableNavHost(navController = controller, startDestination = "home/root") {
             composable("home/{k}") { Home() }
             for ((route, screen) in Routes) {
@@ -215,6 +221,12 @@ private fun Main(app: App) {
                 }
             }
         }
+        AskCapsule(askToolbar) { q ->
+            val draft = ComposeArgs(store.lastSessionId)
+            draft.draft.quotes.add(q)
+            nav.go("compose", draft)
+        }
+      }
     }
 }
 

@@ -1,5 +1,6 @@
 package io.ocwatch.app.ui
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,7 @@ class Draft {
     val files = mutableStateListOf<String>() // absolute paths
     val agents = mutableStateListOf<String>()
     val skills = mutableStateListOf<Pair<String, String>>() // id, name
+    val quotes = mutableStateListOf<Quote>() // text picked out to ask about
     var directory by mutableStateOf("")
     var model by mutableStateOf<Triple<String, String, String>?>(null) // provider, id, variant
     var agent by mutableStateOf<String?>(null)
@@ -83,7 +85,10 @@ fun ComposeScreen(args: ComposeArgs) {
 
     fun send(text: String) {
         if (sending) return
-        val body = text.trim()
+        val typed = text.trim()
+        // Quotes travel as quoted lines ahead of the wearer's words; on screen they stay small cards.
+        val quoted = if (d.shell) "" else quotesToText(d.quotes)
+        val body = if (quoted.isEmpty()) typed else if (typed.isEmpty()) quoted else "$quoted\n\n$typed"
         if (body.isEmpty() && d.command == null && d.skills.isEmpty() && d.files.isEmpty()) return
         sending = true
         store.act("发送") {
@@ -119,7 +124,7 @@ fun ComposeScreen(args: ComposeArgs) {
         }
     }
 
-    val canSend = !sending && (d.text.isNotBlank() || d.command != null || d.skills.isNotEmpty() || (!d.shell && d.files.isNotEmpty()))
+    val canSend = !sending && (d.text.isNotBlank() || d.command != null || d.skills.isNotEmpty() || (!d.shell && (d.files.isNotEmpty() || d.quotes.isNotEmpty())))
     val prompt = if (d.shell) "命令" else "对 OpenCode 说"
     // One fixed screen: the draft, three actions and Send are all reachable without scrolling.
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
@@ -133,12 +138,21 @@ fun ComposeScreen(args: ComposeArgs) {
                     .clickable { input(prompt, null) },
             ) {
                 Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 30.dp, top = 7.dp, bottom = 7.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
-                    // Attached pictures show as pictures; other attachments by name.
+                    // Quotes as small cards, attached pictures as pictures, other files as named chips: never a wall of text.
+                    for (q in d.quotes.toList()) QuoteCard(q, Modifier.padding(bottom = 3.dp)) { d.quotes.remove(q) }
                     val pictures = d.files.filter { isImageUri(it) }
                     if (pictures.isNotEmpty()) Row(Modifier.padding(bottom = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         for (pic in pictures.take(3)) RemoteImage(pic, Modifier.size(width = 44.dp, height = 32.dp).clip(RoundedCornerShape(7.dp)), size = 160, scale = androidx.compose.ui.layout.ContentScale.Crop)
                     }
-                    val tags = listOfNotNull(d.command?.let { "/$it" }) + d.files.filter { !isImageUri(it) }.map { "@" + it.substringAfterLast('/') } + d.agents.map { "@$it" } + d.skills.map { it.second }
+                    for (f in d.files.filter { !isImageUri(it) }.take(3)) Row(
+                        Modifier.padding(bottom = 3.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2A31)).padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(if (f.endsWith(".pdf", true)) Ic.Book else Ic.File, null, Modifier.size(11.dp), tint = if (f.endsWith(".pdf", true)) T.c.red else T.c.blue)
+                        Spacer(Modifier.width(4.dp))
+                        Text(f.substringAfterLast('/'), style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    val tags = listOfNotNull(d.command?.let { "/$it" }) + d.agents.map { "@$it" } + d.skills.map { it.second }
                     if (tags.isNotEmpty()) Text(tags.joinToString("  "), style = T.t.tiny, color = T.c.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (d.text.isEmpty()) Text(if (d.shell) "点按输入命令" else "点按输入", style = T.t.body, color = T.c.muted)
                     else Text((if (d.shell) "$ " else "") + d.text, style = if (d.shell) T.t.mono else T.t.body, color = T.c.text)
@@ -154,7 +168,7 @@ fun ComposeScreen(args: ComposeArgs) {
                 Chip(Ic.Sliders, "选项", active = d.shell || d.command != null || (busy && d.delivery == "queue")) { nav.go("composeMore", ComposeMore(args) { send(it) }) }
             }
             val hint = when {
-                d.shell -> "命令模式 · 直接在电脑上执行"
+                d.shell -> "命令模式"
                 busy -> if (d.delivery == "queue") "排队：这一轮结束后处理" else "立即插入当前这一轮"
                 sid == null -> listOfNotNull(shortPath(d.directory).ifEmpty { "~" }, d.model?.second, d.agent).joinToString(" · ")
                 else -> ""

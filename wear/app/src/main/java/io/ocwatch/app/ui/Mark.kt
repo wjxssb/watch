@@ -177,7 +177,7 @@ fun MarkScreen(a: MarkArgs) {
 
         // Top: what to do, until the first mark is made.
         if (marks.isEmpty() && current.isEmpty()) Text(
-            if (box) "拖动框出一块区域" else "用手指圈出要说的地方", style = T.t.tiny, color = T.c.text,
+            if (box) "框出重点" else "圈出重点", style = T.t.tiny, color = T.c.text,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 22.dp).clip(CircleShape).background(Color(0xE6151518)).padding(horizontal = 11.dp, vertical = 4.dp),
         )
         // Bottom: one slim capsule with the tools, in reach of the thumb and clear of the picture's middle.

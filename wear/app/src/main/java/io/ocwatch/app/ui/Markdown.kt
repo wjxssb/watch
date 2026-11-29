@@ -400,6 +400,8 @@ fun Markdown(text: String, modifier: Modifier = Modifier, color: Color = T.c.tex
 fun MarkdownBlock(b: MdBlock, modifier: Modifier = Modifier, color: Color = T.c.text) {
     val mc = mdColors()
     val onLink = LocalLinks.current
+    // Long-press selects; the selection offers "问问 OpenCode" (see Ask.kt).
+    androidx.compose.foundation.text.selection.SelectionContainer {
     Box(modifier.fillMaxWidth()) {
         when (b) {
             is MdBlock.Para -> Text(inlineMarkdown(b.text, mc, onLink), style = T.t.body, color = color)
@@ -433,6 +435,7 @@ fun MarkdownBlock(b: MdBlock, modifier: Modifier = Modifier, color: Color = T.c.
             is MdBlock.Table -> TableBlock(b.rows)
             MdBlock.Rule -> Box(Modifier.fillMaxWidth().padding(vertical = 3.dp).height(1.dp).background(T.c.line))
         }
+    }
     }
 }
 
@@ -539,8 +542,10 @@ fun CodeBlock(code: String, lang: String = "", modifier: Modifier = Modifier, ma
         if (lang.isNotEmpty() && lang != "math") Text(lang, style = T.t.tiny, color = T.c.faint)
         // A displayed formula is set in the text face (with the maths fallbacks), centred: the monospaced code
         // face spaces accents and arrows badly.
-        if (lang == "math") Text(styled, style = T.t.body, color = T.c.mdEmph, softWrap = true, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
-        else Text(styled, style = T.t.monoSmall, color = T.c.text, softWrap = true)
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            if (lang == "math") Text(styled, style = T.t.body, color = T.c.mdEmph, softWrap = true, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            else Text(styled, style = T.t.monoSmall, color = T.c.text, softWrap = true)
+        }
     }
 }
 
