@@ -245,7 +245,9 @@ function cardOf(c: any): Card | undefined {
 const even = (n: number) => Math.max(16, Math.round(n / 2) * 2)
 
 /** ffmpeg dies with the gateway (also one started by hand and killed): it writes to no pipe that would tell it. */
-const WITH_PARENT = existsSync("/usr/bin/setpriv") ? ["/usr/bin/setpriv", "--pdeathsig", "KILL"] : []
+/** Without it a capture could outlive the gateway: then none is started at all (said to the watch). */
+const WITH_PARENT = ["/usr/bin/setpriv", "--pdeathsig", "KILL"]
+const NO_PARENT_GUARD = "这台电脑缺少 setpriv（util-linux），无法安全地截取画面和声音"
 
 export class Live {
   private card?: Card
@@ -404,6 +406,7 @@ export class Live {
     const want = this.want
     const card = this.card
     if (!want || !card || this.ended) return
+    if (!existsSync(WITH_PARENT[0])) return this.text({ type: "error", what: "video", error: NO_PARENT_GUARD })
     const screen = agentScreen()
     if (!screen) return this.text({ type: "error", what: "video", error: "找不到代理屏幕" })
     this.stopVideo()
@@ -527,6 +530,7 @@ export class Live {
 
   private startAudio() {
     if (this.audio || this.ended) return
+    if (!existsSync(WITH_PARENT[0])) return this.text({ type: "error", what: "audio", error: NO_PARENT_GUARD })
     const args = [
       ...WITH_PARENT, "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
       "-f", "pulse", "-server", pulseServer(), "-name", "opencode-watch", "-fragment_size", "3840", "-i", "auto_null.monitor",
