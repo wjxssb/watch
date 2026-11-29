@@ -3,7 +3,7 @@
 // starts it, enters the pairing PIN the watch made up (so the wearer never types one), and switches the NVIDIA cards
 // between the local models and games (gpu-mode), which the wearer confirms on the watch first.
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { randomBytes } from "node:crypto"
 
 const HOME = process.env.HOME ?? "/home/" + (process.env.USER ?? "")
@@ -127,14 +127,19 @@ function prepare(stateDir: string, start: boolean): Promise<{ user: string; pass
 /** Written whole to a temporary file, synced, then renamed over the old one: never a half-written login. */
 function durableWrite(path: string, data: string) {
   const tmp = path + ".tmp"
+  const bytes = Buffer.from(data)
   const fd = openSync(tmp, "w", 0o600)
   try {
-    writeSync(fd, data)
+    let at = 0
+    while (at < bytes.length) at += writeSync(fd, bytes, at) // all of it, however the writes come
     fsyncSync(fd)
   } finally {
     closeSync(fd)
   }
   renameSync(tmp, path)
+  // The rename itself made durable: the folder's entry synced too (a power loss keeps either the old or the new).
+  const dir = openSync(dirname(path), "r")
+  try { fsyncSync(dir) } finally { closeSync(dir) }
 }
 
 async function ensureCredentials(stateDir: string): Promise<{ user: string; pass: string } | null> {

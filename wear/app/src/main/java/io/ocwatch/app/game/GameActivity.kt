@@ -261,7 +261,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             }
         }
         LaunchedEffect(Unit) { focus.requestFocus() }
-        androidx.activity.compose.BackHandler { if (text.isEmpty()) onDone("") else finish() }
+        // Back is decided only after the keyboard's late commit too: text by then = done, still nothing = closed.
+        androidx.activity.compose.BackHandler { finish() }
     }
 
     @Composable
