@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Performance overlay of the game stream (adapted from moonlight-android, GPL-3.0); short for the round screen. -->
+<resources>
+    <string name="perf_overlay_streamdetails">%1$s %2$.0f fps</string>
+    <string name="perf_overlay_decoder">%1$s</string>
+    <string name="perf_overlay_incomingfps">收 %1$.0f fps</string>
+    <string name="perf_overlay_renderingfps">显 %1$.0f fps</string>
+    <string name="perf_overlay_hostprocessinglatency">电脑 %1$.1f/%2$.1f/%3$.1f ms</string>
+    <string name="perf_overlay_netdrops">丢帧 %1$.1f%%</string>
+    <string name="perf_overlay_netlatency">网络 %1$d ms ±%2$d</string>
+    <string name="perf_overlay_dectime">解码 %1$.1f ms</string>
+</resources>

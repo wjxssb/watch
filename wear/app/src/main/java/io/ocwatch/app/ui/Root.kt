@@ -12,6 +12,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
 import androidx.wear.compose.material3.AppScaffold
@@ -252,7 +255,21 @@ private fun Main(app: App) {
             handleColor = androidx.compose.ui.graphics.Color(0x808A8A93), backgroundColor = T.c.accent.copy(alpha = 0.28f),
         ),
     ) {
-      Box(Modifier.fillMaxSize()) {
+      // A controller's stick and d-pad (or a keyboard's arrows) step through the screen's items in order — the round
+      // lists are one column, so up/down is previous/next — and the item stepped to comes into view. A selects it.
+      val focus = androidx.compose.ui.platform.LocalFocusManager.current
+      Box(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+          if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
+          val dir = when (e.key) {
+              androidx.compose.ui.input.key.Key.DirectionDown -> androidx.compose.ui.focus.FocusDirection.Next
+              androidx.compose.ui.input.key.Key.DirectionUp -> androidx.compose.ui.focus.FocusDirection.Previous
+              androidx.compose.ui.input.key.Key.DirectionRight -> androidx.compose.ui.focus.FocusDirection.Right
+              androidx.compose.ui.input.key.Key.DirectionLeft -> androidx.compose.ui.focus.FocusDirection.Left
+              else -> return@onPreviewKeyEvent false
+          }
+          focus.moveFocus(dir) || (dir == androidx.compose.ui.focus.FocusDirection.Right && focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)) ||
+              (dir == androidx.compose.ui.focus.FocusDirection.Left && focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Previous))
+      }) {
         SwipeDismissableNavHost(
             navController = controller, startDestination = "home/root",
             state = androidx.wear.compose.navigation.rememberSwipeDismissableNavHostState(swipeBox),
@@ -319,6 +336,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "docText" to { k -> LocalNav.current.arg<DocFind>(k)?.let { DocTextScreen(it) } },
     "docFind" to { k -> LocalNav.current.arg<DocFind>(k)?.let { DocFindScreen(it) } },
     "apps" to { k -> AppsScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "games" to { _ -> GamesScreen() },
     "card" to { k -> LocalNav.current.arg<String>(k)?.let { CardScreen(it) } },
     "cardClose" to { k -> LocalNav.current.arg<CardClose>(k)?.let { CardCloseScreen(it) } },
     "web" to { k -> LocalNav.current.arg<String>(k)?.let { WebScreen(it, k) } },

@@ -43,6 +43,15 @@ android {
         compose = true
         buildConfig = true
     }
+    // Game streaming core (moonlight-common-c with its JNI glue, GPL-3.0): see src/main/jni and
+    // scripts/fetch-moonlight.sh, which puts the pinned sources and prebuilt Opus/OpenSSL in place.
+    ndkVersion = "28.2.13676358"
+    packaging {
+        resources { excludes += setOf("META-INF/LICENSE.md", "META-INF/NOTICE.md", "META-INF/versions/9/OSGI-INF/MANIFEST.MF") }
+    }
+    externalNativeBuild {
+        ndkBuild { path = file("src/main/jni/Android.mk") }
+    }
 }
 
 dependencies {
@@ -72,4 +81,8 @@ dependencies {
     // Terminal emulation (xterm state machine and screen buffer) for the PTY screen.
     implementation("com.github.termux.termux-app:terminal-emulator:v0.118.0")
     implementation("com.google.zxing:core:3.5.4")
+    // Game streaming (moonlight-android's Java side): pairing certificate and AES, SPS fix-ups for the decoder.
+    implementation("org.bouncycastle:bcprov-jdk18on:1.85.2")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.85")
+    implementation("org.jcodec:jcodec:0.2.5")
 }

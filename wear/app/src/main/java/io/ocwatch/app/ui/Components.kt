@@ -50,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -333,7 +334,7 @@ fun Item(
             .clip(shape)
             .background(if (selected) T.c.accentDim.copy(alpha = 0.55f) else T.c.surface)
             .then(if (selected) Modifier.border(1.dp, T.c.accent.copy(alpha = 0.6f), shape) else Modifier)
-            .then(if (onClick != null && enabled) Modifier.clickable { Haptics.tick(ctx); onClick() } else Modifier)
+            .then(if (onClick != null && enabled) Modifier.focusRing(shape).clickable { Haptics.tick(ctx); onClick() } else Modifier)
             .padding(start = if (icon != null) 8.dp else 14.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.4f },
         verticalAlignment = Alignment.CenterVertically,
@@ -435,7 +436,7 @@ fun RoundAction(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 40.
     val ctx = LocalContext.current
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.size(size).clip(CircleShape).background(container).clickable(onClickLabel = description) { Haptics.tick(ctx); onClick() },
+            Modifier.size(size).clip(CircleShape).background(container).focusRing(CircleShape).clickable(onClickLabel = description) { Haptics.tick(ctx); onClick() },
             contentAlignment = Alignment.Center,
         ) { Icon(icon, description, Modifier.size(size * 0.48f), tint = tint) }
         if (label != null) {
@@ -574,3 +575,10 @@ fun shortPath(path: String, home: String = "/home/"): String {
 @Suppress("unused")
 @Composable
 fun RowScope.Flex() = Spacer(Modifier.weight(1f))
+
+/** Where a controller or keyboard is: an accent ring round the focused item (touch never focuses, so it never shows). */
+@Composable
+fun Modifier.focusRing(shape: androidx.compose.ui.graphics.Shape): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    return this.onFocusChanged { focused = it.isFocused }.then(if (focused) Modifier.border(2.dp, T.c.accent, shape) else Modifier)
+}

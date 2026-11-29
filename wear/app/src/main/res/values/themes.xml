@@ -9,4 +9,11 @@
         <item name="android:windowIsTranslucent">false</item>
         <item name="android:colorBackground">@android:color/black</item>
     </style>
+    <!-- The game stream: black, no swipe-to-close, no launch mark. -->
+    <style name="Theme.OCWatch.Game" parent="@android:style/Theme.DeviceDefault">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowSwipeToDismiss">false</item>
+        <item name="android:colorBackground">@android:color/black</item>
+    </style>
 </resources>

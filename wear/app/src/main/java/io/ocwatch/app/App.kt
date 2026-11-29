@@ -45,6 +45,8 @@ class App : Application() {
 
     /** A screen to open as soon as the main UI is up: (route, string argument). */
     val pendingRoute = mutableStateOf<Pair<String, Any?>?>(null)
+    /** Keys of a keyboard paired with the watch, taken by the screen that types them into something (a live window). */
+    @Volatile var keyHook: ((android.view.KeyEvent) -> Boolean)? = null
 
     override fun onCreate() {
         super.onCreate()

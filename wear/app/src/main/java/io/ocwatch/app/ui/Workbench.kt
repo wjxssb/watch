@@ -636,6 +636,8 @@ fun WorkbenchScreen(sessionId: String?) {
                 RoundAction(Ic.Globe, size = 44.dp, description = "网页", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("网址或搜索", null) }
             }
         }
+        // Games on the PC, streamed (Sunshine): controllers, keyboard and mouse paired with the watch play them.
+        item { Item("游戏", icon = Ic.Gamepad, tint = T.c.accent, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("games") } }
         val all = cards?.filter { it["id"].text !in closing }
         val list = all?.filter { it["id"].text !in hidden }
         val hiddenHere = (all?.size ?: 0) - (list?.size ?: 0)
@@ -1197,6 +1199,20 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         // A page the watch opened for itself is closed by the screen that opened it (WebScreen), when the wearer
         // goes back past it; nothing to do here.
         onDispose { }
+    }
+
+    // A keyboard paired with the watch types into this window, in order (the key pad's queue), while it is on screen.
+    DisposableEffect(cardId) {
+        val hook: (android.view.KeyEvent) -> Boolean = hook@{ e ->
+            val dev = e.device ?: return@hook false
+            if (dev.keyboardType != android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC || dev.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD)) return@hook false
+            if (e.action != android.view.KeyEvent.ACTION_DOWN) return@hook true
+            val op = hardwareKey(e) ?: return@hook true
+            KeyQueue.send(store.scope) { runCatching { app.api.feed(op.let { (kind, v) -> jsonOf("op" to kind, "card" to cardId, kind to v) }) } }
+            true
+        }
+        app.keyHook = hook
+        onDispose { if (app.keyHook === hook) app.keyHook = null }
     }
 
     // Holds the screen on while something plays, also while the menu covers the picture (a view of its own, so the
@@ -2103,4 +2119,42 @@ private fun ClipRow(e: WindowClipboard.Entry, current: Boolean, onTap: () -> Uni
             Icon(Ic.Pencil, "修改", Modifier.size(13.dp), tint = T.c.text)
         }
     }
+}
+
+/**
+ * A key of a paired keyboard as the feed's input: ("text", "x") for a character typed plainly, ("key", "ctrl+shift+Left")
+ * for keys and chords (X key names, as the key pad sends them); null for a modifier on its own.
+ */
+internal fun hardwareKey(e: android.view.KeyEvent): Pair<String, String>? {
+    val named = when (e.keyCode) {
+        android.view.KeyEvent.KEYCODE_ENTER, android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> "Return"
+        android.view.KeyEvent.KEYCODE_DEL -> "BackSpace"
+        android.view.KeyEvent.KEYCODE_FORWARD_DEL -> "Delete"
+        android.view.KeyEvent.KEYCODE_TAB -> "Tab"
+        android.view.KeyEvent.KEYCODE_ESCAPE -> "Escape"
+        android.view.KeyEvent.KEYCODE_DPAD_LEFT -> "Left"
+        android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> "Right"
+        android.view.KeyEvent.KEYCODE_DPAD_UP -> "Up"
+        android.view.KeyEvent.KEYCODE_DPAD_DOWN -> "Down"
+        android.view.KeyEvent.KEYCODE_MOVE_HOME -> "Home"
+        android.view.KeyEvent.KEYCODE_MOVE_END -> "End"
+        android.view.KeyEvent.KEYCODE_PAGE_UP -> "Prior"
+        android.view.KeyEvent.KEYCODE_PAGE_DOWN -> "Next"
+        android.view.KeyEvent.KEYCODE_INSERT -> "Insert"
+        android.view.KeyEvent.KEYCODE_SPACE -> "space"
+        in android.view.KeyEvent.KEYCODE_F1..android.view.KeyEvent.KEYCODE_F12 -> "F" + (e.keyCode - android.view.KeyEvent.KEYCODE_F1 + 1)
+        else -> null
+    }
+    val chord = e.isCtrlPressed || e.isAltPressed || e.isMetaPressed
+    val ch = e.unicodeChar
+    if (!chord && named == null && ch != 0 && !Character.isISOControl(ch)) return "text" to String(Character.toChars(ch))
+    if (!chord && named == "space") return "text" to " "
+    val base = named ?: e.getUnicodeChar(0).takeIf { it != 0 && !Character.isISOControl(it) }?.let { String(Character.toChars(it)) } ?: return null
+    val mods = buildList {
+        if (e.isCtrlPressed) add("ctrl")
+        if (e.isAltPressed) add("alt")
+        if (e.isMetaPressed) add("super")
+        if (e.isShiftPressed && (named != null || chord)) add("shift")
+    }
+    return "key" to (mods + base).joinToString("+")
 }

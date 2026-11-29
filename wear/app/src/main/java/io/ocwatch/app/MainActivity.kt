@@ -37,6 +37,30 @@ class MainActivity : ComponentActivity() {
 
     private var askedNotifications = false
 
+    /**
+     * Devices paired with the watch: a keyboard types into the screen that takes it (a live window), and a controller
+     * drives the watch's own screens — the stick and d-pad move between items (Android turns them into d-pad keys),
+     * A selects, B goes back.
+     */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.device != null) {
+            (application as App).keyHook?.let { if (it(event)) return true }
+            // B is "back" through the back dispatcher itself: a back key made here would arrive after the window's
+            // own back handling (predictive back) and go nowhere.
+            if (event.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_B) {
+                if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled) onBackPressedDispatcher.onBackPressed()
+                return true
+            }
+            val mapped = when (event.keyCode) {
+                android.view.KeyEvent.KEYCODE_BUTTON_A -> android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                else -> null
+            }
+            if (mapped != null) return super.dispatchKeyEvent(android.view.KeyEvent(event.downTime, event.eventTime, event.action, mapped,
+                event.repeatCount, event.metaState, event.deviceId, event.scanCode, event.flags, event.source))
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         route(intent)

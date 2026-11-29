@@ -110,7 +110,7 @@ fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
     val pending = store.pendingFor(s.id)
     val busy = store.busy.containsKey(s.id)
     Row(
-        modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(22.dp)).background(T.c.surface)
+        modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(22.dp)).background(T.c.surface).focusRing(RoundedCornerShape(22.dp))
             .clickable { Haptics.tick(ctx); nav.go("session", s.id) }.padding(start = 10.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

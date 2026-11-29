@@ -8,3 +8,7 @@ node_modules/
 wear/app/libs/
 # screenshots of a real desktop session
 design/screens*.png
+# game streaming core: fetched at a pinned commit by scripts/fetch-moonlight.sh (not committed)
+wear/app/src/main/jni/moonlight-core/moonlight-common-c/
+wear/app/src/main/jni/moonlight-core/opus/*/
+wear/app/src/main/jni/moonlight-core/openssl/*/

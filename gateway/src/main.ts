@@ -19,6 +19,7 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 import type { Server, ServerWebSocket } from "bun"
 import { handleDocs } from "./docs"
 import { liveSocket, liveCount, type LiveData } from "./live"
+import { gameRoute } from "./game"
 
 export const VERSION = "0.1.0"
 
@@ -1302,6 +1303,12 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     const bytes = new Uint8Array(await req.arrayBuffer())
     if (bytes.byteLength === 0 || bytes.byteLength > config.thumbMaxBytes) return json({ error: "unsupported" }, 400)
     return thumbnail({ bytes }, size)
+  }
+
+  // Game streaming through Sunshine on this PC (game.ts): status, pairing PIN, game/model mode.
+  if (path === "/watch/game" || path.startsWith("/watch/game/")) {
+    const r = await gameRoute(path, req, STATE_DIR)
+    if (r) return r
   }
 
   // A window of the agent screen, live: picture and sound on one socket (live.ts).
