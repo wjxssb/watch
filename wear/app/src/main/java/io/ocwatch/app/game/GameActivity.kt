@@ -154,6 +154,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         })
         GameNet.hold(this)
         GameNet.useRelay()
+        // The stream sets the relay up itself (the list may have been left long ago, the node paused and resumed).
+        val relayError = GameNet.relay(intent.getStringExtra(EXTRA_TARGET) ?: "", intent.getBooleanExtra(EXTRA_PLAIN, false))
+        if (relayError.isNotEmpty()) { status = "连不上电脑（$relayError）"; stopped = true }
         lifecycleScope.launch { while (true) { pads.tick(); delay(100) } }
     }
 
@@ -298,11 +301,12 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         const val EXTRA_HTTPS_PORT = "httpsPort"; const val EXTRA_APP_ID = "appId"
         const val EXTRA_APP_NAME = "appName"; const val EXTRA_WIDTH = "width"; const val EXTRA_HEIGHT = "height"
         const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"
+        const val EXTRA_TARGET = "target"; const val EXTRA_PLAIN = "plain"
 
-        fun start(ctx: Context, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int) {
+        fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int) {
             val cert = GameClient(ctx).serverCert ?: return
             ctx.startActivity(Intent(ctx, GameActivity::class.java).putExtra(EXTRA_CERT, cert.encoded)
-                .putExtra(EXTRA_HTTPS_PORT, httpsPort)
+                .putExtra(EXTRA_TARGET, target).putExtra(EXTRA_PLAIN, plain).putExtra(EXTRA_HTTPS_PORT, httpsPort)
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
                 .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate))
         }

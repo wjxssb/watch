@@ -239,6 +239,7 @@ func Start(dir string, hostname string, model string, osVersion string, host Hos
 	n.lc = lc
 	n.cancel = cancel
 	n.mu.Unlock()
+	nodeUp(true) // the game relay may run over it from now on
 
 	if err := n.startProxy(); err != nil {
 		Stop()
@@ -519,7 +520,8 @@ func NetworkChanged(defaultInterface string) {
 
 // Stop shuts the node down. The login is kept on disk.
 func Stop() {
-	StopForward() // the game relay goes with the node
+	// The game relay goes with the node, and none starts again until the node is back (nodeUp).
+	nodeUp(false)
 	n.mu.Lock()
 	srv, cancel, ln := n.srv, n.cancel, n.proxyLn
 	n.srv, n.lc, n.cancel, n.proxyLn, n.proxyPort = nil, nil, nil, nil, 0

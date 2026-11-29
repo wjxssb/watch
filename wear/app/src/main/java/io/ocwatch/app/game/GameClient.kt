@@ -60,10 +60,13 @@ object GameNet {
 
     private var relayUsers = 0
 
-    /** Relays Sunshine's ports on 127.0.0.1 to the PC at [target] (its address as the watch reaches the gateway). */
-    fun relay(target: String): String = synchronized(this) {
+    /**
+     * Relays Sunshine's ports on 127.0.0.1 to the PC at [target] (its address as the watch reaches the gateway), over
+     * the tailnet — or the plain network when [plain] (direct mode, the emulator). "" or why not.
+     */
+    fun relay(target: String, plain: Boolean): String = synchronized(this) {
         if (relayUsers == 0) return "relay not in use"
-        runCatching { tsnode.Tsnode.forward(target, TCP_PORTS, UDP_PORTS) }.getOrElse { it.message ?: "relay" }
+        runCatching { tsnode.Tsnode.forward(target, TCP_PORTS, UDP_PORTS, plain) }.getOrElse { it.message ?: "relay" }
     }
 
     /** The relay is kept while something uses it (the apps list, a stream) and stopped when the last one goes. */
@@ -91,8 +94,8 @@ class GameClient(private val ctx: Context) {
         NvHTTP(ComputerDetails.AddressTuple(host, 47989), httpsPort, UNIQUE_ID, serverCert, crypto)
 
     /** Sets the relay to the PC at [target] and checks Sunshine answers through it. */
-    suspend fun connect(target: String): String? = withContext(Dispatchers.IO) {
-        GameNet.relay(target).takeIf { it.isNotEmpty() }?.let { return@withContext "中转没有建立：$it" }
+    suspend fun connect(target: String, plain: Boolean): String? = withContext(Dispatchers.IO) {
+        GameNet.relay(target, plain).takeIf { it.isNotEmpty() }?.let { return@withContext "中转没有建立：$it" }
         if (runCatching { http().getServerInfo(true) }.isSuccess) null else "电脑上的 Sunshine 没有回应"
     }
 

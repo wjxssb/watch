@@ -102,7 +102,7 @@ object GameHub {
             httpsPort = s["httpsPort"].long.toInt().takeIf { it > 0 } ?: 47984
             val client = GameClient(app)
             // Sunshine is on the PC the watch already talks to: the same address, through the tailnet relay.
-            client.connect(app.ui.targetHost)?.let { state = it; return@withLock }
+            client.connect(app.ui.targetHost, plain = app.ui.mode == "direct")?.let { state = it; return@withLock }
             if (client.pairState() != PairingManager.PairState.PAIRED) {
                 state = "配对中…"
                 // A half-way attempt left in Sunshine would refuse this one: cleared first (the gateway cannot when
@@ -198,7 +198,7 @@ fun AppsScreen(sessionId: String) {
         val apps = all.filter { (a, _, _) -> !shadowed(a, GameHub.games) && pins.pinned(appKey(a), a["name"].text) }
             .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
 
-        fun startGame(g: NvApp) = GameActivity.start(ctx, GameHub.httpsPort, g, quality.width, quality.height, quality.kbps)
+        fun startGame(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, quality.width, quality.height, quality.kbps)
         fun tapGame(g: NvApp) {
             if (launching?.isActive == true) return
             val takesGpu = GameHub.gpuApps?.contains(g.appName) ?: true

@@ -101,8 +101,10 @@ function prepare(stateDir: string, start: boolean): Promise<{ user: string; pass
     const pendingPath = join(stateDir, "sunshine-web.pending")
     let c = webCredentials(stateDir)
     if (!c) {
+      // The intent first, then the login: interrupted anywhere in between, the next request still restarts Sunshine.
+      writeFileSync(pendingPath, "1", { mode: 0o600 })
       c = await ensureCredentials(stateDir)
-      if (c) writeFileSync(pendingPath, "1", { mode: 0o600 })
+      if (!c && !webCredentials(stateDir)) rmSync(pendingPath, { force: true }) // no login made (the user's own)
     }
     const state = await sunshineState()
     if (state === "missing") return null

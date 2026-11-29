@@ -7,6 +7,7 @@ package tsnode
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -18,31 +19,54 @@ import (
 var fw struct {
 	mu      sync.Mutex
 	target  string
+	plain   bool // direct mode: the plain network, no Tailscale node
+	up      bool // the Tailscale node runs (set by Start/Stop under mu)
 	closers []io.Closer
 }
 
+// nodeUp records whether the Tailscale node runs; going down ends the relay. Start and Stop call it, and Forward
+// checks it under the same lock, so no relay is made while the node stops or after it stopped.
+func nodeUp(on bool) {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	fw.up = on
+	if !on && !fw.plain {
+		stopLocked()
+	}
+}
+
 func dialPeer(ctx context.Context, network, addr string) (net.Conn, error) {
+	fw.mu.Lock()
+	plain := fw.plain
+	fw.mu.Unlock()
+	if plain {
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
+	}
 	n.mu.Lock()
 	srv := n.srv
 	n.mu.Unlock()
-	if srv != nil {
-		return srv.Dial(ctx, network, addr)
+	if srv == nil {
+		// Never the plain network in Tailscale mode: the node is down, so this flow fails (and is tried again).
+		return nil, errors.New("tailscale node not running")
 	}
-	// No Tailscale node (direct mode, the emulator): the plain network.
-	var d net.Dialer
-	return d.DialContext(ctx, network, addr)
+	return srv.Dial(ctx, network, addr)
 }
 
-// Forward relays the loopback ports to target (an IP) over the tailnet: tcpPorts and udpPorts are comma-separated.
-// Called again for the same target it keeps the relay as it is; for another target it moves it. Returns "" or an
-// error.
-func Forward(target string, tcpPorts string, udpPorts string) string {
+// Forward relays the loopback ports to target (an IP) over the tailnet — or over the plain network when plain (direct
+// mode, the emulator) — : tcpPorts and udpPorts are comma-separated. Called again for the same target it keeps the
+// relay as it is; for another target it moves it. Returns "" or an error.
+func Forward(target string, tcpPorts string, udpPorts string, plain bool) string {
 	fw.mu.Lock()
 	defer fw.mu.Unlock()
-	if fw.target == target && len(fw.closers) > 0 {
+	if !plain && !fw.up {
+		return "tailscale node not running"
+	}
+	if fw.target == target && fw.plain == plain && len(fw.closers) > 0 {
 		return ""
 	}
 	stopLocked()
+	fw.plain = plain
 	for _, p := range split(tcpPorts) {
 		ln, err := net.Listen("tcp", "127.0.0.1:"+p)
 		if err != nil {
