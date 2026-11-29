@@ -791,15 +791,18 @@ fun AppsScreen(sessionId: String) {
         val apps = all.filter { filter.isEmpty() || it.first["name"].text.contains(filter, true) || it.first["words"].text.contains(filter, true) }
             .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
         fun open(a: JsonObject) = store.act("打开应用") {
+            // Open already in a window of its own (the watch's or the side panel's, a mirror or not): that window, not
+            // a second one.
+            val open = app.api.feed(jsonOf("op" to "cards")).first["cards"].arr.mapNotNull { it.obj }
+                .firstOrNull { it["owner"].text == "user" && it.path("program", "id").text == a["id"].text }
+            if (open != null) { nav.go("card", open["id"].text); return@act }
             store.toast("正在打开 ${a["name"].text}…")
-            val body = jsonOf("op" to "open_app", "desktop_id" to a["id"].text, "width" to 760, "height" to 760, "session" to sessionId.ifEmpty { null })
-            val card = try {
-                app.api.feed(body).first["card"].obj
-            } catch (e: ApiException) {
-                // Already running: a second copy on the same profile is refused unless asked for explicitly.
-                if (e.code == "RUNNING") app.api.feed(JsonObject(body + ("again" to kotlinx.serialization.json.JsonPrimitive(true)))).first["card"].obj else throw e
-            }
-            card?.get("id").text.takeIf { it.isNotEmpty() }?.let { nav.go("card", it) }
+            // Opened as the wearer's own: a program that keeps one copy and already runs on the desktop (WeChat, Claude,
+            // Blender, ...) is not started again; its window on the desktop is shown as it is (a mirror), and is used,
+            // marked and handed to the agent like any other window. Never "again" (that would start a second copy).
+            val body = jsonOf("op" to "open_app", "desktop_id" to a["id"].text, "width" to 760, "height" to 760,
+                "session" to sessionId.ifEmpty { null }, "opener" to "user")
+            app.api.feed(body).first["card"].obj?.get("id").text.takeIf { it.isNotEmpty() }?.let { nav.go("card", it) }
         }
         ListScreen { ctx ->
             item { Heading("应用", sub = if (filter.isEmpty()) "在电脑的代理屏幕上打开，画面传到手表" else "筛选：$filter", modifier = morph(ctx.spec)) }
