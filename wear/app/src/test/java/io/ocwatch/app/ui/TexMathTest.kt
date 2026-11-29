@@ -1,0 +1,80 @@
+package io.ocwatch.app.ui
+
+import org.junit.Assert.assertFalse
+import org.junit.Test
+
+/** Formulas from school to research level\\; each must come out with no TeX left in it. */
+class TexMathTest {
+    private val samples = listOf(
+        // school / undergraduate
+        "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
+        "\\sin^2\\theta + \\cos^2\\theta = 1",
+        "e^{i\\pi} + 1 = 0",
+        "\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1",
+        "\\int_0^1 x^2 \\, dx = \\frac{1}{3}",
+        "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",
+        "\\binom{n}{k} = \\frac{n!}{k!(n-k)!}",
+        "f'(x) = \\lim_{h\\to 0}\\frac{f(x+h)-f(x)}{h}",
+        "\\sqrt[3]{27} = 3, \\quad \\sqrt[n]{a}",
+        "a_{n+1} = a_n + d, \\; S_n = \\frac{n}{2}(a_1 + a_n)",
+        "\\log_2 8 = 3",
+        "|x| \\le 1 \\iff -1 \\le x \\le 1",
+        // physics
+        "\\vec{F} = m\\vec{a}",
+        "E = mc^2",
+        "\\nabla \\cdot \\vec{E} = \\frac{\\rho}{\\varepsilon_0}",
+        "\\nabla \\times \\vec{B} = \\mu_0 \\vec{J} + \\mu_0\\varepsilon_0 \\frac{\\partial \\vec{E}}{\\partial t}",
+        "i\\hbar \\frac{\\partial}{\\partial t}\\Psi = \\hat{H}\\Psi",
+        "\\langle \\psi | \\hat{A} | \\psi \\rangle",
+        "\\oint_C \\vec{B} \\cdot d\\vec{l} = \\mu_0 I_{\\text{enc}}",
+        "\\Delta x \\, \\Delta p \\geq \\frac{\\hbar}{2}",
+        "\\gamma = \\frac{1}{\\sqrt{1 - v^2/c^2}}",
+        "S = k_B \\ln \\Omega",
+        // chemistry
+        "\\ce{2H2 + O2 -> 2H2O}",
+        "\\ce{N2 + 3H2 <=> 2NH3}",
+        "\\ce{SO4^2-}",
+        "\\ce{Fe^{3+} + 3OH- -> Fe(OH)3 v}",
+        "\\ce{CaCO3 ->[\\Delta] CaO + CO2 ^}",
+        "K_a = \\frac{[\\ce{H+}][\\ce{A-}]}{[\\ce{HA}]}",
+        // graduate / research
+        "\\mathbb{E}[X] = \\int_{\\mathbb{R}} x \\, dP(x)",
+        "\\forall \\epsilon > 0 \\, \\exists \\delta > 0 : |x - a| < \\delta \\implies |f(x) - f(a)| < \\epsilon",
+        "\\mathcal{L}(\\theta) = \\prod_{i=1}^{N} p(x_i \\mid \\theta)",
+        "\\hat{\\theta}_{\\text{MLE}} = \\arg\\max_{\\theta} \\log \\mathcal{L}(\\theta)",
+        "\\nabla_W \\mathcal{L} = \\frac{\\partial \\mathcal{L}}{\\partial W}",
+        "A = \\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}, \\quad \\det A = ad - bc",
+        "\\begin{bmatrix} 1 & 0 & 0 \\\\ 0 & 1 & 0 \\\\ 0 & 0 & 1 \\end{bmatrix}",
+        "f(x) = \\begin{cases} x^2, & x \\ge 0 \\\\ -x, & x < 0 \\end{cases}",
+        "\\begin{aligned} a &= b + c \\\\ &= d \\end{aligned}",
+        "\\mathfrak{g} = \\mathfrak{su}(2), \\quad G \\cong SU(2)",
+        "H^n(X\\; \\mathbb{Z}) \\cong \\operatorname{Hom}(H_n(X), \\mathbb{Z})",
+        "\\| x \\|_2 = \\left( \\sum_i |x_i|^2 \\right)^{1/2}",
+        "\\lfloor x \\rfloor \\le x < \\lceil x \\rceil + 1",
+        "\\overline{z} = a - bi, \\quad \\tilde{x}, \\dot{x}, \\ddot{x}",
+        "P(A \\mid B) = \\frac{P(B \\mid A) P(A)}{P(B)}",
+        "\\mathrm{KL}(p \\| q) = \\sum_x p(x) \\log \\frac{p(x)}{q(x)}",
+        "x \\in \\mathbb{R}^{n \\times m}, \\; W \\in \\mathbb{R}^{d_{\\text{model}} \\times d_k}",
+        "\\text{softmax}(z)_i = \\frac{e^{z_i}}{\\sum_j e^{z_j}}",
+        "\\operatorname{Attention}(Q,K,V) = \\operatorname{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V",
+        "\\iint_D f(x,y)\\,dA = \\int_a^b \\int_{g(x)}^{h(x)} f \\, dy\\, dx",
+        "\\zeta(s) = \\sum_{n=1}^{\\infty} \\frac{1}{n^s} = \\prod_p \\frac{1}{1 - p^{-s}}",
+        "R_{\\mu\\nu} - \\frac{1}{2} R g_{\\mu\\nu} + \\Lambda g_{\\mu\\nu} = \\frac{8\\pi G}{c^4} T_{\\mu\\nu}",
+        "\\frac{\\partial^2 u}{\\partial t^2} = c^2 \\nabla^2 u",
+        "x \\xrightarrow{f} y, \\quad A \\hookrightarrow B, \\quad \\{ x : x > 0 \\}",
+        "\\text{速度 } v = \\frac{\\Delta s}{\\Delta t}",
+        "100\\% \\text{ 的概率}, \\; \\$5",
+    )
+
+    @Test
+    fun noTexLeft() {
+        val bad = ArrayList<String>()
+        for (s in samples) {
+            val u = TexMath.toUnicode(s)
+            println("$s\n    → $u\n")
+            val bracesAllowed = s.contains("\\{") || s.contains("cases")
+            if (u.contains('\\') || (!bracesAllowed && (u.contains('{') || u.contains('}')))) bad.add("$s → $u")
+        }
+        assertFalse("TeX left over:\n" + bad.joinToString("\n"), bad.isNotEmpty())
+    }
+}

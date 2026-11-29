@@ -46,6 +46,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(files("libs/tsnode.aar"))
 
     implementation(platform("androidx.compose:compose-bom:2026.11.01"))

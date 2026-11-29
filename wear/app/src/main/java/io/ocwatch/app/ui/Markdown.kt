@@ -83,6 +83,19 @@ fun parseMarkdown(src: String): List<MdBlock> {
                 }
                 out.add(MdBlock.Code(lang, code.toString().trimEnd('\n')))
             }
+            t.startsWith("\\[") || (t.startsWith("\\begin{") && MATH_ENV.containsMatchIn(t)) -> {
+                flush()
+                val bracket = t.startsWith("\\[")
+                val close = if (bracket) "\\]" else "\\end{" + t.substringAfter("\\begin{").substringBefore("}") + "}"
+                val body = StringBuilder(if (bracket) t.removePrefix("\\[") else t)
+                if (!t.contains(close) || (bracket && t.indexOf(close) < 2)) {
+                    i++
+                    while (i < lines.size && !lines[i].contains(close)) { body.append('\n').append(lines[i]); i++ }
+                    if (i < lines.size) body.append('\n').append(if (bracket) lines[i].substringBefore(close) else lines[i].substringBefore(close) + close)
+                }
+                val tex = if (bracket) body.toString().substringBefore(close).trim() else body.toString().trim()
+                out.add(MdBlock.Code("math", texToUnicode(tex)))
+            }
             t.startsWith("$$") -> {
                 flush()
                 val body = StringBuilder(t.removePrefix("$$"))
@@ -147,50 +160,16 @@ fun parseMarkdown(src: String): List<MdBlock> {
     return out
 }
 
-private val TEX = mapOf(
-    "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "epsilon" to "ε", "varepsilon" to "ε", "zeta" to "ζ", "eta" to "η",
-    "theta" to "θ", "iota" to "ι", "kappa" to "κ", "lambda" to "λ", "mu" to "μ", "nu" to "ν", "xi" to "ξ", "pi" to "π", "rho" to "ρ",
-    "sigma" to "σ", "tau" to "τ", "phi" to "φ", "varphi" to "φ", "chi" to "χ", "psi" to "ψ", "omega" to "ω", "Gamma" to "Γ", "Delta" to "Δ",
-    "Theta" to "Θ", "Lambda" to "Λ", "Xi" to "Ξ", "Pi" to "Π", "Sigma" to "Σ", "Phi" to "Φ", "Psi" to "Ψ", "Omega" to "Ω",
-    "times" to "×", "cdot" to "·", "div" to "÷", "pm" to "±", "mp" to "∓", "leq" to "≤", "le" to "≤", "geq" to "≥", "ge" to "≥", "neq" to "≠", "ne" to "≠",
-    "approx" to "≈", "equiv" to "≡", "sim" to "∼", "propto" to "∝", "infty" to "∞", "partial" to "∂", "nabla" to "∇", "sum" to "∑", "prod" to "∏",
-    "int" to "∫", "in" to "∈", "notin" to "∉", "subset" to "⊂", "subseteq" to "⊆", "cup" to "∪", "cap" to "∩", "forall" to "∀", "exists" to "∃",
-    "to" to "→", "rightarrow" to "→", "leftarrow" to "←", "Rightarrow" to "⇒", "Leftarrow" to "⇐", "leftrightarrow" to "↔", "mapsto" to "↦",
-    "ldots" to "…", "cdots" to "⋯", "dots" to "…", "quad" to "  ", "qquad" to "    ", "langle" to "⟨", "rangle" to "⟩", "ell" to "ℓ", "hbar" to "ℏ",
-    "mathbb{R}" to "ℝ", "mathbb{N}" to "ℕ", "mathbb{Z}" to "ℤ", "mathbb{Q}" to "ℚ", "mathbb{C}" to "ℂ", "top" to "⊤", "bot" to "⊥", "circ" to "∘",
-    "oplus" to "⊕", "otimes" to "⊗", "land" to "∧", "lor" to "∨", "neg" to "¬", "emptyset" to "∅", "angle" to "∠", "star" to "⋆", "ast" to "∗",
-    "left" to "", "right" to "", "big" to "", "Big" to "", "bigg" to "", ", " to " ", ";" to " ", "!" to "", "displaystyle" to "", "limits" to "",
-)
-private const val SUP_FROM = "0123456789+-=()niTxyabcdkm"
-private const val SUP_TO = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱᵀˣʸᵃᵇᶜᵈᵏᵐ"
-private const val SUB_FROM = "0123456789+-=()aeoxijkmnt"
-private const val SUB_TO = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼₖₘₙₜ"
+/** Environments that open a displayed formula when a line starts with them. */
+private val MATH_ENV = Regex("^\\\\begin\\{(equation|align|aligned|gather|gathered|multline|split|eqnarray|cases|[pbBvV]?matrix|array|alignat|flalign)\\*?\\}")
 
-/** Readable plain-text form of TeX math: the watch has no room for 2-D typesetting. */
-fun texToUnicode(src: String): String {
-    var s = src
-    repeat(4) {
-        s = Regex("\\\\(?:d|t)?frac\\s*\\{([^{}]*)\\}\\s*\\{([^{}]*)\\}").replace(s) { m ->
-            val a = m.groupValues[1]; val b = m.groupValues[2]
-            (if (a.length > 1) "($a)" else a) + "/" + (if (b.length > 1) "($b)" else b)
-        }
-        s = Regex("\\\\sqrt\\s*\\{([^{}]*)\\}").replace(s) { "√(${it.groupValues[1]})" }
-        s = Regex("\\\\(?:text|mathrm|mathbf|mathit|operatorname|mathcal|boldsymbol|textbf|mathsf)\\s*\\{([^{}]*)\\}").replace(s) { it.groupValues[1] }
-        s = Regex("\\\\(?:hat|bar|vec|tilde|overline)\\s*\\{([^{}]*)\\}").replace(s) { it.groupValues[1] }
-    }
-    s = Regex("\\\\mathbb\\{([A-Z])\\}").replace(s) { TEX["mathbb{${it.groupValues[1]}}"] ?: it.groupValues[1] }
-    s = Regex("\\\\([A-Za-z]+)").replace(s) { m -> TEX[m.groupValues[1]] ?: m.groupValues[1] }
-    fun script(text: String, from: String, to: String, mark: Char): String {
-        val r = Regex("\\$mark(\\{([^{}]*)\\}|(.))")
-        return r.replace(text) { m ->
-            val body = m.groupValues[2].ifEmpty { m.groupValues[3] }
-            if (body.isNotEmpty() && body.all { it in from }) body.map { to[from.indexOf(it)] }.joinToString("")
-            else if (body.length == 1) "$mark$body" else "$mark($body)"
-        }
-    }
-    s = script(s, SUP_FROM, SUP_TO, '^')
-    s = script(s, SUB_FROM, SUB_TO, '_')
-    return s.replace("\\\\", "\n").replace("&", " ").replace("{", "").replace("}", "").replace("\\,", " ").replace("\\ ", " ").replace(Regex("[ \\t]+"), " ").trim()
+/** "$2x+1$" is maths, "$5 and $10" is money: a digit-led span counts only with something mathematical in it. */
+private fun looksLikeMath(src: String, at: Int): Boolean {
+    val end = src.indexOf('$', at + 1)
+    if (end < 0 || end - at > 400) return false
+    val body = src.substring(at + 1, end)
+    if (body.endsWith(' ') || (end + 1 < src.length && src[end + 1].isDigit())) return false
+    return body.any { it in "\\^_=+{}<>" } || Regex("\\d[a-zA-Z]").containsMatchIn(body)
 }
 
 /** Colours for inline Markdown. */
@@ -274,7 +253,9 @@ fun inlineMarkdown(src: String, c: MdColors, onLink: ((String) -> Unit)? = null)
     while (i < n) {
         val ch = src[i]
         when {
-            ch == '\\' && i + 1 < n && src[i + 1] in "*_`[]()#$~" -> { buf.append(src[i + 1]); i += 2 }
+            // An escaped character, except "\\(" and "\\[" that open inline maths (handled below).
+            ch == '\\' && i + 1 < n && src[i + 1] in "*_`[]()#$~" &&
+                !((src[i + 1] == '(' && src.indexOf("\\)", i + 2) > 0) || (src[i + 1] == '[' && src.indexOf("\\]", i + 2) > 0)) -> { buf.append(src[i + 1]); i += 2 }
             ch == '`' -> {
                 val ticks = src.substring(i).takeWhile { it == '`' }.length
                 val end = src.indexOf("`".repeat(ticks), i + ticks)
@@ -312,9 +293,26 @@ fun inlineMarkdown(src: String, c: MdColors, onLink: ((String) -> Unit)? = null)
                     i = end + 1
                 }
             }
-            ch == '$' && i + 1 < n && !src[i + 1].isWhitespace() && !src[i + 1].isDigit() -> {
+            ch == '\\' && i + 1 < n && (src[i + 1] == '(' || src[i + 1] == '[') -> {
+                val closer = if (src[i + 1] == '(') "\\)" else "\\]"
+                val end = src.indexOf(closer, i + 2)
+                if (end < 0) { buf.append(ch); i++ } else {
+                    flush()
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = c.math)) { append(texToUnicode(src.substring(i + 2, end))) }
+                    i = end + 2
+                }
+            }
+            ch == '$' && matchAt("$$") -> {
+                val end = src.indexOf("$$", i + 2)
+                if (end < 0) { buf.append("$$"); i += 2 } else {
+                    flush()
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = c.math)) { append(texToUnicode(src.substring(i + 2, end))) }
+                    i = end + 2
+                }
+            }
+            ch == '$' && i + 1 < n && !src[i + 1].isWhitespace() && (!src[i + 1].isDigit() || looksLikeMath(src, i)) -> {
                 val end = src.indexOf('$', i + 1)
-                if (end < 0 || end - i > 120 || src[end - 1].isWhitespace()) { buf.append(ch); i++ } else {
+                if (end < 0 || end - i > 400 || src[end - 1].isWhitespace() || (end + 1 < n && src[end + 1].isDigit())) { buf.append(ch); i++ } else {
                     flush()
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = c.math)) { append(texToUnicode(src.substring(i + 1, end))) }
                     i = end + 1
@@ -510,7 +508,10 @@ fun CodeBlock(code: String, lang: String = "", modifier: Modifier = Modifier, ma
             .padding(horizontal = 8.dp, vertical = if (piece == 2 || piece == 3) 1.dp else 6.dp),
     ) {
         if (lang.isNotEmpty() && lang != "math") Text(lang, style = T.t.tiny, color = T.c.faint)
-        Text(styled, style = if (lang == "math") T.t.mono else T.t.monoSmall, color = if (lang == "math") T.c.accent else T.c.text, softWrap = true)
+        // A displayed formula is set in the text face (with the maths fallbacks), centred: the monospaced code
+        // face spaces accents and arrows badly.
+        if (lang == "math") Text(styled, style = T.t.body, color = T.c.mdEmph, softWrap = true, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        else Text(styled, style = T.t.monoSmall, color = T.c.text, softWrap = true)
     }
 }
 

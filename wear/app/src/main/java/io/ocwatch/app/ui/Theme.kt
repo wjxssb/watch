@@ -1,5 +1,6 @@
 package io.ocwatch.app.ui
 
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -77,17 +78,39 @@ data class Type(
     val display: TextStyle,
 )
 
-fun typeFor(scale: Float): Type {
+/**
+ * The watch's own fonts with mathematical symbols behind them. The system fonts on Wear OS carry no maths
+ * font, so ∮ ⟨ ⟩ ⇌ ℝ 𝔽 ∇ ⊗ ≅ and friends would show as empty boxes. Two bundled subsets (Noto Sans Math for
+ * symbols and maths letters, DejaVu Sans for super/subscript digits and letters) come first in the fallback
+ * chain; they hold no Latin, digits or CJK, so ordinary text still comes from the system font.
+ */
+class TextFonts(val sans: FontFamily, val mono: FontFamily)
+
+fun loadTextFonts(context: android.content.Context): TextFonts = runCatching {
+    val res = context.resources
+    fun family(id: Int) = android.graphics.fonts.FontFamily.Builder(android.graphics.fonts.Font.Builder(res, id).build()).build()
+    fun chain(system: String): FontFamily {
+        val tf = android.graphics.Typeface.CustomFallbackBuilder(family(io.ocwatch.app.R.font.math_symbols))
+            .addCustomFallback(family(io.ocwatch.app.R.font.math_scripts))
+            .setSystemFallback(system)
+            .build()
+        return FontFamily(androidx.compose.ui.text.font.Typeface(tf))
+    }
+    TextFonts(chain("sans-serif"), chain("monospace"))
+}.getOrElse { TextFonts(FontFamily.Default, FontFamily.Monospace) }
+
+fun typeFor(scale: Float, fonts: TextFonts = TextFonts(FontFamily.Default, FontFamily.Monospace)): Type {
     fun s(v: Float) = (v * scale).sp
+    val sans = fonts.sans
     return Type(
         scale = scale,
-        title = TextStyle(fontSize = s(15f), lineHeight = s(19f), fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-        body = TextStyle(fontSize = s(13.5f), lineHeight = s(18.5f), fontWeight = FontWeight.Normal),
-        small = TextStyle(fontSize = s(11.5f), lineHeight = s(15f), fontWeight = FontWeight.Normal),
-        tiny = TextStyle(fontSize = s(10f), lineHeight = s(13f), fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
-        mono = TextStyle(fontSize = s(11.5f), lineHeight = s(15.5f), fontFamily = FontFamily.Monospace),
-        monoSmall = TextStyle(fontSize = s(9.5f), lineHeight = s(12.5f), fontFamily = FontFamily.Monospace),
-        display = TextStyle(fontSize = s(26f), lineHeight = s(30f), fontWeight = FontWeight.Light, letterSpacing = 1.sp),
+        title = TextStyle(fontSize = s(15f), lineHeight = s(19f), fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, fontFamily = sans),
+        body = TextStyle(fontSize = s(13.5f), lineHeight = s(18.5f), fontWeight = FontWeight.Normal, fontFamily = sans),
+        small = TextStyle(fontSize = s(11.5f), lineHeight = s(15f), fontWeight = FontWeight.Normal, fontFamily = sans),
+        tiny = TextStyle(fontSize = s(10f), lineHeight = s(13f), fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp, fontFamily = sans),
+        mono = TextStyle(fontSize = s(11.5f), lineHeight = s(15.5f), fontFamily = fonts.mono),
+        monoSmall = TextStyle(fontSize = s(9.5f), lineHeight = s(12.5f), fontFamily = fonts.mono),
+        display = TextStyle(fontSize = s(26f), lineHeight = s(30f), fontWeight = FontWeight.Light, letterSpacing = 1.sp, fontFamily = sans),
     )
 }
 
@@ -133,7 +156,9 @@ fun OcwTheme(accent: Int, textScale: Float, content: @Composable () -> Unit) {
         onError = Color(0xFF2A0B0E),
         onErrorContainer = p.red,
     )
-    CompositionLocalProvider(LocalPalette provides p, LocalType provides typeFor(textScale)) {
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val fonts = remember { loadTextFonts(appContext) }
+    CompositionLocalProvider(LocalPalette provides p, LocalType provides remember(textScale, fonts) { typeFor(textScale, fonts) }) {
         MaterialTheme(colorScheme = scheme, content = content)
     }
 }

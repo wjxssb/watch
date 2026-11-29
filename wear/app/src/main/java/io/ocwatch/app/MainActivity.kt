@@ -9,6 +9,12 @@ import io.ocwatch.app.ui.Root
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // One app, one task: remove any other task of ours (left by an older version, or opened from a
+        // notification), so the watch never keeps two copies of the app in the background.
+        runCatching {
+            val am = getSystemService(android.app.ActivityManager::class.java)
+            for (t in am.appTasks) if (t.taskInfo?.taskId != taskId) t.finishAndRemoveTask()
+        }
         route(intent)
         setContent { Root(application as App) }
     }
@@ -48,8 +54,9 @@ class MainActivity : ComponentActivity() {
             name == "compose" && raw.startsWith("!") -> io.ocwatch.app.ui.ComposeArgs(raw.drop(1).substringBefore('|'), raw.substringAfter('|'), shell = true).also { it.prompted = true }
             name == "compose" -> io.ocwatch.app.ui.ComposeArgs(null, raw).also { it.prompted = true }
             name == "cardClose" -> io.ocwatch.app.ui.CardClose(raw, "微信", fromCard = false)
+            name == "textb64" -> io.ocwatch.app.ui.TextArgs("公式测试", String(android.util.Base64.decode(raw, android.util.Base64.DEFAULT)))
             else -> raw
         }
-        (application as App).pendingRoute.value = name to arg
+        (application as App).pendingRoute.value = (if (name == "textb64") "text" else name) to arg
     }
 }
