@@ -1,6 +1,8 @@
 package io.ocwatch.app.ui
 
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import android.graphics.BitmapFactory
@@ -1192,7 +1194,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     }
     LaunchedEffect(live.title, live.url, live.program, live.described) {
         if (!live.described) return@LaunchedEffect
-        if (live.title.isNotEmpty()) title = live.title
+        title = live.title
         pageUrl = live.url
         // The program behind the window (another one may take the card's place), unknown included (then its title
         // tells a terminal): the key pad's keys follow it.
@@ -1655,6 +1657,11 @@ object KeyQueue {
     private val ops = kotlinx.coroutines.channels.Channel<suspend () -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     private var running = false
 
+    /** Drops what was pressed after an operation that failed half-way (an Enter after a paste that broke off). */
+    fun abandon() {
+        while (ops.tryReceive().isSuccess) { }
+    }
+
     fun send(scope: kotlinx.coroutines.CoroutineScope, op: suspend () -> Unit) {
         synchronized(this) {
             if (!running) {
@@ -1667,9 +1674,62 @@ object KeyQueue {
 }
 
 object WindowClipboard {
+    /** One thing copied: its text (perhaps edited since) and when it was copied. */
+    data class Entry(val text: String, val at: Long)
+
+    /** What 粘贴 types. */
     var text by mutableStateOf("")
+    /** What was copied, newest first (kept on the watch, also across restarts). */
+    val history = androidx.compose.runtime.mutableStateListOf<Entry>()
     /** A copy or paste is under way (in any window): the next waits for it. */
     var busy by mutableStateOf(false)
+    private var store: android.content.SharedPreferences? = null
+    private const val MOST = 30
+    private const val LONGEST = 100_000
+
+    fun load(context: android.content.Context) {
+        if (store != null) return
+        val sp = context.applicationContext.getSharedPreferences("ocw-clipboard", android.content.Context.MODE_PRIVATE)
+        store = sp
+        runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(sp.getString("history", "[]")!!).arr.mapNotNull { it.obj }
+                .forEach { history.add(Entry(it["text"].text, it["at"].long)) }
+        }
+        text = sp.getString("current", null) ?: history.firstOrNull()?.text ?: ""
+    }
+
+    private fun save() {
+        val all = kotlinx.serialization.json.JsonArray(history.map { jsonOf("text" to it.text, "at" to it.at) })
+        store?.edit()?.putString("history", all.toString())?.putString("current", text)?.apply()
+    }
+
+    /** Copied just now: on top (once: the same text again moves up), and what 粘贴 types. */
+    fun copied(new: String) {
+        val t = new.take(LONGEST)
+        history.removeAll { it.text == t }
+        history.add(0, Entry(t, System.currentTimeMillis()))
+        while (history.size > MOST) history.removeAt(history.lastIndex)
+        text = t
+        save()
+    }
+
+    fun use(e: Entry) { text = e.text; save() }
+
+    fun edit(e: Entry, new: String) {
+        val i = history.indexOf(e)
+        if (i < 0 || new.isEmpty()) return
+        history[i] = e.copy(text = new.take(LONGEST))
+        if (text == e.text) text = new.take(LONGEST)
+        save()
+    }
+
+    fun forget(e: Entry) {
+        history.remove(e)
+        if (text == e.text) text = history.firstOrNull()?.text ?: ""
+        save()
+    }
+
+    fun clear() { history.clear(); text = ""; save() }
 }
 
 private val TERMINALS = listOf("terminal", "终端", "kitty", "alacritty", "konsole", "xterm", "tilix", "wezterm", "foot", "terminator", "ghostty", "urxvt", "st-")
@@ -1692,6 +1752,10 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
     val terminal = (program.ifEmpty { title }).lowercase().let { name -> TERMINALS.any { name.contains(it) } }
     var note by remember { mutableStateOf("") }
     LaunchedEffect(note) { if (note.isNotEmpty()) { delay(2200); note = "" } }
+    val ctx = LocalContext.current
+    remember { WindowClipboard.load(ctx); 0 }
+    var page by remember { mutableStateOf("keys") }
+    BackHandler(enabled = page == "clips") { page = "keys" }
     fun key(k: String) = KeyQueue.send(store.scope) {
         runCatching { app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to k)) }.onFailure { note = store.describe(it) }
     }
@@ -1717,7 +1781,7 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                     if (text != before) break
                 }
                 when {
-                    text != before && text.isNotEmpty() -> { WindowClipboard.text = text; note = "已复制 ${text.length} 字" }
+                    text != before && text.isNotEmpty() -> { WindowClipboard.copied(text); note = "已复制 ${text.length} 字" }
                     // The same text copied again: it is what the watch holds already.
                     text.isNotEmpty() && text == WindowClipboard.text -> note = "已复制 ${text.length} 字"
                     else -> note = "没有选中的文字：长按后拖动来选"
@@ -1751,26 +1815,43 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                         at = end
                     }
                     note = "已粘贴 ${text.length} 字"
-                }.onFailure { note = store.describe(it) }
+                }.onFailure {
+                    // Part of the text may be in: nothing pressed after it runs (an Enter would run half a command).
+                    KeyQueue.abandon()
+                    note = "粘贴中断，之后的按键已取消：请看窗口里的内容"
+                }
             } finally { busy = false }
         }
+    }
+    if (page == "clips") {
+        ClipboardPage(onPaste = { e -> WindowClipboard.use(e); paste(); page = "keys" }, onBack = { page = "keys" })
+        return
     }
     ListScreen { lc ->
         item {
             val clipped = WindowClipboard.text
             Column(morph(lc.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("按键", style = T.t.title, color = T.c.text)
-                Spacer(Modifier.height(2.dp))
-                // What happened last (or is happening), else what the clipboard holds, else how to begin.
-                Box(Modifier.height(18.dp), contentAlignment = Alignment.Center) {
+                Spacer(Modifier.height(4.dp))
+                // What happened last (or is happening); else the clipboard, one tap away: what was copied, to paste
+                // again or edit.
+                Box(Modifier.height(24.dp), contentAlignment = Alignment.Center) {
                     when {
                         busy -> Dots(modifier = Modifier.size(28.dp, 6.dp))
                         note.isNotEmpty() -> Text(note, style = T.t.tiny, color = T.c.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        clipped.isNotEmpty() -> Text(
-                            "剪贴  " + clipped.replace('\n', ' ').trim().take(16) + if (clipped.length > 16) "…" else "",
-                            style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        else -> Text("长按拖动选中文字，再按复制", style = T.t.tiny, color = T.c.muted, maxLines = 1)
+                        else -> Row(
+                            Modifier.clip(CircleShape).background(T.c.surface).clickable { Haptics.tick(ctx); page = "clips" }
+                                .padding(start = 8.dp, end = 6.dp, top = 3.dp, bottom = 3.dp).widthIn(max = 140.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Ic.Paste, null, Modifier.size(11.dp), tint = T.c.accent)
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (clipped.isEmpty()) "剪贴板" else clipped.replace('\n', ' ').trim(),
+                                style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(Ic.Forward, null, Modifier.size(10.dp), tint = T.c.muted)
+                        }
                     }
                 }
             }
@@ -1860,6 +1941,57 @@ private fun KeyCapBase(label: String?, accent: Boolean, enabled: Boolean, onClic
         if (label != null) {
             Spacer(Modifier.height(3.dp))
             Text(label, style = T.t.tiny, color = T.c.muted, maxLines = 1)
+        }
+    }
+}
+
+
+/**
+ * What was copied on the watch, newest first, like a phone keyboard's clipboard: tap one to paste it into the window,
+ * ✎ to change it (it is pasted as changed), swipe left to forget it. The one 粘贴 types is marked.
+ */
+@Composable
+private fun ClipboardPage(onPaste: (WindowClipboard.Entry) -> Unit, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    var editing by remember { mutableStateOf<WindowClipboard.Entry?>(null) }
+    val edit = rememberTextInput { new -> editing?.let { WindowClipboard.edit(it, new) }; editing = null }
+    var confirm by remember { mutableStateOf(false) }
+    LaunchedEffect(confirm) { if (confirm) { delay(2500); confirm = false } }
+    val items = WindowClipboard.history
+    ListScreen { lc ->
+        item { Heading("剪贴板", sub = if (items.isEmpty()) "复制过的文字会留在这里" else "点一条粘贴 · ✎ 修改 · 左滑删除", modifier = morph(lc.spec)) }
+        items(items.size, key = { "c" + items[it].at + "-" + items[it].text.hashCode() }) { i ->
+            val e = items[i]
+            SwipeRow("删除", Ic.Trash, onAction = { WindowClipboard.forget(e) }, modifier = morph(lc.spec)) {
+                ClipRow(e, current = e.text == WindowClipboard.text, onTap = { Haptics.click(ctx); onPaste(e) }, onEdit = { editing = e; edit("修改剪贴", e.text) })
+            }
+        }
+        if (items.isNotEmpty()) item {
+            Item(
+                if (confirm) "再点一次清空" else "清空剪贴板", icon = Ic.Trash, tint = T.c.red, titleColor = if (confirm) T.c.red else T.c.text,
+                modifier = morph(lc.spec),
+            ) { if (!confirm) confirm = true else { WindowClipboard.clear(); confirm = false } }
+        }
+        item { Item("返回按键", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { onBack() } }
+    }
+}
+
+@Composable
+private fun ClipRow(e: WindowClipboard.Entry, current: Boolean, onTap: () -> Unit, onEdit: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(22.dp)).background(T.c.surface).clickable { onTap() }
+            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // The one 粘贴 types: an accent bar at its side.
+        Box(Modifier.size(width = 3.dp, height = 26.dp).clip(CircleShape).background(if (current) T.c.accent else Color.Transparent))
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(e.text.replace('\n', ' ').trim(), style = T.t.body, color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("${e.text.length} 字 · ${relativeTime(e.at)}", style = T.t.tiny, color = if (current) T.c.accent else T.c.muted, maxLines = 1)
+        }
+        Box(Modifier.size(30.dp).clip(CircleShape).background(T.c.surfaceHi).clickable { onEdit() }, contentAlignment = Alignment.Center) {
+            Icon(Ic.Pencil, "修改", Modifier.size(13.dp), tint = T.c.text)
         }
     }
 }

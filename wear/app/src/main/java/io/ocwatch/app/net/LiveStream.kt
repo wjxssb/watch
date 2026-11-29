@@ -133,6 +133,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         ws?.close(1000, null)
         ws = null
         connected = false
+        described = false // what the stream said no longer holds: the card's own listing decides until it speaks again
         dropAudio()
     }
 
@@ -318,7 +319,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = main.post {
             if (!alive) return@post
             alive = false
-            current = null; ws = null; connected = false
+            current = null; ws = null; connected = false; described = false
             // Ended on purpose by the PC (the window closed, another screen took over, the watch was unpaired): not
             // again. Anything else, a plain close included, is an interruption (the watch's own closes never get here:
             // their listener is no longer alive).
@@ -329,7 +330,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = main.post {
             if (!alive) return@post
             alive = false
-            current = null; ws = null; connected = false
+            current = null; ws = null; connected = false; described = false
             // An old gateway has no live windows: still pictures, as before.
             if (response?.code == 404 || response?.code == 400) { videoError = "电脑端不支持实时画面"; return@post }
             scheduleReconnect()
