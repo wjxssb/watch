@@ -66,39 +66,41 @@ class ExplainerDoc(
     val badge: String,
     val controls: List<ExplainerControl>,
     val variants: List<ExplainerVariant>,
+    val version: String = "", // the manifest file's version on the PC (changes when it is regenerated)
 )
 
 class ExplainerControl(val id: String, val label: String, val options: List<Pair<String, String>>) // value, label
 
 class ExplainerVariant(val values: Map<String, String>, val steps: List<ExplainerStep>)
 
-class ExplainerStep(val frame: String, val caption: String) // frame: absolute PC path
+/** [frame]: absolute PC path; [version]: that file's version, so a regenerated frame is fetched again. */
+class ExplainerStep(val frame: String, val caption: String, val version: String = "") {
+    /** The frame as the PC scales it for the watch; the version makes a changed file a different picture. */
+    fun uri(size: Int) = "gw:/watch/thumb?path=" + java.net.URLEncoder.encode(frame, "UTF-8").replace("+", "%20") + "&size=$size&v=" + version
+}
 
-fun isExplainerPath(p: String): Boolean = p.substringBefore('?').substringBefore('#').endsWith(".explainer.json", ignoreCase = true)
+/** An explainer link in text: the file name ends in .explainer.json (any "?query" or "#anchor" aside). */
+fun isExplainerPath(p: String): Boolean = isExplainerFile(p.substringBefore('?').substringBefore('#'))
 
-/** Reads and parses an explainer file on the PC (through the workbench's text reader), kept while in use. */
-suspend fun loadExplainer(app: App, path: String): ExplainerDoc {
-    ScreenCache.get<ExplainerDoc>("explainer:$path")?.let { return it }
-    val text = StringBuilder()
-    var first = 1
-    while (true) {
-        val r = app.store.api.rpc("opencode.workbench", "text", jsonOf("path" to path, "first" to first, "lines" to 2000)).obj
-            ?: throw IllegalStateException("读不到这个讲解")
-        val part = r["text"].text
-        text.append(if (text.isEmpty()) "" else "\n").append(part)
-        val total = r["total"].long.toInt()
-        val got = part.count { it == '\n' } + 1
-        first += got
-        if (first > total || part.isEmpty() || first > 20_000) break
-    }
-    val doc = parseExplainer(text.toString(), path.substringBeforeLast('/'))
+/** A file path, taken exactly as the filesystem spells it. */
+fun isExplainerFile(p: String): Boolean = p.endsWith(".explainer.json", ignoreCase = true)
+
+/**
+ * Reads an explainer from the PC, whole and with versions (the gateway's /watch/explainer). The parsed copy is kept
+ * for instant reopening, and [fresh] asks the PC again: a regenerated explainer replaces the kept one.
+ */
+suspend fun loadExplainer(app: App, path: String, fresh: Boolean = false): ExplainerDoc {
+    if (!fresh) ScreenCache.get<ExplainerDoc>("explainer:$path")?.let { return it }
+    val r = app.api.get("/watch/explainer", mapOf("path" to path)).obj ?: throw IllegalStateException("读不到这个讲解")
+    val manifest = r["manifest"].obj ?: throw IllegalStateException("讲解文件格式不对")
+    val frames = r["frames"].obj.orEmpty().mapValues { (it.value as? JsonPrimitive)?.content ?: "" }
+    val doc = parseExplainer(manifest, path.substringBeforeLast('/'), frames, r["version"].text)
     ScreenCache.put("explainer:$path", doc)
     return doc
 }
 
-fun parseExplainer(json: String, dir: String): ExplainerDoc {
-    val o = LenientJson.parseToJsonElement(json) as? JsonObject ?: throw IllegalStateException("讲解文件格式不对")
-    fun abs(p: String) = if (p.startsWith("/")) p else normPath("$dir/$p")
+fun parseExplainer(o: JsonObject, dir: String, frames: Map<String, String> = emptyMap(), version: String = ""): ExplainerDoc {
+    fun abs(p: String) = normPath(if (p.startsWith("/")) p else "$dir/$p")
     val controls = (o["controls"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { c ->
         ExplainerControl(
             c["id"].text, c["label"].text,
@@ -106,14 +108,14 @@ fun parseExplainer(json: String, dir: String): ExplainerDoc {
         )
     }
     fun steps(a: JsonArray?) = a.orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { s ->
-        s["frame"].text.takeIf { it.isNotEmpty() }?.let { ExplainerStep(abs(it), s["caption"].text) }
+        s["frame"].text.takeIf { it.isNotEmpty() }?.let { f -> val p = abs(f); ExplainerStep(p, s["caption"].text, frames[p] ?: frames.entries.firstOrNull { normPath(it.key) == p }?.value ?: "") }
     }
     val variants = (o["variants"] as? JsonArray)?.mapNotNull { it as? JsonObject }?.map { v ->
         ExplainerVariant((v["values"] as? JsonObject).orEmpty().mapValues { (it.value as? JsonPrimitive)?.content ?: "" }, steps(v["steps"] as? JsonArray))
     }?.filter { it.steps.isNotEmpty() }
         ?: listOf(ExplainerVariant(emptyMap(), steps(o["steps"] as? JsonArray))) // a single sequence without switches
     if (variants.isEmpty() || variants.all { it.steps.isEmpty() }) throw IllegalStateException("这个讲解没有画面")
-    return ExplainerDoc(o["title"].text, o["badge"].text, controls.filter { it.options.size > 1 }, variants)
+    return ExplainerDoc(o["title"].text, o["badge"].text, controls.filter { it.options.size > 1 }, variants, version)
 }
 
 /** Where the wearer is in an explainer (switches and step), shared by the inline card and the full-screen view. */
@@ -148,7 +150,10 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     var error by remember(path) { mutableStateOf<String?>(null) }
     val doc by produceState<ExplainerDoc?>(ScreenCache.get("explainer:$path"), path) {
-        if (value == null) value = runCatching { loadExplainer(app, path) }.onFailure { error = app.store.describe(it as? Exception ?: Exception(it)) }.getOrNull()
+        // What was kept shows at once; the PC is asked again, so a regenerated explainer replaces it.
+        runCatching { loadExplainer(app, path, fresh = true) }
+            .onSuccess { value = it }
+            .onFailure { if (value == null) error = app.store.describe(it as? Exception ?: Exception(it)) }
     }
     val d = doc
     Column(
@@ -167,10 +172,10 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
         val steps = v.steps
         val step = place.step.coerceIn(0, steps.lastIndex)
         val frame = steps[step]
-        val fv = rememberFrame(frame.frame, 520)
+        val fv = rememberFrame(frame.uri(520), 520)
         val bmp = fv.shown
         // The next frame waits in the cache, so stepping is instant.
-        LaunchedEffect(frame.frame) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.frame, 520) } } }
+        LaunchedEffect(frame.uri(520)) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.uri(520), 520) } } }
         fun go(to: Int) { val n = to.coerceIn(0, steps.lastIndex); if (n != place.step) { Haptics.tick(ctx); place.step = n } }
 
         // The frame: tap for full screen, long-press to quote this frame into the message being gathered.
@@ -282,7 +287,7 @@ fun ExplainerScreen(path: String) {
     val app = LocalApp.current
     val nav = LocalNav.current
     val ctx = LocalContext.current
-    Loaded("explainer:$path", "讲解", load = { loadExplainer(app, path) }) { d, _ ->
+    Loaded("explainer:$path", "讲解", load = { loadExplainer(app, path, fresh = true) }) { d, _ ->
         val place = remember(path) { ExplainerPlace.of(path) }
         val v = place.variant(d)
         val steps = v.steps
@@ -290,9 +295,9 @@ fun ExplainerScreen(path: String) {
         val frame = steps[step]
         var zoomed by remember { mutableStateOf(false) }
         var captionOpen by remember { mutableStateOf(false) }
-        val fv = rememberFrame(frame.frame, 1400)
+        val fv = rememberFrame(frame.uri(1400), 1400)
         val bmp = fv.shown?.takeIf { fv.current } // full screen shows only the selected step's pixels
-        LaunchedEffect(frame.frame) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.frame, 1400) } } }
+        LaunchedEffect(frame.uri(1400)) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.uri(1400), 1400) } } }
         fun go(to: Int) { val n = to.coerceIn(0, steps.lastIndex); if (n != place.step) { Haptics.tick(ctx); place.step = n } }
         Box(Modifier.fillMaxSize().background(T.c.bg)) {
             ZoomableImage(

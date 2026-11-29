@@ -13,7 +13,7 @@
 
 import { existsSync, mkdirSync, openSync, readSync, closeSync, readdirSync, unlinkSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync, chmodSync } from "node:fs"
 import { homedir, hostname, loadavg, totalmem, freemem, uptime, cpus } from "node:os"
-import { join, extname } from "node:path"
+import { join, extname, dirname, isAbsolute, resolve } from "node:path"
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto"
 import type { Server, ServerWebSocket } from "bun"
 import { handleDocs } from "./docs"
@@ -972,6 +972,50 @@ async function attachment(url: URL): Promise<Response> {
   return new Response(bytes, { headers: { "content-type": mime, "cache-control": "private, max-age=3600" } })
 }
 
+const EXPLAINER_MAX_BYTES = 4 * 1024 * 1024
+
+function fileVersion(st: { mtimeMs: number; size: number }): string {
+  return `${Math.floor(st.mtimeMs)}-${st.size}`
+}
+
+function explainer(file: string): Response {
+  if (!file.startsWith("/") || !file.toLowerCase().endsWith(".explainer.json")) return json({ error: "unsupported" }, 400)
+  let st
+  try {
+    st = statSync(file)
+  } catch {
+    return json({ error: "not_found" }, 404)
+  }
+  if (!st.isFile() || st.size > EXPLAINER_MAX_BYTES) return json({ error: "unsupported" }, 400)
+  let manifest: any
+  try {
+    manifest = JSON.parse(readFileSync(file, "utf8"))
+  } catch {
+    return json({ error: "invalid" }, 422)
+  }
+  if (!manifest || typeof manifest !== "object") return json({ error: "invalid" }, 422)
+  const dir = dirname(file)
+  const frames: Record<string, string> = {}
+  const steps = [
+    ...(Array.isArray(manifest.steps) ? manifest.steps : []),
+    ...(Array.isArray(manifest.variants) ? manifest.variants.flatMap((v: any) => (Array.isArray(v?.steps) ? v.steps : [])) : []),
+  ]
+  for (const step of steps) {
+    const f = typeof step?.frame === "string" ? step.frame : ""
+    if (!f) continue
+    const abs = isAbsolute(f) ? f : resolve(dir, f)
+    if (abs in frames) continue
+    try {
+      frames[abs] = fileVersion(statSync(abs))
+    } catch {
+      frames[abs] = "missing"
+    }
+  }
+  // Only what the watch draws: the page's own HTML stays on the PC.
+  const { html: _html, ...rest } = manifest
+  return json({ path: file, version: fileVersion(st), manifest: rest, frames })
+}
+
 // --------------------------------------------------------------------- routes
 
 async function handle(req: Request, server: Server): Promise<Response | undefined> {
@@ -1179,6 +1223,9 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     return thumbnail({ path: file }, size)
   }
   // Thumbnail of posted image bytes (data: URIs inside messages).
+  // An OpenCode step-by-step explainer, read whole (the text reader truncates long lines) with a version for
+  // the manifest and each frame, so the watch can tell a regenerated explainer from the one it has.
+  if (path === "/watch/explainer" && req.method === "GET") return explainer(url.searchParams.get("path") ?? "")
   if (path === "/watch/thumb" && req.method === "POST") {
     const size = Math.min(1024, Math.max(64, Number(url.searchParams.get("size") ?? 480) || 480))
     const bytes = new Uint8Array(await req.arrayBuffer())

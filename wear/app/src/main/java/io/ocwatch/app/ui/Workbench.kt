@@ -198,7 +198,7 @@ fun OpenScreen(args: OpenArgs) {
         d["pending"].bool -> Centered(Ic.File, d["name"].text, "正在转换成可以翻看的页面…", busy = true)
         d["problem"].text.isNotEmpty() -> Centered(Ic.Warn, d["name"].text, d["problem"].text)
         // Whichever way it was reached (a link, a file list), an explainer is shown as one.
-        isExplainerPath(d["path"].text) -> ExplainerScreen(d["path"].text)
+        isExplainerFile(d["path"].text) -> ExplainerScreen(d["path"].text)
         else -> when (d["kind"].text) {
             "folder" -> WbFilesScreen(d["path"].text)
             "document", "notebook" -> DocScreen(d)
