@@ -1062,7 +1062,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     val volumeMax = remember { audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) }
     var volume by remember { mutableIntStateOf(audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)) }
     // Kept current while the menu shows it (the wearer may change it elsewhere: the quick panel, earbuds).
-    LaunchedEffect(menu) { while (isActive && menu) { volume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC); delay(1500) } }
+    // The screen can be seen: in front, lit; [looking] also means the picture (not the menu) is on it.
+    val inFront = lifecycle.lifecycle.currentStateAsState().value.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+    val seen = inFront && !live.dark
+    val looking = seen && !menu
+    LaunchedEffect(menu, seen) { while (isActive && menu && seen) { volume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC); delay(1500) } }
     fun setVolume(direction: Int) {
         Haptics.tick(ctx)
         audioManager.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, direction, 0)
@@ -1083,14 +1087,18 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // Its own state, below any real message (a status always wins); only while the picture (and so the line) is shown.
     var volumeHint by remember { mutableStateOf(false) }
     var volumeHinted by remember { mutableStateOf(false) }
-    LaunchedEffect(live, sound, menu, volumeHinted) {
-        if (!sound || menu || volumeHinted) return@LaunchedEffect
+    // Waits (and counts its seconds) only while it could be seen: the picture on a lit screen, no message over it.
+    // Once it has appeared, it has been said (an interruption does not bring it back).
+    val statusFree = status.isEmpty()
+    // (Not keyed on [volumeHinted]: marking it shown must not end the four seconds it is shown for.)
+    LaunchedEffect(live, sound, looking, statusFree) {
+        if (!sound || !looking || !statusFree || volumeHinted) return@LaunchedEffect
         try {
             while (isActive) {
                 delay(2000)
                 if (android.os.SystemClock.uptimeMillis() - live.lastSound > 3000) continue
                 volume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
-                if (volume == 0) { volumeHint = true; delay(4000); volumeHinted = true; break }
+                if (volume == 0) { volumeHint = true; volumeHinted = true; delay(4000); break }
             }
         } finally { volumeHint = false }
     }
@@ -1118,8 +1126,6 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     LaunchedEffect(cardId) { runCatching { focus.requestFocus() } }
     // Still pictures only while there is a picture to look at: not with the screen dark, the app in the background or
     // the menu over it.
-    val inFront = lifecycle.lifecycle.currentStateAsState().value.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
-    val looking = inFront && !live.dark && !menu
     LaunchedEffect(cardId, sharp, liveOk, looking) {
         // Live: no still pictures at all (the stream carries every change, smaller and sooner).
         if (liveOk || !looking) return@LaunchedEffect
