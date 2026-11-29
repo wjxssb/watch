@@ -71,6 +71,7 @@ object LocalAppHolder {
 
 @Composable
 fun ModelsScreen(target: Any?) {
+    EditingDraft(target as? Draft)
     val app = LocalApp.current
     val store = app.store
     val nav = LocalNav.current
@@ -139,6 +140,7 @@ fun VariantsScreen(args: VariantArgs) {
 
 @Composable
 fun AgentsScreen(target: Any?) {
+    EditingDraft(target as? Draft)
     val store = LocalApp.current.store
     val nav = LocalNav.current
     val sid = target as? String
@@ -166,6 +168,7 @@ fun AgentsScreen(target: Any?) {
 
 @Composable
 fun CommandsScreen(draft: Draft) {
+    EditingDraft(draft)
     val store = LocalApp.current.store
     val nav = LocalNav.current
     var filter by remember { mutableStateOf("") }
@@ -203,6 +206,7 @@ fun CommandsScreen(draft: Draft) {
 
 @Composable
 fun AttachScreen(draft: Draft) {
+    EditingDraft(draft)
     val store = LocalApp.current.store
     val nav = LocalNav.current
     var query by remember { mutableStateOf("") }
@@ -292,6 +296,7 @@ class DirArgs(val title: String, val start: String, val onPick: (String) -> Unit
 
 @Composable
 fun DirectoriesScreen(target: Any?) {
+    EditingDraft(target as? Draft)
     val app = LocalApp.current
     val store = app.store
     val nav = LocalNav.current

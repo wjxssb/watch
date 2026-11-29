@@ -1,5 +1,6 @@
 package io.ocwatch.app.ui
 
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.graphics.Color
@@ -53,6 +54,8 @@ class Draft {
     val agents = mutableStateListOf<String>()
     val skills = mutableStateListOf<Pair<String, String>>() // id, name
     val quotes = mutableStateListOf<Quote>() // text picked out to ask about
+    /** Screens editing this draft right now (pickers): a merge waits until they are closed. */
+    var editors by mutableStateOf(0)
     var directory by mutableStateOf("")
     var model by mutableStateOf<Triple<String, String, String>?>(null) // provider, id, variant
     var agent by mutableStateOf<String?>(null)
@@ -97,10 +100,20 @@ object Drafts {
         map.remove(key)?.takeIf { !it.sent && !it.sending }?.let { map[key] = it; return it }
         val a = ComposeArgs(sid)
         map[key] = a
-        // Bounded: empty drafts go first, then the oldest.
-        while (map.size > 12) map.remove((map.entries.firstOrNull { it.value.isEmpty() } ?: map.entries.first()).key)
+        trim(keep = a)
         return a
     }
+
+    /** Bounded to 12: empty drafts go first, then the oldest; the one just used or recovered stays. */
+    private fun trim(keep: ComposeArgs) {
+        while (map.size > 12) {
+            val victim = map.entries.firstOrNull { it.value.isEmpty() && it.value !== keep } ?: map.entries.first { it.value !== keep }
+            map.remove(victim.key)
+        }
+    }
+
+    /** Merges waiting for an editor (a picker) of the older draft to close. */
+    private val pending = ArrayList<Pair<ComposeArgs, ComposeArgs>>()
 
     /** Taken out while it is being sent: what is gathered next starts a new message. */
     @Synchronized
@@ -116,11 +129,26 @@ object Drafts {
     fun restore(failed: ComposeArgs) {
         val key = failed.sessionId ?: ""
         val current = map[key]
-        if (current == null || current === failed) { map[key] = failed; return }
+        if (current == null || current === failed) { map[key] = failed; trim(keep = failed); return }
         // Into whichever was started later (sends can fail out of order); the earlier one is folded in ahead of it.
         val newer = if (current.created > failed.created) current else failed
         val a = if (newer === current) failed else current
         map[key] = newer
+        trim(keep = newer)
+        // An editor still open on the older draft would write into a draft about to be folded away: wait for it.
+        if (a.draft.editors > 0) { pending.add(a to newer); return }
+        merge(a, newer)
+    }
+
+    /** An editor closed: merges that were waiting for it happen now. */
+    @Synchronized
+    fun settle() {
+        val ready = pending.filter { it.first.draft.editors <= 0 }
+        pending.removeAll(ready)
+        ready.forEach { (a, newer) -> merge(a, newer) }
+    }
+
+    private fun merge(a: ComposeArgs, newer: ComposeArgs) {
         val o = a.draft; val n = newer.draft
         n.text = listOf(o.text.trim(), n.text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
         n.quotes.addAll(0, o.quotes)
@@ -177,9 +205,11 @@ fun ComposeScreen(args: ComposeArgs) {
         val delivery = if (busy) d.delivery else null
         store.act("发送") {
             var ok = false
+            var createdId: String? = null
             try {
                 val id = sid ?: run {
                     val created = store.createSession(directory.ifEmpty { null })
+                    createdId = created // the conversation exists now, whatever fails next
                     agentPick?.let { store.api.post("/api/session/$created/agent", jsonOf("agent" to it)) }
                     modelPick?.let { (p, m, v) -> store.api.post("/api/session/$created/model", jsonOf("model" to mapOf("providerID" to p, "id" to m, "variant" to v.ifEmpty { null }))) }
                     created
@@ -208,7 +238,21 @@ fun ComposeScreen(args: ComposeArgs) {
                 }
             } finally {
                 args.sending = false
-                if (!ok) Drafts.restore(args)
+                if (!ok) {
+                    val made = createdId
+                    if (sid == null && made != null) {
+                        // The new conversation was created before the failure: the draft belongs to it now, so
+                        // trying again continues there instead of starting yet another conversation.
+                        val moved = ComposeArgs(made)
+                        val o = args.draft; val n = moved.draft
+                        n.text = o.text; n.quotes.addAll(o.quotes); n.files.addAll(o.files); n.agents.addAll(o.agents); n.skills.addAll(o.skills)
+                        n.command = o.command; n.shell = o.shell; n.delivery = o.delivery
+                        args.mergedInto = moved
+                        if (AskState.target === args) AskState.target = moved
+                        Drafts.restore(moved)
+                        store.scope.launch { runCatching { store.refreshSessions() } }
+                    } else Drafts.restore(args)
+                }
             }
         }
     }
@@ -244,7 +288,7 @@ fun ComposeScreen(args: ComposeArgs) {
                         // Fixed while it is being sent (removing or opening them then would change what failed or went out).
                         QuotesChip(
                             d.quotes, Modifier.widthIn(max = 110.dp),
-                            onOpen = if (d.quotes.size > 1 && !sending) ({ nav.go("quotes", d.quotes) }) else null,
+                            onOpen = if (d.quotes.size > 1 && !sending) ({ nav.go("quotes", d) }) else null,
                             onRemove = if (sending) null else ({ d.quotes.clear() }),
                         )
                         for (pic in pictures.take(4)) RemoteImage(pic, Modifier.size(width = 36.dp, height = 26.dp).clip(RoundedCornerShape(6.dp)), size = 140, scale = androidx.compose.ui.layout.ContentScale.Crop)
@@ -292,9 +336,19 @@ fun ComposeScreen(args: ComposeArgs) {
 
 class ComposeMore(val args: ComposeArgs, val send: (String) -> Unit)
 
+/** Marks a screen as editing [d] while it is shown (see [Drafts.settle]). */
+@Composable
+fun EditingDraft(d: Draft?) {
+    androidx.compose.runtime.DisposableEffect(d) {
+        d?.let { it.editors++ }
+        onDispose { d?.let { it.editors-- }; Drafts.settle() }
+    }
+}
+
 /** Everything about a message that is not the text itself. */
 @Composable
 fun ComposeMoreScreen(more: ComposeMore) {
+    EditingDraft(more.args.draft)
     val store = LocalApp.current.store
     val nav = LocalNav.current
     val d = more.args.draft

@@ -197,7 +197,12 @@ fun WorktreesScreen() {
         if (p != null) {
             ListScreen { ctx ->
                 item { Heading(p.branch.ifEmpty { p.directory.substringAfterLast('/') }, sub = shortPath(p.directory), modifier = morph(ctx.spec)) }
-                item { Item("在这里开新会话", icon = Ic.Plus, modifier = morph(ctx.spec)) { val a = ComposeArgs(null); a.draft.directory = p.directory; picked = null; nav.go("compose", a) } }
+                item { Item("在这里开新会话", icon = Ic.Plus, modifier = morph(ctx.spec)) {
+                    // The new-conversation draft (kept like the others); its folder becomes this one only if it holds nothing yet.
+                    val a = Drafts.forSession(null)
+                    if (a.isEmpty()) a.draft.directory = p.directory
+                    picked = null; nav.go("compose", a)
+                } }
                 item { Item("看改动", sub = if (p.files == 0) "没有改动" else "${p.files} 个文件", icon = Ic.Diff, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(directory = p.directory)) } }
                 item { Item("看文件", icon = Ic.Folder, modifier = morph(ctx.spec)) { nav.go("wbFiles", p.directory) } }
                 item { Item("开终端", icon = Ic.Terminal, modifier = morph(ctx.spec)) { app.ui.directory = p.directory; nav.go("terminals") } }

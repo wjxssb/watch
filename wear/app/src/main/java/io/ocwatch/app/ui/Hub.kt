@@ -578,12 +578,7 @@ fun FileScreen(path: String) {
     Loaded("file$path", path.substringAfterLast('/'), load = { store.api.get("/api/fs/preview", mapOf("path" to path)).obj ?: JsonObject(emptyMap()) }) { f, _ ->
         val content = f["content"].text
         val md = path.endsWith(".md", true)
-        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = {
-            val args = ComposeArgs(null)
-            args.draft.files.add(path)
-            args.draft.directory = path.substringBeforeLast('/')
-            nav.go("compose", args)
-        }) { ctx ->
+        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = { askAbout(nav, path) }) { ctx ->
             item { Heading(path.substringAfterLast('/'), sub = shortPath(path.substringBeforeLast('/')) + " · " + compactNumber(f["bytes"].long) + "B", modifier = morph(ctx.spec)) }
             if (f["binary"].bool) item { Text("二进制文件，无法预览", style = T.t.small, color = T.c.muted, modifier = Modifier.padding(10.dp)) }
             else {

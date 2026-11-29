@@ -171,7 +171,7 @@ object AskState {
 fun BoxScope.GatheredCapsule(onOpen: (ComposeArgs) -> Unit) {
     val t = AskState.target ?: return
     val n = t.draft.quotes.size + t.draft.files.size
-    if (n == 0 || t.sent || t.sending || t.onScreen) return
+    if (n == 0 || t.sent || t.sending || t.onScreen || t.draft.editors > 0) return
     val ctx = LocalContext.current
     Row(
         Modifier.align(Alignment.TopCenter).padding(top = 24.dp).height(24.dp).clip(CircleShape).background(Color(0xF02A2A31))
@@ -218,8 +218,10 @@ fun QuotesChip(quotes: List<Quote>, modifier: Modifier = Modifier, onOpen: (() -
 
 /** The quotes of a draft, one row each, removable. */
 @Composable
-fun QuotesScreen(quotes: androidx.compose.runtime.snapshots.SnapshotStateList<Quote>) {
+fun QuotesScreen(draft: Draft) {
     val nav = LocalNav.current
+    EditingDraft(draft)
+    val quotes = draft.quotes
     ListScreen { ctx ->
         item { Heading("引用", sub = "${quotes.size} 段", modifier = morph(ctx.spec)) }
         for (q in quotes.toList()) item {

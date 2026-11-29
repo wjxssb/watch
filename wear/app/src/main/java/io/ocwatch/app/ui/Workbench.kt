@@ -830,7 +830,12 @@ fun WebReaderScreen(url: String) {
                 item {
                     Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         RoundAction(Ic.Globe, size = 34.dp, label = "实时页面") { nav.go("web", url) }
-                        RoundAction(Ic.Chat, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", ComposeArgs(null, initial = "看一下这个网页：$url\n")) }
+                        RoundAction(Ic.Chat, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) {
+                            val a = Drafts.forSession(null)
+                            val line = "看一下这个网页：$url"
+                            if (!a.draft.text.contains(url)) a.draft.text = listOf(a.draft.text.trim(), line).filter { it.isNotEmpty() }.joinToString("\n")
+                            nav.go("compose", a)
+                        }
                     }
                 }
                 markdownItems("w", blocks, ctx)

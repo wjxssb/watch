@@ -263,7 +263,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "image" to { k -> ImageScreen(LocalNav.current.arg<String>(k) ?: "") },
     "pages" to { k -> LocalNav.current.arg<PagesArgs>(k)?.let { PagesScreen(it) } },
     "mark" to { k -> LocalNav.current.arg<MarkArgs>(k)?.let { MarkScreen(it) } },
-    "quotes" to { k -> LocalNav.current.arg<androidx.compose.runtime.snapshots.SnapshotStateList<Quote>>(k)?.let { QuotesScreen(it) } },
+    "quotes" to { k -> LocalNav.current.arg<Draft>(k)?.let { QuotesScreen(it) } },
     "workbench" to { k -> WorkbenchScreen(LocalNav.current.arg<String>(k)) },
     "wbFiles" to { k -> WbFilesScreen(LocalNav.current.arg<String>(k) ?: "") },
     "open" to { k ->
