@@ -1066,7 +1066,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     val inFront = lifecycle.lifecycle.currentStateAsState().value.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
     val seen = inFront && !live.dark
     val looking = seen && !menu
-    LaunchedEffect(menu, seen) { while (isActive && menu && seen) { volume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC); delay(1500) } }
+    LaunchedEffect(menu, seen, sound) { while (isActive && menu && seen && sound) { volume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC); delay(1500) } }
     fun setVolume(direction: Int) {
         Haptics.tick(ctx)
         audioManager.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, direction, 0)
