@@ -145,6 +145,28 @@ fun BoxScope.AskCapsule(toolbar: AskToolbar, sourceOf: () -> String?, onAsk: (Qu
 object AskState {
     var target by mutableStateOf<ComposeArgs?>(null)
 
+    /** Drafts with a quoted file still being saved on the PC: reserved at the action, not sendable until it lands. */
+    private val saves = androidx.compose.runtime.mutableStateListOf<ComposeArgs>()
+    fun savingInto(a: ComposeArgs): Boolean = saves.any { it.current() === a }
+
+    /**
+     * A quote whose file must first be saved on the PC: the destination draft (and a new conversation's folder) is
+     * decided now, at the long-press, and held until [save] ends; the file then joins that draft (or wherever a
+     * failed-send merge moved it), whatever the wearer did meanwhile.
+     */
+    fun gatherLater(store: io.ocwatch.app.data.Store, sessionId: String?, here: String, label: String, save: suspend () -> Pair<String, String?>?, done: (Boolean) -> String) {
+        val reserved = gather(sessionId, here)
+        saves.add(reserved)
+        store.act(label) {
+            try {
+                val (path, origin) = save() ?: run { store.toast("这个引用不了"); return@act }
+                store.toast(done(reserved.current().draft.addFile(path, origin = origin?.takeIf { normPath(it) != normPath(path) })))
+            } finally {
+                saves.remove(reserved)
+            }
+        }
+    }
+
     /** The draft the next quote goes into; a new conversation's draft takes the folder the wearer is in ([here]). */
     fun gather(sessionId: String?, here: String): ComposeArgs = Drafts.forSession(sessionId).also { it.followFolder(here); target = it }
 }

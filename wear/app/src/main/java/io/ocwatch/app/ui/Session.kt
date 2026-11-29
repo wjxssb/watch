@@ -841,8 +841,9 @@ suspend fun loadImageOrThrow(app: App, uri: String, size: Int = 420): ImageBitma
 fun quoteImage(app: App, uri: String, shown: ImageBitmap, origin: String? = null) {
     val store = app.store
     val target = store.lastSessionId
-    val here = app.ui.directory // both decided at the long-press, not when the save finishes // decided at the long-press, not when the save finishes
-    store.act("引用图片") {
+    val here = app.ui.directory
+    // The destination is decided at the long-press, not when the save finishes.
+    AskState.gatherLater(store, target, here, "引用图片", save = {
         val path = when {
             uri.startsWith("file://") -> android.net.Uri.decode(uri.removePrefix("file://"))
             uri.startsWith("/") -> uri
@@ -857,10 +858,8 @@ fun quoteImage(app: App, uri: String, shown: ImageBitmap, origin: String? = null
                 io.ocwatch.app.net.LenientJson.parseToJsonElement(String(app.api.postBytes("/watch/mark", out.toByteArray())))["path"].text
             }
         }
-        if (path.isEmpty()) { store.toast("这张图片引用不了"); return@act }
-        val draft = AskState.gather(target, here)
-        store.toast(if (draft.draft.addFile(path, origin = origin?.takeIf { normPath(it) != normPath(path) })) "已引用图片" else "已引用过")
-    }
+        path.takeIf { it.isNotEmpty() }?.let { it to origin }
+    }, done = { added -> if (added) "已引用图片" else "已引用过" })
 }
 
 /**
@@ -924,16 +923,15 @@ fun pcPath(raw: String, base: String?, here: String?, literal: Boolean = false):
 fun quoteAttachment(app: App, a: Attachment) {
     val store = app.store
     val target = store.lastSessionId
-    val here = app.ui.directory // both decided at the long-press, not when the save finishes
-    store.act("引用附件") {
+    val here = app.ui.directory
+    // The destination is decided at the long-press, not when the save finishes.
+    AskState.gatherLater(store, target, here, "引用附件", save = {
         val path = a.ref?.let { ref ->
             val q = ref.split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }
             app.api.get("/watch/attachment", q + ("save" to "1"))["path"].text.ifEmpty { null }?.also { SavedCopies.put(it, a.path) }
         } ?: a.path
-        if (path == null) { store.toast("这个附件引用不了"); return@act }
-        val draft = AskState.gather(target, here)
-        store.toast(if (draft.draft.addFile(path, origin = a.path?.takeIf { it != path })) "已引用 ${a.name}" else "已引用过")
-    }
+        path?.let { it to a.path }
+    }, done = { added -> if (added) "已引用 ${a.name}" else "已引用过" })
 }
 
 @Composable

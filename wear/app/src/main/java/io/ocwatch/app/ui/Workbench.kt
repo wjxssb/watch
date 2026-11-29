@@ -464,7 +464,7 @@ private fun WbTextScreen(d: JsonObject) {
         }
     }
     LaunchedEffect(path, version) { if (kept == null) more() }
-    val dir = path.substringBeforeLast('/')
+    val dir = parentOf(path)
     QuoteSource("《${d["name"].text}》")
     val lang = remember(path) { languageForPath(path) }
     val blocks = remember(text, markdown) { if (markdown) markdownBlocks(text) else emptyList() }
@@ -504,8 +504,8 @@ private fun WbTableScreen(d: JsonObject) {
                     for (s in sheets.take(4)) Tag(s, if (s == t["sheet"].text) T.c.accent else T.c.muted, Modifier.clickable { sheet = s })
                 }
             }
-            item { LinksIn(path.substringBeforeLast('/')) { TableBlock(rows) } }
-            item { PillButton("逐行查看", primary = false, icon = Ic.Stack) { nav.go("table", TableArgs(rows, path.substringBeforeLast('/'))) } }
+            item { LinksIn(parentOf(path)) { TableBlock(rows) } }
+            item { PillButton("逐行查看", primary = false, icon = Ic.Stack) { nav.go("table", TableArgs(rows, parentOf(path))) } }
             if (first > 0) item { Item("上一段", icon = Ic.Up, tint = T.c.muted, modifier = morph(ctx.spec)) { first = (first - 40).coerceAtLeast(0) } }
             if (first + body.size < total) item { Item("下一段", sub = "第 ${first + body.size + 1} 行起", icon = Ic.Down, tint = T.c.muted, modifier = morph(ctx.spec)) { first += 40 } }
         }

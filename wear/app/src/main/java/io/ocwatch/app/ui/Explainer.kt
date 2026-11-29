@@ -94,7 +94,7 @@ suspend fun loadExplainer(app: App, path: String, fresh: Boolean = false): Expla
     val r = app.api.get("/watch/explainer", mapOf("path" to path)).obj ?: throw IllegalStateException("读不到这个讲解")
     val manifest = r["manifest"].obj ?: throw IllegalStateException("讲解文件格式不对")
     val frames = r["frames"].obj.orEmpty().mapValues { (it.value as? JsonPrimitive)?.content ?: "" }
-    val doc = parseExplainer(manifest, path.substringBeforeLast('/'), frames, r["version"].text)
+    val doc = parseExplainer(manifest, parentOf(path), frames, r["version"].text)
     ScreenCache.put("explainer:$path", doc)
     return doc
 }

@@ -106,6 +106,7 @@ class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: B
 
     /** What this message's mode cannot carry: a shell command takes only its text, a slash command no skills. */
     fun blocked(): String? = when {
+        AskState.savingInto(this) -> "引用的附件还在保存"
         draft.shell && (draft.quotes.isNotEmpty() || draft.files.isNotEmpty() || draft.agents.isNotEmpty() || draft.skills.isNotEmpty()) -> "命令模式不带引用和附件"
         draft.command != null && draft.skills.isNotEmpty() -> "命令不带技能"
         else -> null
@@ -130,6 +131,9 @@ class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: B
         if (sessionId != null || draft.directoryChosen) return
         if (isEmpty() || !draft.directoryInit) { draft.directory = here; draft.directoryInit = true }
     }
+
+    /** The draft this one's content lives in now (itself, or where a failed-send merge moved it). */
+    fun current(): ComposeArgs { var t = this; while (true) t = t.mergedInto ?: return t }
 
     fun isEmpty() = draft.text.isBlank() && draft.files.isEmpty() && draft.quotes.isEmpty() && draft.agents.isEmpty() && draft.skills.isEmpty() && draft.command == null
 }
