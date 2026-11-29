@@ -922,15 +922,22 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     }
 
     // Zoomed in, the window comes at its full resolution (sharp details for fine work); otherwise dial-sized.
-    val sharp = zoom > 1.3f
+    val sharp = zoom > 1.01f
     LaunchedEffect(cardId) { runCatching { focus.requestFocus() } }
     LaunchedEffect(cardId, sharp) {
         var stamp: Long? = null
         while (isActive) {
             try {
-                val max = if (sharp) listOf(1800, 1800) else listOf(680, 900)
+                // The feed never enlarges and allows up to 4096 a side: zoomed, that is the window's own resolution.
+                val max = if (sharp) listOf(4096, 4096) else listOf(680, 900)
                 val (meta, bytes) = app.api.feed(jsonOf("op" to "card", "card" to cardId, "max" to max, "since" to stamp, "wait" to if (stamp == null) null else 20, "quality" to if (sharp) 80 else 72))
-                if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()?.let { frame = it }
+                if (bytes != null) {
+                    // A very large window (over ~2.5 MP) is decoded at 16-bit colour: half the memory on a watch, text as sharp.
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    val opts = BitmapFactory.Options().apply { if (bounds.outWidth.toLong() * bounds.outHeight > 2_500_000L) inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()?.let { frame = it }
+                }
                 stamp = meta["stamp"].long.takeIf { it > 0 } ?: stamp
                 meta["size"].arr.getOrNull(1).long.toInt().takeIf { it > 0 }?.let { cardHeight = it }
                 status = ""
@@ -1085,6 +1092,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                             }
                             val pressed = event.changes.filter { it.pressed }
                             if (pressed.size > 1 && !held) {
+                                // Moving the view: a click still waiting (from a tap just before) is dropped, not sent to
+                                // whatever ends up under that spot.
+                                if (!multi) { pendingClick?.cancel(); pendingClick = null }
                                 multi = true
                                 val z = event.calculateZoom()
                                 val c = event.calculateCentroid(useCurrent = true)
@@ -1095,7 +1105,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                 val ch = pressed[0]
                                 val d = ch.position - ch.previousPosition
                                 travel += d
-                                if (!moved && travel.getDistance() > slop) moved = true
+                                if (!moved && travel.getDistance() > slop) { moved = true; if (!held) { pendingClick?.cancel(); pendingClick = null } }
                                 if (held) {
                                     // Drawing the drag's way, a point every few pixels (the program gets all of them at the end).
                                     if (path.isEmpty() || (ch.position - path.last()).getDistance() > 6f) { path.add(ch.position); if (path.size <= 400) dragPath = path.toList() }
@@ -1141,12 +1151,12 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                         } else {
                             lastTapAt = now; lastTapPos = down.position
                             val p = down.position
+                            // Where on the window was tapped is decided now, at the tap (the view may move meanwhile).
+                            val f = startF
                             pendingClick = scope.launch {
                                 delay(300)
-                                fractionAt(p)?.let { f ->
-                                    Haptics.tick(ctx); lastTap = p
-                                    pointer("click", f, mapOf("button" to 1, "clicks" to 1, "take" to true))
-                                }
+                                Haptics.tick(ctx); lastTap = p
+                                pointer("click", f, mapOf("button" to 1, "clicks" to 1, "take" to true))
                             }
                         }
                     }

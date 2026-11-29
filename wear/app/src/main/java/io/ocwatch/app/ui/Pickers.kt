@@ -69,6 +69,14 @@ suspend fun conversationDir(store: io.ocwatch.app.data.Store, sid: String?): Str
     return runCatching { store.api.data("/api/session/$sid").path("location", "directory").text.ifEmpty { null } }.getOrNull()
 }
 
+/**
+ * The folder a picker works in: an existing conversation's own (an error if it cannot be found, so nothing from
+ * another project is offered), else a new conversation's chosen folder.
+ */
+suspend fun pickerDir(store: io.ocwatch.app.data.Store, sid: String?, draft: Draft?): String? =
+    if (sid != null) conversationDir(store, sid) ?: throw IllegalStateException("找不到这个会话的目录")
+    else draft?.directory?.ifEmpty { null }
+
 /** Non-composable access for helpers. */
 object LocalAppHolder {
     fun dir(sessionId: String): String? = io.ocwatch.app.App.instance.store.session(sessionId)?.directory?.ifEmpty { null }
@@ -88,7 +96,7 @@ fun ModelsScreen(target: Any?) {
     var filter by remember { mutableStateOf("") }
     val search = rememberTextInput { filter = it }
     // The conversation's own folder (asked of the PC when it is not among the recent ones), else the draft's.
-    Loaded("models$sid:${draft?.sessionId}:${draft?.directory}", "模型", load = { store.api.data("/api/model", store.api.loc(conversationDir(store, sid ?: draft?.sessionId) ?: draft?.directory?.ifEmpty { null })).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
+    Loaded("models$sid:${draft?.sessionId}:${draft?.directory}", "模型", load = { store.api.data("/api/model", store.api.loc(pickerDir(store, sid ?: draft?.sessionId, draft))).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
         fun pick(m: JsonObject, variant: String) {
             val provider = m["providerID"].text
             val id = m["id"].text
@@ -154,7 +162,7 @@ fun AgentsScreen(target: Any?) {
     val sid = target as? String
     val draft = target as? Draft
     val current = sid?.let { store.session(it)?.agent }
-    Loaded("agents$sid:${draft?.sessionId}:${draft?.directory}", "代理", load = { store.api.data("/api/agent", store.api.loc(conversationDir(store, sid ?: draft?.sessionId) ?: draft?.directory?.ifEmpty { null })).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "subagent" } }) { agents, _ ->
+    Loaded("agents$sid:${draft?.sessionId}:${draft?.directory}", "代理", load = { store.api.data("/api/agent", store.api.loc(pickerDir(store, sid ?: draft?.sessionId, draft))).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "subagent" } }) { agents, _ ->
         ListScreen { ctx ->
             item { Heading("代理", sub = "决定它能做什么、怎么做", modifier = morph(ctx.spec)) }
             items(agents.size) { i ->
@@ -225,13 +233,24 @@ fun AttachScreen(draft: Draft) {
     val search = rememberTextInput { query = it }
     // The conversation's own folder (an existing conversation), else the new conversation's chosen folder.
     var dir by remember(draft) { mutableStateOf(draft.sessionId?.let { sessionDir(it) } ?: draft.directory.ifEmpty { null }) }
-    // Not among the recent conversations: its folder is asked of the PC; the lists below reload with it.
-    LaunchedEffect(draft.sessionId) { draft.sessionId?.let { sid -> conversationDir(store, sid)?.let { dir = it } } }
-    LaunchedEffect(dir) {
+    // An existing conversation not among the recent ones: its folder is asked of the PC first, and nothing that
+    // depends on the folder (files, subagents) is offered until it is known; a failure says so, with a retry.
+    var dirReady by remember(draft) { mutableStateOf(draft.sessionId == null || dir != null) }
+    var dirError by remember(draft) { mutableStateOf("") }
+    var dirTry by remember(draft) { mutableIntStateOf(0) }
+    LaunchedEffect(draft.sessionId, dirTry) {
+        val sid = draft.sessionId ?: return@LaunchedEffect
+        if (dirReady) return@LaunchedEffect
+        dirError = ""
+        val found = conversationDir(store, sid)
+        if (found != null) { dir = found; dirReady = true } else dirError = "找不到这个会话的目录"
+    }
+    LaunchedEffect(dir, dirReady) {
+        if (!dirReady) return@LaunchedEffect
         agents = runCatching { store.api.data("/api/agent", store.api.loc(dir)).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "primary" } }.getOrDefault(emptyList())
     }
-    LaunchedEffect(query, dir) {
-        if (query.isBlank()) { results = emptyList(); return@LaunchedEffect }
+    LaunchedEffect(query, dir, dirReady) {
+        if (query.isBlank() || !dirReady) { results = emptyList(); return@LaunchedEffect }
         searching = true
         try {
             val r = store.api.get("/api/fs/find", store.api.loc(dir) + mapOf("query" to query, "limit" to "30"))
@@ -262,7 +281,7 @@ fun AttachScreen(draft: Draft) {
                 icon = when { isImageUri(f) -> Ic.Image; pdf -> Ic.Book; else -> Ic.File }, tint = if (pdf) T.c.red else T.c.blue,
                 trailingIcon = Ic.Close, maxTitleLines = 1, modifier = morph(ctx.spec),
             ) {
-                Haptics.tick(ctxA); draft.files.remove(f); store.toast("已移除 ${displayName(f)}")
+                Haptics.tick(ctxA); draft.files.remove(f); draft.pruneOrigins(); store.toast("已移除 ${displayName(f)}")
             }
         }
         for (a in draft.agents.toList()) item(key = "has-a$a") {
@@ -277,10 +296,14 @@ fun AttachScreen(draft: Draft) {
         }
         if (attachedCount > 1) item(key = "clear") {
             Item("全部移除", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec)) {
-                Haptics.tick(ctxA); draft.quotes.clear(); draft.files.clear(); draft.agents.clear(); draft.skills.clear(); store.toast("已全部移除")
+                Haptics.tick(ctxA); draft.quotes.clear(); draft.files.clear(); draft.pruneOrigins(); draft.agents.clear(); draft.skills.clear(); store.toast("已全部移除")
             }
         }
         if (attachedCount > 0) item { Section("再加", morph(ctx.spec)) }
+        if (!dirReady) {
+            item { if (dirError.isEmpty()) Dots(modifier = morph(ctx.spec).padding(8.dp)) else Item(dirError, sub = "点按重试", icon = Ic.Refresh, tint = T.c.yellow, modifier = morph(ctx.spec)) { dirTry++ } }
+            return@ListScreen
+        }
         item { Item(if (query.isEmpty()) "搜索文件" else "搜索：$query", icon = Ic.Search, modifier = morph(ctx.spec)) { search("文件名", null) } }
         if (searching) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         items(results.size, key = { "f" + results[it]["path"].text }) { i ->

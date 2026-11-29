@@ -198,6 +198,12 @@ class QuoteTest {
         org.junit.Assert.assertTrue(h.addFile("/b2/r.pdf"))
         org.junit.Assert.assertFalse(h.addFile("/c/x2-r.pdf", origin = "/b2/r.pdf"))
         org.junit.Assert.assertFalse(h.addFile("/a2/r.pdf"))
+        // A removed copy's old origin does not linger: re-quoted from another original, it is that original's.
+        val k = Draft()
+        org.junit.Assert.assertTrue(k.addFile("/c/x2-r.pdf", origin = "/a2/r.pdf"))
+        org.junit.Assert.assertTrue(k.removeFile("/c/x2-r.pdf"))
+        org.junit.Assert.assertTrue(k.addFile("/b2/r.pdf"))
+        org.junit.Assert.assertFalse(k.addFile("/c/x2-r.pdf", origin = "/b2/r.pdf"))
     }
 
     @Test

@@ -72,8 +72,17 @@ class Draft {
      * from), else the registry's, only when that is unambiguous. A copy shared by several originals is never
      * equated with all of them, so distinct originals stay distinct (also when drafts are merged).
      */
+    /**
+     * The original [p] stands for. For a file being added, its proposed origin decides (not a record left by an
+     * earlier attachment of the same copy); records exist only for attached files.
+     */
     private fun originsOf(p: String, proposed: Pair<String, String>? = null): Set<String> =
-        setOfNotNull(origins[p] ?: proposed?.takeIf { it.first == p }?.second ?: SavedCopies.originOf(p))
+        setOfNotNull(proposed?.takeIf { it.first == p }?.second ?: origins[p]?.takeIf { attached(p) } ?: SavedCopies.originOf(p))
+
+    private fun attached(p: String) = files.any { normPath(it) == p }
+
+    /** Origin records follow their attachments: none is kept for a file no longer attached. */
+    fun pruneOrigins() { val now = files.map { normPath(it) }.toSet(); origins.keys.retainAll(now) }
 
     /** Whether [x] and [y] are one file here: the same path, or a copy and the original it stands for. */
     fun sameFile(x: String, y: String, proposed: Pair<String, String>? = null): Boolean {
@@ -91,10 +100,10 @@ class Draft {
      */
     fun removeFile(path: String): Boolean {
         val p = normPath(path)
-        if (files.removeAll { normPath(it) == p }) return true
+        if (files.removeAll { normPath(it) == p }) { pruneOrigins(); return true }
         val matches = files.filter { sameFile(it, p) }
         if (matches.size != 1) return false
-        files.remove(matches.single()); return true
+        files.remove(matches.single()); pruneOrigins(); return true
     }
 
     /**
@@ -105,6 +114,7 @@ class Draft {
     fun addFile(path: String, origin: String? = null): Boolean {
         val p = normPath(path)
         val o = (origin ?: SavedCopies.originOf(p))?.let { normPath(it) }?.takeIf { it != p }
+        pruneOrigins()
         val proposed = o?.let { p to it }
         if (files.any { sameFile(it, p, proposed) }) return false
         if (o != null) origins[p] = o
@@ -279,6 +289,7 @@ object Drafts {
         // Attachments are reconciled as a whole: a file is dropped only when it is the same path, or when it and one
         // attachment of the newer draft are each other's only match (one copy and its original). Distinct versions or
         // originals that happen to match one attachment are all kept.
+        o.pruneOrigins(); n.pruneOrigins()
         for (f in o.files.toList()) {
             if (n.files.any { normPath(it) == normPath(f) }) continue
             val there = n.files.filter { n.sameFile(it, f) || o.sameFile(it, f) }
