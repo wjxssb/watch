@@ -26,7 +26,6 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * A window of the PC's agent screen, live (the gateway's /watch/live): its picture as H.264 into a [Surface], its sound
@@ -56,70 +55,100 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
 
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
+    /** The connection now (main thread), and whether its callbacks still count (any thread). */
     private var ws: WebSocket? = null
+    private var current: Listener? = null
     private var closed = false
+    /** The screen is not in front (the app went to the background). */
+    private var stopped = false
+    /** The watch's screen is dark. */
+    private var dark = false
+    /** Dark with nothing playing: the connection rests until the screen is on again. */
+    private var darkRest = false
+    private var hasSurface = false
     private var failures = 0
     private var everOpen = false
+    private val troubles = ArrayDeque<Long>()
     private var videoRequest: String? = null
     private var requested: Region? = null
     private var audioOn = false
-    private val metas = ConcurrentHashMap<Int, Region>()
+    /** The streams of this connection, by number (the PC numbers them from 1 again on each connection). */
+    private val metas = object : LinkedHashMap<Int, Region>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Region>?) = size > 8
+    }
     private val video = VideoSink()
     private var audio: AudioSink? = null
     private var pings = 0
 
+    /** Frames decoded so far (the screen compares two counts to tell a playing video from a still page). */
+    @Volatile var frames = 0L; private set
+
     // ---------------------------------------------------------------- connection (main thread)
 
     fun connect() {
-        if (closed || ws != null) return
-        ws = api.webSocket("/watch/live", mapOf("card" to cardId), Listener())
-        if (ws == null) videoError = "未连接"
+        if (closed || stopped || darkRest || ws != null) return
+        val listener = Listener()
+        val socket = api.webSocket("/watch/live", mapOf("card" to cardId), listener)
+        if (socket == null) {
+            // No link to the PC yet (the app is still connecting): try again shortly.
+            main.postDelayed({ connect() }, RECONNECT, 2000)
+            return
+        }
+        current = listener
+        ws = socket
     }
 
-    /** The screen went away for now (the watch's screen turned off): the PC stops capturing until [resume]. */
-    fun pause() {
-        if (closed) return
+    /** Drops the connection (the PC stops capturing); what was asked for is kept for the next one. */
+    private fun disconnect() {
         main.removeCallbacksAndMessages(PING)
+        main.removeCallbacksAndMessages(RECONNECT)
+        main.removeCallbacksAndMessages(RETRY)
+        current?.alive = false
+        current = null
         ws?.close(1000, null)
         ws = null
         connected = false
         audio?.release(); audio = null
     }
 
-    fun resume() = connect()
+    /** The screen went to the background: the PC stops capturing until [resume]. */
+    fun pause() {
+        if (closed) return
+        stopped = true
+        disconnect()
+    }
+
+    fun resume() {
+        if (closed) return
+        stopped = false
+        connect()
+    }
 
     /**
      * The watch's screen went dark (the wrist turned, a palm over it): no picture to show, so none is sent. Sound that
      * is playing goes on (a video can be listened to); with nothing playing, the stream rests until [screenOn].
      */
     fun screenOff() {
-        if (closed) return
+        if (closed || dark) return
         dark = true
+        main.removeCallbacksAndMessages(RETRY)
         ws?.send("""{"video":null}""")
-        if (SystemClock.uptimeMillis() - lastSound > 3000) pause()
+        if (SystemClock.uptimeMillis() - lastSound > 3000) { darkRest = true; disconnect() }
     }
 
     fun screenOn() {
         if (closed || !dark) return
         dark = false
-        if (ws == null) connect() else if (hasSurface) videoRequest?.let { ws?.send(it) }
+        if (darkRest) { darkRest = false; connect() } else if (hasSurface) videoRequest?.let { ws?.send(it) }
     }
-
-    private var dark = false
-
-    /** Frames decoded so far (the screen compares two counts to tell a playing video from a still page). */
-    @Volatile var frames = 0L; private set
 
     /** Ends everything: the socket (the PC stops capturing), the decoders, the sound. */
     fun close() {
         if (closed) return
+        disconnect()
         closed = true
         main.removeCallbacksAndMessages(null)
-        ws?.close(1000, null)
-        ws = null
         video.release()
-        audio?.release()
-        audio = null
     }
 
     /** Show [crop] of the window (window pixels; null: all of it) at [outW] x [outH] dial pixels. */
@@ -143,67 +172,93 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         if (!on) { audio?.release(); audio = null }
     }
 
-    /** The surface the picture goes to (null: none now, e.g. a menu covers the screen). */
+    /**
+     * The surface the picture goes to (null: none now, e.g. a menu covers the screen). With null, the decoder has let
+     * go of the old surface when this returns (it may be released right after).
+     */
     fun setSurface(surface: Surface?) {
         video.setSurface(surface)
         hasSurface = surface != null
-        // Nothing to draw into (a menu over the screen): the PC stops sending the picture. A new surface needs a whole
-        // new picture: the same request again starts a new stream (with a key frame).
-        if (surface == null) ws?.send("""{"video":null}""")
+        // Nothing to draw into: the PC stops sending the picture. A new surface needs a whole new picture: the same
+        // request again starts a new stream (with a key frame).
+        if (surface == null) { main.removeCallbacksAndMessages(RETRY); ws?.send("""{"video":null}""") }
         else if (!dark) videoRequest?.let { ws?.send(it) }
     }
 
-    private var hasSurface = false
-    private var videoFailures = 0
+    /**
+     * The picture failed (the PC could not capture, the decoder gave up): asked for again a moment later; failing
+     * again and again within a minute, the screen goes back to still pictures.
+     */
+    private fun videoTrouble(why: String) {
+        if (closed || dark || !hasSurface) return
+        val now = SystemClock.uptimeMillis()
+        troubles.addLast(now)
+        while (troubles.isNotEmpty() && now - troubles.first() > 60_000) troubles.removeFirst()
+        if (troubles.size > 3) { videoError = why; return }
+        main.removeCallbacksAndMessages(RETRY)
+        main.postDelayed({ if (!closed && !dark && hasSurface) videoRequest?.let { ws?.send(it) } }, RETRY, 1500L * troubles.size)
+    }
 
     private fun scheduleReconnect() {
-        if (closed) return
+        if (closed || stopped || darkRest) return
         failures++
         if (!everOpen && failures >= 3) { videoError = videoError ?: "实时画面连不上"; return }
         val delayMs = (1000L shl (failures - 1).coerceAtMost(3))
-        main.postDelayed({ if (!closed && ws == null && !dark) connect() }, delayMs)
+        main.removeCallbacksAndMessages(RECONNECT)
+        main.postDelayed({ connect() }, RECONNECT, delayMs)
     }
 
     private fun ping() {
-        if (closed) return
+        if (closed || ws == null) return
         ws?.send("""{"ping":${++pings}}""")
         main.postDelayed({ ping() }, PING, 10_000)
     }
 
+    /** One connection's callbacks: once it is given up ([alive] false), nothing it still hears counts. */
     private inner class Listener : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) = main.post {
-            if (closed || ws !== webSocket) return@post
-            connected = true; everOpen = true; failures = 0
-            if (!dark && hasSurface) videoRequest?.let { webSocket.send(it) }
-            if (audioOn) webSocket.send("""{"audio":true}""")
-            main.removeCallbacksAndMessages(PING)
-            main.postDelayed({ ping() }, PING, 10_000)
-        }.let { }
+        @Volatile var alive = true
+
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (!alive) return
+            // A new connection numbers its streams afresh: what the last one described and decoded is forgotten
+            // before any of this one's frames arrive (they come after this, on this same thread).
+            synchronized(metas) { metas.clear() }
+            video.reset()
+            main.post {
+                if (closed || !alive) return@post
+                connected = true; everOpen = true; failures = 0
+                if (!dark && hasSurface) videoRequest?.let { webSocket.send(it) }
+                if (audioOn) webSocket.send("""{"audio":true}""")
+                main.removeCallbacksAndMessages(PING)
+                main.postDelayed({ ping() }, PING, 10_000)
+            }
+        }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (!alive) return
             val m = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
             when (m["type"].text) {
                 "video" -> {
                     val out = m["out"].arr; val crop = m["crop"].arr; val size = m["size"].arr
                     val r = Region(m["gen"].long.toInt(), crop.getOrNull(0).long.toInt(), crop.getOrNull(1).long.toInt(), crop.getOrNull(2).long.toInt(), crop.getOrNull(3).long.toInt(),
                         out.getOrNull(0).long.toInt(), out.getOrNull(1).long.toInt(), size.getOrNull(0).long.toInt(), size.getOrNull(1).long.toInt())
-                    metas[r.gen] = r
-                    if (metas.size > 8) metas.keys.sorted().dropLast(4).forEach { metas.remove(it) }
+                    synchronized(metas) { metas[r.gen] = r }
                 }
                 "audio" -> {
                     val head = runCatching { Base64.decode(m["head"].text, Base64.DEFAULT) }.getOrNull() ?: return
                     main.post {
-                        if (closed || !audioOn) return@post
+                        if (closed || !alive || !audioOn) return@post
                         audio?.release()
                         audio = runCatching { AudioSink(head) }.onFailure { audioError = "声音放不出来：${it.message}" }.getOrNull()
+                        if (audio != null) audioError = null
                     }
                 }
-                else -> main.post { if (!closed) onText(m) }
+                else -> main.post { if (!closed && alive) onText(m) }
             }
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            if (closed || bytes.size < 8) return
+            if (!alive || bytes.size < 8) return
             val b = bytes.toByteArray()
             val kind = b[0].toInt()
             val key = b[1].toInt() and 1 == 1
@@ -214,20 +269,22 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             }
         }
 
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = main.post {
-            if (ws !== webSocket) return@post
-            connected = false
-            ws = null
+            if (!alive) return@post
+            alive = false
+            current = null; ws = null; connected = false
             // Ended on purpose (the window closed, another screen took over, the watch was unpaired): not again.
             if (gone || code == 1000 || code == 4000 || code == 4004 || code == 4401) { if (!gone && code != 1000) videoError = videoError ?: "实时画面已结束"; return@post }
             scheduleReconnect()
         }.let { }
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = main.post {
-            if (ws !== webSocket) return@post
-            connected = false
+            if (!alive) return@post
+            alive = false
+            current = null; ws = null; connected = false
             // An old gateway has no live windows: still pictures, as before.
-            ws = null
             if (response?.code == 404 || response?.code == 400) { videoError = "电脑端不支持实时画面"; return@post }
             scheduleReconnect()
         }.let { }
@@ -240,9 +297,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                 windowW = size.getOrNull(0).long.toInt(); windowH = size.getOrNull(1).long.toInt()
                 title = m["title"].text; url = m["url"].text
             }
-            "error" -> if (m["what"].text == "audio") audioError = m["error"].text.ifEmpty { "没有声音" }
-            else if (++videoFailures <= 2) main.postDelayed({ if (!closed && !dark && hasSurface) videoRequest?.let { ws?.send(it) } }, 1500L * videoFailures)
-            else videoError = m["error"].text.ifEmpty { "实时画面出错" }
+            "error" -> if (m["what"].text == "audio") audioError = m["error"].text.ifEmpty { "没有声音" } else videoTrouble(m["error"].text.ifEmpty { "实时画面出错" })
             "gone" -> { gone = true; close() }
         }
     }
@@ -259,25 +314,32 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         private val queue = ArrayDeque<Pair<ByteArray, Long>>()
         private val inputs = ArrayDeque<Int>()
 
-        fun setSurface(s: Surface?) = h.post {
-            if (s === surface) return@post
-            stopCodec()
-            surface = s
-        }.let { }
+        fun setSurface(s: Surface?) {
+            val done = java.util.concurrent.CountDownLatch(1)
+            h.post {
+                if (s !== surface) { stopCodec(); surface = s }
+                done.countDown()
+            }
+            // Going away: wait (briefly) until the decoder no longer draws into the old surface.
+            if (s == null) done.await(1, java.util.concurrent.TimeUnit.SECONDS)
+        }
+
+        /** A new connection: its streams are new, so is the decoder's. */
+        fun reset() = h.post { stopCodec() }.let { }
 
         fun feed(gen: Int, key: Boolean, data: ByteArray) = h.post {
             val s = surface ?: return@post
             if (gen != codecGen) {
                 // A new stream (another part of the window, another size): only from its key frame on.
                 if (!key) return@post
-                val meta = metas[gen] ?: return@post
+                val meta = synchronized(metas) { metas[gen] } ?: return@post
                 if (!startCodec(s, meta)) return@post
                 codecGen = gen
             }
             if (queue.size > 90) {
                 // The decoder fell far behind: start over from a fresh key frame.
                 queue.clear(); stopCodec()
-                main.post { videoRequest?.let { ws?.send(it) } }
+                main.post { videoTrouble("解码跟不上") }
                 return@post
             }
             queue.addLast(data to SystemClock.elapsedRealtimeNanos() / 1000)
@@ -299,13 +361,13 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                         runCatching { mc.releaseOutputBuffer(index, info.size > 0) }
                         if (!firstOut && info.size > 0) {
                             firstOut = true
-                            main.post { if (!closed) { shown = meta; videoFailures = 0 } }
+                            main.post { if (!closed) shown = meta }
                         }
                     }
                     override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
                         if (mc !== codec) return
                         stopCodec(release = true)
-                        main.post { videoRequest?.let { ws?.send(it) } }
+                        main.post { videoTrouble("画面解码出错") }
                     }
                     override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) {}
                 }, h)
@@ -356,8 +418,8 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     private inner class AudioSink(head: ByteArray) {
         private val thread = HandlerThread("ocw-live-audio").apply { start() }
         private val h = Handler(thread.looper)
-        private val codec: MediaCodec
-        private val track: AudioTrack
+        private lateinit var codec: MediaCodec
+        private lateinit var track: AudioTrack
         private val inputs = ArrayDeque<Int>()
         private val queue = ArrayDeque<ByteArray>()
         private var written = 0L
@@ -381,6 +443,16 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         @Volatile private var released = false
 
         init {
+            try { setUp(head) } catch (e: Exception) {
+                // Half made (no decoder for this format, no audio output): nothing of it is left behind.
+                if (::codec.isInitialized) runCatching { codec.release() }
+                if (::track.isInitialized) runCatching { track.release() }
+                thread.quitSafely()
+                throw e
+            }
+        }
+
+        private fun setUp(head: ByteArray) {
             val rate = 48000
             val preSkip = if (head.size >= 12) (head[10].toInt() and 0xff) or ((head[11].toInt() and 0xff) shl 8) else 312
             val f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, rate, 1)
@@ -453,5 +525,5 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         }
     }
 
-    private companion object { val PING = Any() }
+    private companion object { val PING = Any(); val RECONNECT = Any(); val RETRY = Any() }
 }

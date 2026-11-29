@@ -75,39 +75,85 @@ function pulseServer() {
 
 // ---------------------------------------------------------------- stream parsing
 
-/** H.264 Annex B from x264 with access-unit delimiters: one message per access unit. */
-export class AccessUnits {
-  private buf = new Uint8Array(0)
-  private timer: ReturnType<typeof setTimeout> | undefined
-  constructor(private emit: (au: Uint8Array) => void) {}
+/**
+ * H.264 over RTP (RFC 6184) from ffmpeg on this machine, back into whole access units (Annex B), one per message. The
+ * marker bit ends a frame, so a frame is never cut by timing however ffmpeg's writes are scheduled. A lost packet
+ * (out of sequence) damages the frame it belongs to: that frame is dropped and [lost] is told (the stream must start
+ * again from a key frame).
+ */
+export class RtpFrames {
+  private nals: Uint8Array[] = []
+  private fu: Uint8Array[] | null = null
+  private seq = -1
+  private damaged = false
+  constructor(private emit: (au: Uint8Array) => void, private lost: () => void) {}
 
-  push(chunk: Uint8Array) {
-    const joined = new Uint8Array(this.buf.length + chunk.length)
-    joined.set(this.buf)
-    joined.set(chunk, this.buf.length)
-    this.buf = joined
-    // Every delimiter after the first byte starts the next unit: what is before it is whole.
-    let start = 0
-    for (let i = 1; i + 4 < this.buf.length; i++) {
-      if (this.buf[i] === 0 && this.buf[i + 1] === 0 && this.buf[i + 2] === 0 && this.buf[i + 3] === 1 && (this.buf[i + 4] & 0x1f) === 9) {
-        if (i > start) this.emit(this.buf.slice(start, i))
-        start = i
-        i += 4
+  packet(p: Uint8Array) {
+    if (p.length < 13 || p[0] >> 6 !== 2 || (p[1] & 0x7f) !== 96) return
+    const seq = (p[2] << 8) | p[3]
+    if (this.seq >= 0 && seq !== ((this.seq + 1) & 0xffff)) this.damaged = true
+    this.seq = seq
+    let at = 12 + (p[0] & 0x0f) * 4
+    if (p[0] & 0x10) {
+      if (p.length < at + 4) return
+      at += 4 + ((p[at + 2] << 8) | p[at + 3]) * 4
+    }
+    const end = p[0] & 0x20 ? p.length - p[p.length - 1] : p.length
+    if (end <= at) return
+    const payload = p.subarray(at, end)
+    const type = payload[0] & 0x1f
+    if (type >= 1 && type <= 23) this.nals.push(payload.slice())
+    else if (type === 24) {
+      // STAP-A: several small units in one packet, each with its length.
+      for (let i = 1; i + 2 <= payload.length; ) {
+        const n = (payload[i] << 8) | payload[i + 1]
+        i += 2
+        if (n === 0 || i + n > payload.length) break
+        this.nals.push(payload.slice(i, i + n))
+        i += n
+      }
+    } else if (type === 28 && payload.length > 2) {
+      // FU-A: one unit in pieces; its own header is rebuilt from the first piece.
+      const fu = payload[1]
+      if (fu & 0x80) this.fu = [new Uint8Array([(payload[0] & 0xe0) | (fu & 0x1f)])]
+      else if (!this.fu) this.damaged = true
+      this.fu?.push(payload.slice(2))
+      if (fu & 0x40 && this.fu) {
+        this.nals.push(concat(this.fu))
+        this.fu = null
       }
     }
-    this.buf = this.buf.slice(start)
-    // The last unit has no delimiter after it until the next frame, which may be long in coming (a still page):
-    // ffmpeg writes a unit in one go, so a short pause means it is whole.
-    if (this.timer) clearTimeout(this.timer)
-    if (this.buf.length) this.timer = setTimeout(() => this.flush(), 3)
+    if (p[1] & 0x80) {
+      const nals = this.nals
+      const damaged = this.damaged || this.fu !== null
+      this.nals = []
+      this.fu = null
+      this.damaged = false
+      if (damaged) return this.lost()
+      if (nals.length) this.emit(annexB(nals))
+    }
   }
+}
 
-  flush() {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = undefined
-    if (this.buf.length) this.emit(this.buf)
-    this.buf = new Uint8Array(0)
+function concat(parts: Uint8Array[]) {
+  const out = new Uint8Array(parts.reduce((n, x) => n + x.length, 0))
+  let o = 0
+  for (const x of parts) {
+    out.set(x, o)
+    o += x.length
   }
+  return out
+}
+
+function annexB(nals: Uint8Array[]) {
+  const out = new Uint8Array(nals.reduce((n, x) => n + 4 + x.length, 0))
+  let o = 0
+  for (const x of nals) {
+    out.set([0, 0, 0, 1], o)
+    out.set(x, o + 4)
+    o += 4 + x.length
+  }
+  return out
 }
 
 export function isKey(au: Uint8Array) {
@@ -202,7 +248,8 @@ export class Live {
   private card?: Card
   private screen: [number, number] = [0, 0]
   private want?: Want
-  private video?: Subprocess
+  private video?: { proc: Subprocess; udp: { close(): void } }
+  private videoToken = 0
   private audio?: Subprocess
   private gen = 0
   private level = 0
@@ -290,6 +337,8 @@ export class Live {
     if (Date.now() - this.heard > SILENT_MS) return this.end(4001, "watch silent")
     const backlog = this.ws.getBufferedAmount()
     if (backlog > BACKLOG_CLOSE) return this.end(1013, "watch not reading")
+    // Frames were skipped: once the queue has gone out, a new (lighter) stream starts with a whole picture.
+    if (this.dropping && backlog < 64 * 1024 && this.want) return this.startVideo()
     // A link that kept up for a while gets the better picture back.
     if (!this.dropping && backlog < 32 * 1024 && this.level > 0 && Date.now() - this.calmSince > 20_000 && Date.now() - this.restartAt > 20_000) {
       this.level--
@@ -340,8 +389,12 @@ export class Live {
   private stopVideo() {
     const v = this.video
     this.video = undefined
+    this.videoToken++
     try {
-      v?.kill("SIGKILL")
+      v?.proc.kill("SIGKILL")
+    } catch {}
+    try {
+      v?.udp.close()
     } catch {}
   }
 
@@ -352,6 +405,7 @@ export class Live {
     const screen = agentScreen()
     if (!screen) return this.text({ type: "error", what: "video", error: "找不到代理屏幕" })
     this.stopVideo()
+    const token = this.videoToken
     this.restartAt = Date.now()
     this.dropping = false
     const [W, H] = card.size
@@ -383,49 +437,80 @@ export class Live {
       `mpdecimate=max=${Math.max(1, Math.floor(fps / 2))}`,
       "format=yuv420p",
     ]
-    const args = [
-      "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
-      "-f", "x11grab", "-draw_mouse", "0", "-framerate", String(fps), ...input,
-      "-vf", filters.join(","), "-fps_mode", "vfr",
-      "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-profile:v", "main",
-      "-crf", String(level.crf), "-maxrate", String(bits), "-bufsize", String(Math.round(bits / 2)),
-      "-x264-params", "repeat-headers=1:aud=1:keyint=infinite:scenecut=0:rc-lookahead=0",
-      "-flush_packets", "1", "-f", "h264", "pipe:1",
-    ]
     const gen = (this.gen = (this.gen + 1) & 0xffff)
-    let proc: Subprocess<"ignore", "pipe", "pipe">
-    try {
-      proc = Bun.spawn(args, { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { PATH: "/usr/bin:/bin", DISPLAY: screen.display, XAUTHORITY: screen.auth } })
-    } catch (err) {
-      return this.text({ type: "error", what: "video", error: String(err).slice(0, 200) })
-    }
-    this.video = proc
-    this.text({ type: "video", gen, out: [ow, oh], crop: [cx, cy, cw, ch], size: [W, H] })
-    const units = new AccessUnits((au) => {
-      if (this.video !== proc || this.ended) return
-      const key = isKey(au)
-      const backlog = this.ws.getBufferedAmount()
-      if (backlog > BACKLOG_DROP && !key) {
-        // The link is behind: skip frames until a whole new picture, and ask for a lighter stream.
-        if (!this.dropping) {
-          this.dropping = true
-          if (this.level < LEVELS.length - 1) this.level++
-          this.calmSince = Date.now()
-          setTimeout(() => this.video === proc && this.startVideo(), 0) // a new stream begins with a key frame
-        }
-        return
-      }
-      this.binary(1, key ? 1 : 0, au)
-    })
-    void pump(proc.stdout, (c) => units.push(c)).then(() => units.flush())
+    const meta = { type: "video", gen, out: [ow, oh], crop: [cx, cy, cw, ch], size: [W, H] }
     void (async () => {
+      // ffmpeg sends RTP to a socket of this process on the loopback: each frame's end is marked.
+      let source: number | undefined
+      const frames = new RtpFrames(
+        (au) => this.frame(token, au),
+        () => token === this.videoToken && this.restartSoon(token),
+      )
+      let udp: Awaited<ReturnType<typeof Bun.udpSocket>>
+      try {
+        udp = await Bun.udpSocket({
+          hostname: "127.0.0.1",
+          port: 0,
+          socket: {
+            data(_s, buf, port, address) {
+              // Only the ffmpeg this socket was made for (the first sender) is heard.
+              if (address !== "127.0.0.1") return
+              if (source === undefined) source = port
+              if (port === source) frames.packet(new Uint8Array(buf))
+            },
+          },
+        })
+      } catch (err) {
+        return this.text({ type: "error", what: "video", error: String(err).slice(0, 200) })
+      }
+      if (token !== this.videoToken || this.ended) return udp.close()
+      const args = [
+        "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
+        "-f", "x11grab", "-draw_mouse", "0", "-framerate", String(fps), ...input,
+        "-vf", filters.join(","), "-fps_mode", "vfr",
+        "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-profile:v", "main",
+        "-crf", String(level.crf), "-maxrate", String(bits), "-bufsize", String(Math.round(bits / 2)),
+        // A key frame starts each stream; another every 30 s heals whatever a decoder may have got wrong.
+        "-x264-params", "repeat-headers=1:keyint=infinite:scenecut=0:rc-lookahead=0", "-force_key_frames", "expr:gte(t,n_forced*30)",
+        "-f", "rtp", "-payload_type", "96", "-rtpflags", "skip_rtcp", `rtp://127.0.0.1:${udp.port}?pkt_size=16384`,
+      ]
+      let proc: Subprocess<"ignore", "ignore", "pipe">
+      try {
+        proc = Bun.spawn(args, { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: { PATH: "/usr/bin:/bin", DISPLAY: screen.display, XAUTHORITY: screen.auth } })
+      } catch (err) {
+        udp.close()
+        return this.text({ type: "error", what: "video", error: String(err).slice(0, 200) })
+      }
+      this.video = { proc, udp }
+      this.text(meta)
       const why = await tail(proc.stderr)
       const code = await proc.exited
-      if (this.video === proc && !this.ended) {
-        this.video = undefined
+      if (token === this.videoToken && !this.ended) {
+        this.stopVideo()
         this.text({ type: "error", what: "video", error: why || `ffmpeg ${code}` })
       }
     })()
+  }
+
+  /** One frame of the stream [token]: to the watch, unless the link is behind. */
+  private frame(token: number, au: Uint8Array) {
+    if (token !== this.videoToken || this.ended) return
+    if (this.dropping) return // until the link has caught up and the stream starts again (tick)
+    const key = isKey(au)
+    if (this.ws.getBufferedAmount() > BACKLOG_DROP && !key) {
+      // The link is behind: nothing more of this stream; a lighter one starts once what is queued has gone out.
+      this.dropping = true
+      if (this.level < LEVELS.length - 1) this.level++
+      this.calmSince = Date.now()
+      return
+    }
+    this.binary(1, key ? 1 : 0, au)
+  }
+
+  /** A frame of stream [token] was damaged on its way here: a new stream (it begins with a key frame). */
+  private restartSoon(token: number) {
+    if (Date.now() - this.restartAt < 1000) return void setTimeout(() => token === this.videoToken && this.startVideo(), 1000)
+    this.startVideo()
   }
 
   // ---------------------------------------------------------------- sound

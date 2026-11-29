@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { AccessUnits, OggPackets, isKey } from "./live"
+import { OggPackets, RtpFrames, isKey } from "./live"
 
 async function ffmpeg(args: string[]): Promise<Uint8Array> {
   const p = Bun.spawn(["ffmpeg", "-hide_banner", "-loglevel", "error", ...args], { stdout: "pipe", stderr: "pipe" })
@@ -8,34 +8,51 @@ async function ffmpeg(args: string[]): Promise<Uint8Array> {
   return out
 }
 
-test("H.264 with delimiters splits into one message per frame, the first a key frame", async () => {
-  const raw = await ffmpeg([
-    "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30", "-frames:v", "45",
-    "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
-    "-x264-params", "repeat-headers=1:aud=1:keyint=infinite:scenecut=0", "-f", "h264", "pipe:1",
-  ])
+async function rtpFrames(frames: number, size: string) {
   const units: Uint8Array[] = []
-  const au = new AccessUnits((u) => units.push(u))
-  // Arbitrary chunking, as a pipe delivers it.
-  for (let i = 0; i < raw.length; i += 1777) au.push(raw.subarray(i, i + 1777))
-  au.flush()
-  expect(units.length).toBe(45)
+  let lost = 0
+  const rtp = new RtpFrames((u) => units.push(u), () => lost++)
+  const udp = await Bun.udpSocket({ hostname: "127.0.0.1", port: 0, socket: { data(_s, buf) { rtp.packet(new Uint8Array(buf)) } } })
+  const p = Bun.spawn(["ffmpeg", "-hide_banner", "-loglevel", "error", "-re",
+    "-f", "lavfi", "-i", `testsrc2=size=${size}:rate=30`, "-frames:v", String(frames),
+    "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+    "-x264-params", "repeat-headers=1:keyint=infinite:scenecut=0",
+    "-f", "rtp", "-payload_type", "96", "-rtpflags", "skip_rtcp", `rtp://127.0.0.1:${udp.port}?pkt_size=16384`], { stdout: "ignore", stderr: "pipe" })
+  expect(await p.exited).toBe(0)
+  await Bun.sleep(50)
+  udp.close()
+  return { units, lost }
+}
+
+test("RTP from ffmpeg becomes one whole frame per message, the first a key frame", async () => {
+  const { units, lost } = await rtpFrames(30, "640x480")
+  expect(lost).toBe(0)
+  expect(units.length).toBe(30)
   expect(isKey(units[0])).toBe(true)
   expect(units.slice(1).filter(isKey).length).toBe(0)
-  expect(units.reduce((n, u) => n + u.length, 0)).toBe(raw.length)
+  // Annex B: every frame starts with a start code.
+  for (const u of units) expect([...u.subarray(0, 4)]).toEqual([0, 0, 0, 1])
 })
 
-test("the last frame is sent after a short pause, without waiting for the next one", async () => {
-  const raw = await ffmpeg([
-    "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=30", "-frames:v", "2",
-    "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-x264-params", "aud=1", "-f", "h264", "pipe:1",
-  ])
-  const units: Uint8Array[] = []
-  const au = new AccessUnits((u) => units.push(u))
-  au.push(raw)
-  expect(units.length).toBe(1)
-  await Bun.sleep(20)
-  expect(units.length).toBe(2)
+test("frames larger than one packet are put together (FU-A), and a lost piece is reported, not sent", async () => {
+  const { units } = await rtpFrames(3, "1920x1080")
+  expect(units.length).toBe(3)
+  expect(units[0].length).toBeGreaterThan(16384)
+  // Replay a big frame's packets with one missing: nothing is emitted for it, the loss is told.
+  const packets: Uint8Array[] = []
+  const udp = await Bun.udpSocket({ hostname: "127.0.0.1", port: 0, socket: { data(_s, buf) { packets.push(new Uint8Array(buf)) } } })
+  const p = Bun.spawn(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30", "-frames:v", "1",
+    "-c:v", "libx264", "-preset", "veryfast", "-f", "rtp", "-payload_type", "96", "-rtpflags", "skip_rtcp", `rtp://127.0.0.1:${udp.port}?pkt_size=16384`], { stdout: "ignore", stderr: "ignore" })
+  await p.exited
+  await Bun.sleep(50)
+  udp.close()
+  expect(packets.length).toBeGreaterThan(2)
+  const out: Uint8Array[] = []
+  let lost = 0
+  const rtp = new RtpFrames((u) => out.push(u), () => lost++)
+  packets.forEach((pk, i) => i !== 1 && rtp.packet(pk))
+  expect(out.length).toBe(0)
+  expect(lost).toBe(1)
 })
 
 test("Ogg Opus pages give the header, the tags, then sound packets", async () => {
