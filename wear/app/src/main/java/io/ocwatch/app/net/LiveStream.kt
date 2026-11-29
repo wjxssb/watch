@@ -43,6 +43,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     var windowH by mutableStateOf(0); private set
     var title by mutableStateOf(""); private set
     var url by mutableStateOf(""); private set
+    var program by mutableStateOf(""); private set
     /** What is on the surface (null until its first frame). */
     var shown by mutableStateOf<Region?>(null); private set
     /** The picture cannot come this way at all (the screen then shows still pictures for good). */
@@ -338,7 +339,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             "card" -> {
                 val size = m["size"].arr
                 windowW = size.getOrNull(0).long.toInt(); windowH = size.getOrNull(1).long.toInt()
-                title = m["title"].text; url = m["url"].text
+                title = m["title"].text; url = m["url"].text; program = m["program"].text
             }
             "error" -> if (m["what"].text == "audio") audioError = m["error"].text.ifEmpty { "没有声音" } else videoTrouble(m["error"].text.ifEmpty { "实时画面出错" })
             "gone" -> { gone = true; close() }

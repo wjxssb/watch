@@ -96,6 +96,19 @@ object Ic {
     val Text = line("text", "M5,6.5 H19", "M12,6.5 V18.5", "M9,18.5 H15")
     val ArrowUp = line("arrowUp", "M12,19 V5.5", "M6.5,11 L12,5.5 L17.5,11", width = 2.2f)
     val ArrowDown = line("arrowDown", "M12,5 V18.5", "M6.5,13 L12,18.5 L17.5,13", width = 2.2f)
+    /** The desktop keys (the live window's key pad), drawn like the rest. */
+    val Paste = line("paste", "M8.5,5 H6.5 A1.5,1.5 0 0,0 5,6.5 V19 a1.5,1.5 0 0,0 1.5,1.5 H17.5 a1.5,1.5 0 0,0 1.5,-1.5 V6.5 A1.5,1.5 0 0,0 17.5,5 H15.5", "M9.5,3.5 H14.5 a1,1 0 0,1 1,1 V6 a1,1 0 0,1 -1,1 H9.5 a1,1 0 0,1 -1,-1 V4.5 A1,1 0 0,1 9.5,3.5z", "M12,10.5 V16.5", "M9.5,14 L12,16.5 L14.5,14")
+    val Backspace = line("backspace", "M9,6 H18.5 a1.5,1.5 0 0,1 1.5,1.5 V16.5 a1.5,1.5 0 0,1 -1.5,1.5 H9 L3.5,12z", "M11.5,9.5 L16,14.5", "M16,9.5 L11.5,14.5")
+    val DeleteKey = line("delete-key", "M15,6 H5.5 A1.5,1.5 0 0,0 4,7.5 V16.5 a1.5,1.5 0 0,0 1.5,1.5 H15 L20.5,12z", "M8,9.5 L12.5,14.5", "M12.5,9.5 L8,14.5")
+    val Tab = line("tab", "M4,12 H16.5", "M12.5,8 L16.5,12 L12.5,16", "M20,7 V17")
+    /** The caret at a line's start / end (unlike Tab's arrow). */
+    val Home = line("home-key", "M5.5,6 V18", "M9.5,9 H19", "M9.5,15 H15.5")
+    val End = line("end-key", "M18.5,6 V18", "M5,9 H14.5", "M8.5,15 H14.5")
+    val PageUp = line("page-up", "M7,12 L12,7 L17,12", "M7,17 L12,12 L17,17")
+    val PageDown = line("page-down", "M7,7 L12,12 L17,7", "M7,12 L12,17 L17,12")
+    val SelectAll = line("select-all", "M5,8 V6.5 A1.5,1.5 0 0,1 6.5,5 H8", "M16,5 H17.5 A1.5,1.5 0 0,1 19,6.5 V8", "M19,16 V17.5 A1.5,1.5 0 0,1 17.5,19 H16", "M8,19 H6.5 A1.5,1.5 0 0,1 5,17.5 V16", "M8.5,10 H15.5", "M8.5,14 H13")
+    /** The key pad itself: four keys. */
+    val Keys = line("keys", "M5.5,5 H9.5 a1,1 0 0,1 1,1 V10 a1,1 0 0,1 -1,1 H5.5 a1,1 0 0,1 -1,-1 V6 A1,1 0 0,1 5.5,5z", "M14.5,5 H18.5 a1,1 0 0,1 1,1 V10 a1,1 0 0,1 -1,1 H14.5 a1,1 0 0,1 -1,-1 V6 A1,1 0 0,1 14.5,5z", "M5.5,13 H9.5 a1,1 0 0,1 1,1 V18 a1,1 0 0,1 -1,1 H5.5 a1,1 0 0,1 -1,-1 V14 A1,1 0 0,1 5.5,13z", "M14.5,13 H18.5 a1,1 0 0,1 1,1 V18 a1,1 0 0,1 -1,1 H14.5 a1,1 0 0,1 -1,-1 V14 A1,1 0 0,1 14.5,13z")
     val Enter = line("enter", "M19,6 V11.5 a2.5,2.5 0 0,1 -2.5,2.5 H5.5", "M9.5,10 L5.5,14 L9.5,18", width = 2.2f)
     val Expand = line("expand", "M5,9.5 V5 H9.5", "M19,9.5 V5 H14.5", "M5,14.5 V19 H9.5", "M19,14.5 V19 H14.5")
 }

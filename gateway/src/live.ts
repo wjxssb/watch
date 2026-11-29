@@ -229,13 +229,13 @@ async function tail(stream: ReadableStream<Uint8Array>): Promise<string> {
 
 // ---------------------------------------------------------------- one live window
 
-type Card = { xid: number; box: [number, number, number, number]; size: [number, number]; onStage: boolean; title: string; url?: string; kind: string }
+type Card = { xid: number; box: [number, number, number, number]; size: [number, number]; onStage: boolean; title: string; url?: string; kind: string; program: string }
 type Want = { crop: [number, number, number, number] | null; out: [number, number]; fps: number }
 
 function cardOf(c: any): Card | undefined {
   if (!c || typeof c.xid !== "number" || !Array.isArray(c.box) || c.box.length !== 4) return undefined
   const box = c.box.map((n: any) => Math.round(Number(n) || 0)) as Card["box"]
-  return { xid: c.xid, box, size: [box[2], box[3]], onStage: !!c.on_stage, title: String(c.title ?? ""), url: typeof c.url === "string" ? c.url : undefined, kind: String(c.kind ?? "") }
+  return { xid: c.xid, box, size: [box[2], box[3]], onStage: !!c.on_stage, title: String(c.title ?? ""), url: typeof c.url === "string" ? c.url : undefined, kind: String(c.kind ?? ""), program: String(c.program?.name ?? "") }
 }
 
 const even = (n: number) => Math.max(16, Math.round(n / 2) * 2)
@@ -375,8 +375,8 @@ export class Live {
         }
         const before = this.card
         this.card = c
-        if (!before || before.size[0] !== c.size[0] || before.size[1] !== c.size[1] || before.title !== c.title || before.url !== c.url) {
-          this.text({ type: "card", size: c.size, title: c.title, ...(c.url ? { url: c.url } : {}) })
+        if (!before || before.size[0] !== c.size[0] || before.size[1] !== c.size[1] || before.title !== c.title || before.url !== c.url || before.program !== c.program) {
+          this.text({ type: "card", size: c.size, title: c.title, program: c.program, ...(c.url ? { url: c.url } : {}) })
         }
         if (!before && this.wantAudio && !this.audio) this.startAudio()
         // Another window (or kind) under this card: its sound is found again, never the old window's kept.
