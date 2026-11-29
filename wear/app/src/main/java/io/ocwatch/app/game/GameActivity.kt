@@ -92,6 +92,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     /** The whole desktop (zoom, pan, pointer on the watch) rather than a game (controller, picture fitted). */
     private var desktop: Desktop? = null
     private var ctrlHeld = false
+    @Volatile private var imeSeenAt = 0L         // when the system keyboard was last seen up (window insets)
     private var typing by mutableStateOf(false)  // the text field (and the system keyboard) is open over the stream
     private var zoomed by mutableStateOf(false)
 
@@ -154,6 +155,10 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             isFocusableInTouchMode = true
         }
         setContent { Screen() }
+        window.decorView.setOnApplyWindowInsetsListener { v, insets ->
+            if (insets.isVisible(android.view.WindowInsets.Type.ime())) imeSeenAt = android.os.SystemClock.uptimeMillis()
+            v.onApplyWindowInsets(insets)
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             // The watch's own button: twice to leave (once only shows the way out), so a stray press never ends a game.
@@ -261,8 +266,11 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             }
         }
         LaunchedEffect(Unit) { focus.requestFocus() }
-        // Back is decided only after the keyboard's late commit too: text by then = done, still nothing = closed.
-        androidx.activity.compose.BackHandler { finish() }
+        // On a watch the keyboard's ✓ (and closing it) arrives as Back. Back while the keyboard was just showing means
+        // "done" (read after its late commit); Back with no keyboard up means "cancel": nothing is sent.
+        androidx.activity.compose.BackHandler {
+            if (android.os.SystemClock.uptimeMillis() - imeSeenAt < 600) finish() else onDone("")
+        }
     }
 
     @Composable
