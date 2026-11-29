@@ -316,8 +316,10 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             if (!alive) return@post
             alive = false
             current = null; ws = null; connected = false
-            // Ended on purpose (the window closed, another screen took over, the watch was unpaired): not again.
-            if (gone || code == 1000 || code == 4000 || code == 4004 || code == 4401) { if (!gone && code != 1000) videoError = videoError ?: "实时画面已结束"; return@post }
+            // Ended on purpose by the PC (the window closed, another screen took over, the watch was unpaired): not
+            // again. Anything else, a plain close included, is an interruption (the watch's own closes never get here:
+            // their listener is no longer alive).
+            if (gone || code == 4000 || code == 4004 || code == 4401) { if (!gone) videoError = videoError ?: "实时画面已结束"; return@post }
             scheduleReconnect()
         }.let { }
 
