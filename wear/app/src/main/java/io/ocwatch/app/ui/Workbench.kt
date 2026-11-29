@@ -1080,15 +1080,22 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // sleep as usual. (Held by the picture's own view, so it never touches the app's other reasons to stay awake.)
     var playing by remember { mutableStateOf(false) }
     // Sound is coming but the watch's media volume is 0: said once, briefly (the menu has the volume).
-    LaunchedEffect(live, sound) {
-        val hint = "手表媒体音量为 0 · ⋯ 里调高"
-        while (isActive && sound) {
-            delay(2000)
-            if (android.os.SystemClock.uptimeMillis() - live.lastSound > 3000) continue
-            volume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
-            if (volume == 0) { status = hint; delay(4000); if (status == hint) status = ""; break }
-        }
+    // Its own state, below any real message (a status always wins); only while the picture (and so the line) is shown.
+    var volumeHint by remember { mutableStateOf(false) }
+    var volumeHinted by remember { mutableStateOf(false) }
+    LaunchedEffect(live, sound, menu, volumeHinted) {
+        if (!sound || menu || volumeHinted) return@LaunchedEffect
+        try {
+            while (isActive) {
+                delay(2000)
+                if (android.os.SystemClock.uptimeMillis() - live.lastSound > 3000) continue
+                volume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                if (volume == 0) { volumeHint = true; delay(4000); volumeHinted = true; break }
+            }
+        } finally { volumeHint = false }
     }
+    /** What the status line says: a real message first, else the volume hint. */
+    val shownStatus = status.ifEmpty { if (volumeHint) "手表媒体音量为 0 · ⋯ 里调高" else "" }
     LaunchedEffect(live) {
         var before = live.frames
         while (isActive) {
@@ -1491,8 +1498,8 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         if (!hideTools) TopFade()
         // Locked: only the lock (when it is up), and what went wrong if anything did.
         ChromeLock(chrome, whenShown = false) { shown -> app.prefs.cardLock = !shown; lockHint++ }
-        if (hideTools && status.isNotEmpty()) Text(
-            status, style = T.t.tiny, color = T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        if (hideTools && shownStatus.isNotEmpty()) Text(
+            shownStatus, style = T.t.tiny, color = T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 36.dp, start = 40.dp, end = 40.dp).clip(CircleShape).background(Color(0xE6151518)).padding(horizontal = 8.dp, vertical = 2.dp),
         )
         // Unlocked: the lock, marking, and the window's name (or what just changed), in one dark capsule.
@@ -1538,8 +1545,8 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 delay(1800)
                 hint = ""
             }
-            val text = hint.ifEmpty { status.ifEmpty { title.ifEmpty { "窗口" } } }
-            val tone = if (hint.isNotEmpty()) (if (locked) T.c.accent else T.c.text) else if (status.isEmpty()) T.c.text else T.c.yellow
+            val text = hint.ifEmpty { shownStatus.ifEmpty { title.ifEmpty { "窗口" } } }
+            val tone = if (hint.isNotEmpty()) (if (locked) T.c.accent else T.c.text) else if (shownStatus.isEmpty()) T.c.text else T.c.yellow
             Text(text, style = T.t.tiny.copy(fontWeight = if (hint.isNotEmpty()) FontWeight.SemiBold else null), color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         }
