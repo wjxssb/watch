@@ -85,7 +85,9 @@ fun ComputerScreen() {
         }
     }
     val s = status
-    if (s == null) { Centered(Ic.Computer, app.ui.targetName.ifEmpty { "电脑" }, busy = true); return }
+    // Why the watch is not connected (the home screen shows only the dot's colour): said here, while retrying too.
+    val why = if (store.conn == io.ocwatch.app.data.Conn.Online) "" else store.connError.ifEmpty { if (store.conn == io.ocwatch.app.data.Conn.Connecting) "连接中…" else "未连接" }
+    if (s == null) { Centered(Ic.Computer, app.ui.targetName.ifEmpty { "电脑" }, sub = why.ifEmpty { null }, busy = store.conn != io.ocwatch.app.data.Conn.Offline); return }
     val sys = s["system"].obj
     val cpus = sys["cpus"].long.coerceAtLeast(1)
     val load = sys["load"].arr.firstOrNull().double
@@ -112,6 +114,7 @@ fun ComputerScreen() {
                     modifier = morph(ctx.spec),
                 )
             }
+            if (why.isNotEmpty()) item { Item(why, icon = Ic.Warn, tint = T.c.yellow, maxTitleLines = 3, modifier = morph(ctx.spec)) }
             // Which computer this is: its full name here (the home screen shows only a dot for it).
             item {
                 Item(

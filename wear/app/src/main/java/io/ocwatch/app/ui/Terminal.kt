@@ -512,7 +512,7 @@ fun TerminalScreen(args: TermArgs) {
         ) {
             if (session.status.contains("退出")) PillButton("关闭", icon = Ic.Close, primary = false) { store.act { runCatching { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)) }; nav.back() } }
             else {
-                RoundAction(Ic.Mesh, size = 36.dp) { keys = true }
+                RoundAction(Ic.Mesh, size = 36.dp, description = "按键") { keys = true }
                 PillButton("输入", icon = Ic.Keyboard) { input("发送到终端", null) }
             }
         }

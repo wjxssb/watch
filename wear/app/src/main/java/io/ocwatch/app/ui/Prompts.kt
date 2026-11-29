@@ -116,9 +116,9 @@ fun PermissionSheet(req: JsonObject) {
             }
             Spacer(Modifier.height(7.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                RoundAction(Ic.Close, size = 42.dp, container = Color(0xFF4A1F24), tint = T.c.red) { store.act("拒绝") { store.replyPermission(req, "reject") } }
-                RoundAction(Ic.More, size = 34.dp) { more = true }
-                RoundAction(Ic.Check, size = 50.dp, container = T.c.accent, tint = T.c.onAccent) { Haptics.click(ctx); store.act("允许") { store.replyPermission(req, "once") } }
+                RoundAction(Ic.Close, size = 42.dp, description = "拒绝", container = Color(0xFF4A1F24), tint = T.c.red) { store.act("拒绝") { store.replyPermission(req, "reject") } }
+                RoundAction(Ic.More, size = 34.dp, description = "更多选项") { more = true }
+                RoundAction(Ic.Check, size = 50.dp, description = "允许一次", container = T.c.accent, tint = T.c.onAccent) { Haptics.click(ctx); store.act("允许") { store.replyPermission(req, "once") } }
             }
         }
     }
