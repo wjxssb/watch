@@ -1820,9 +1820,12 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                 for (i in 0 until 12) {
                     delay(150)
                     val (t, c) = clip()
+                    // Read for a window that is no longer the one: what it says is not this copy's.
+                    still()
                     text = t; cut = c
                     if (text != before) break
                 }
+                still()
                 when {
                     text != before && text.isNotEmpty() -> {
                         val kept = WindowClipboard.copied(text)
