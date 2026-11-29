@@ -1041,6 +1041,16 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     },
                 contentAlignment = Alignment.Center,
             ) { Icon(if (locked) Ic.Lock else Ic.Unlock, if (locked) "解锁画面" else "锁定画面", Modifier.size(15.dp), tint = if (locked) T.c.onAccent else T.c.text) }
+            Spacer(Modifier.width(4.dp))
+            // Mark up what is on screen for the agent.
+            Box(
+                Modifier.size(26.dp).clip(CircleShape).background(Color(0xFF2E2E35))
+                    .clickable(enabled = frame != null) {
+                        Haptics.click(ctx)
+                        frame?.let { f -> nav.go("mark", MarkArgs(f, "「${title.ifEmpty { "窗口" }}」窗口（card $cardId）", store.lastSessionId)) }
+                    },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Ic.Pencil, "标记画面", Modifier.size(14.dp), tint = T.c.text) }
             Spacer(Modifier.width(6.dp))
             var hint by remember { mutableStateOf("") }
             LaunchedEffect(lockHint) {
@@ -1054,10 +1064,25 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             Text(text, style = T.t.tiny.copy(fontWeight = if (hint.isNotEmpty()) FontWeight.SemiBold else null), color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(58.dp).background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black))))
-        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            RoundAction(Ic.More, size = 32.dp) { menu = true }
-            PillButton("输入", icon = Ic.Keyboard) { typing("输入到窗口", null) }
-            if (kind == "web") RoundAction(Ic.Back, size = 32.dp) { act(jsonOf("op" to "back", "card" to cardId)) }
+        // One slim capsule at the bottom edge, like the page viewer and the mark tools: more · type · back.
+        Row(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(32.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 3.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Box(Modifier.size(28.dp).clip(CircleShape).clickable { Haptics.tick(ctx); menu = true }, contentAlignment = Alignment.Center) {
+                Icon(Ic.More, "更多", Modifier.size(15.dp), tint = T.c.text)
+            }
+            Row(
+                Modifier.height(26.dp).clip(CircleShape).background(T.c.accent).clickable { Haptics.click(ctx); typing("输入到窗口", null) }.padding(horizontal = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Ic.Keyboard, null, Modifier.size(13.dp), tint = T.c.onAccent)
+                Spacer(Modifier.width(4.dp))
+                Text("输入", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.onAccent)
+            }
+            if (kind == "web") Box(Modifier.size(28.dp).clip(CircleShape).clickable { Haptics.tick(ctx); act(jsonOf("op" to "back", "card" to cardId)) }, contentAlignment = Alignment.Center) {
+                Icon(Ic.Back, "后退", Modifier.size(15.dp), tint = T.c.text)
+            }
         }
     }
 }

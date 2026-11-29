@@ -287,7 +287,8 @@ fun SwipeRow(
 fun Heading(text: String, modifier: Modifier = Modifier, sub: String? = null) {
     Column(modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(text, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (!sub.isNullOrEmpty()) Text(sub, style = T.t.tiny, color = T.c.muted, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // "~" (the home folder) says nothing: left out everywhere.
+        if (!sub.isNullOrEmpty() && sub.trim() != "~") Text(sub, style = T.t.tiny, color = T.c.muted, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

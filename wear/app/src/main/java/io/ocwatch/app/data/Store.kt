@@ -124,6 +124,9 @@ class Store(val api: Api, val link: Link) {
     private var eventJob: Job? = null
     private var lastEventAt = 0L
 
+    /** The conversation the wearer last had open: marks and "ask" actions elsewhere go there. */
+    @Volatile var lastSessionId: String? = null
+
     fun transcript(id: String): Transcript {
         val t = transcripts.remove(id) ?: Transcript(id)
         transcripts[id] = t // most recent last

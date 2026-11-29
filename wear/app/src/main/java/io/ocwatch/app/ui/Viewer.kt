@@ -55,7 +55,7 @@ import kotlin.math.min
  * picture is not zoomed, a swipe turns the page (left/up for the next one, right/down for the previous).
  */
 @Composable
-fun ZoomableImage(bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)? = null, onZoomChanged: (Boolean) -> Unit = {}) {
+fun ZoomableImage(bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)? = null, onZoomChanged: (Boolean) -> Unit = {}, onMark: ((ImageBitmap) -> Unit)? = null) {
     var scale by remember(resetKey) { mutableFloatStateOf(1f) }
     var offset by remember(resetKey) { mutableStateOf(Offset.Zero) }
     val focus = remember { FocusRequester() }
@@ -130,10 +130,14 @@ fun ZoomableImage(bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)?
                 modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
             )
         }
-        if (b != null && scale <= 1.01f && onPage == null) Text(
-            "双击或转动表圈放大", style = T.t.tiny, color = T.c.faint,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp).clip(CircleShape).background(Color(0xB0000000)).padding(horizontal = 9.dp, vertical = 3.dp),
-        )
+        if (b != null && scale <= 1.01f && onMark != null) Row(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xE6151518))
+                .clickable { onMark(b) }.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Ic.Pencil, null, Modifier.size(13.dp), tint = T.c.text)
+            Text("  标记", style = T.t.tiny, color = T.c.text)
+        }
     }
 }
 
@@ -143,8 +147,9 @@ private fun androidx.compose.ui.input.pointer.PointerInputChange.positionChanged
 @Composable
 fun ImageScreen(uri: String) {
     val app = LocalApp.current
+    val nav = LocalNav.current
     val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, 1400) }
-    ZoomableImage(bmp, uri)
+    ZoomableImage(bmp, uri, onMark = { b -> nav.go("mark", MarkArgs(b, "这张图片", app.store.lastSessionId)) })
 }
 
 /** A document's pages, one at a time, each zoomable like a picture. */
@@ -153,6 +158,7 @@ class PagesArgs(val path: String, val digest: String, val pages: Int, val start:
 @Composable
 fun PagesScreen(a: PagesArgs) {
     val app = LocalApp.current
+    val nav = LocalNav.current
     val ctx = LocalContext.current
     var page by rememberSaveable(a.path) { mutableStateOf(a.start.coerceIn(1, a.pages.coerceAtLeast(1))) }
     var zoomed by remember { mutableStateOf(false) }
@@ -179,6 +185,9 @@ fun PagesScreen(a: PagesArgs) {
             Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = page < a.pages) { turn(1) }, contentAlignment = Alignment.Center) {
                 Icon(Ic.Forward, "下一页", Modifier.size(14.dp), tint = if (page < a.pages) T.c.text else T.c.faint)
             }
+            Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = bmp != null) {
+                bmp?.let { b -> nav.go("mark", MarkArgs(b, "《${a.path.substringAfterLast('/')}》第 $page 页", app.store.lastSessionId)) }
+            }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "标记这一页", Modifier.size(13.dp), tint = T.c.text) }
         }
     }
 }

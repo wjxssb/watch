@@ -191,7 +191,7 @@ fun SessionScreen(sessionId: String) {
     var verbose by remember { mutableStateOf(view.verbose) }
     val expanded = view.expanded
 
-    LaunchedEffect(sessionId) { store.loadTranscript(t) }
+    LaunchedEffect(sessionId) { store.lastSessionId = sessionId; store.loadTranscript(t) }
 
     val rows by remember(t) { derivedStateOf { buildRows(t, app.ui.showThinking, verbose) } }
 

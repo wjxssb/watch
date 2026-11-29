@@ -132,7 +132,12 @@ fun ComposeScreen(args: ComposeArgs) {
                     .clickable { input(prompt, null) },
             ) {
                 Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 30.dp, top = 7.dp, bottom = 7.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
-                    val tags = listOfNotNull(d.command?.let { "/$it" }) + d.files.map { "@" + it.substringAfterLast('/') } + d.agents.map { "@$it" } + d.skills.map { it.second }
+                    // Attached pictures show as pictures; other attachments by name.
+                    val pictures = d.files.filter { isImageUri(it) }
+                    if (pictures.isNotEmpty()) Row(Modifier.padding(bottom = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (pic in pictures.take(3)) RemoteImage(pic, Modifier.size(width = 44.dp, height = 32.dp).clip(RoundedCornerShape(7.dp)), size = 160, scale = androidx.compose.ui.layout.ContentScale.Crop)
+                    }
+                    val tags = listOfNotNull(d.command?.let { "/$it" }) + d.files.filter { !isImageUri(it) }.map { "@" + it.substringAfterLast('/') } + d.agents.map { "@$it" } + d.skills.map { it.second }
                     if (tags.isNotEmpty()) Text(tags.joinToString("  "), style = T.t.tiny, color = T.c.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (d.text.isEmpty()) Text(if (d.shell) "点按输入命令" else "点按输入", style = T.t.body, color = T.c.muted)
                     else Text((if (d.shell) "$ " else "") + d.text, style = if (d.shell) T.t.mono else T.t.body, color = T.c.text)

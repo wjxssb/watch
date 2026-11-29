@@ -238,6 +238,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "message" to { k -> LocalNav.current.arg<MessageArgs>(k)?.let { MessageScreen(it) } },
     "image" to { k -> ImageScreen(LocalNav.current.arg<String>(k) ?: "") },
     "pages" to { k -> LocalNav.current.arg<PagesArgs>(k)?.let { PagesScreen(it) } },
+    "mark" to { k -> LocalNav.current.arg<MarkArgs>(k)?.let { MarkScreen(it) } },
     "workbench" to { k -> WorkbenchScreen(LocalNav.current.arg<String>(k)) },
     "wbFiles" to { k -> WbFilesScreen(LocalNav.current.arg<String>(k) ?: "") },
     "open" to { k ->
