@@ -65,16 +65,19 @@ function scopePids(card: string): number[] {
   return out
 }
 
-async function run(args: string[], env: Record<string, string>, ms = 3000): Promise<string> {
+async function exec(args: string[], env: Record<string, string>, ms = 3000): Promise<{ out: string; ok: boolean }> {
   const p = Bun.spawn(args, { stdin: "ignore", stdout: "pipe", stderr: "ignore", env })
   const timer = setTimeout(() => p.kill("SIGKILL"), ms)
   try {
     const out = await new Response(p.stdout).text()
-    await p.exited
-    return out
+    return { out, ok: (await p.exited) === 0 }
   } finally {
     clearTimeout(timer)
   }
+}
+
+async function run(args: string[], env: Record<string, string>, ms = 3000): Promise<string> {
+  return (await exec(args, env, ms)).out
 }
 
 /** The --user-data-dir a Chrome process runs with (its command line may be one rewritten string). */
@@ -136,6 +139,7 @@ export class Tap {
   private timer?: ReturnType<typeof setInterval>
   private busy = false
   private stopped = false
+  private failures = 0
 
   constructor(
     private source: Source,
@@ -224,8 +228,13 @@ export class Tap {
         const out = o.info?.["output-port-id"] ?? props(o)["link.output.port"]
         if (inputs.includes(i)) have.set(Number(out), o.id)
       }
-      for (const out of want) if (!have.has(out)) await run(["pw-link", String(out), String(inputs[0])], env)
-      for (const [out, link] of have) if (!want.has(out)) await run(["pw-link", "-d", String(link)], env)
+      // A link that would not be made or undone is tried again next second (a stream may just have gone); three seconds
+      // in a row of that and this sound ends, said to the watch.
+      let failed = false
+      for (const out of want) if (!have.has(out)) failed = !(await exec(["pw-link", String(out), String(inputs[0])], env)).ok || failed
+      for (const [out, link] of have) if (!want.has(out)) failed = !(await exec(["pw-link", "-d", String(link)], env)).ok || failed
+      this.failures = failed ? this.failures + 1 : 0
+      if (this.failures >= 3) throw new Error("pw-link 一直失败")
     }
   }
 }

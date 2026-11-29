@@ -379,6 +379,11 @@ export class Live {
           this.text({ type: "card", size: c.size, title: c.title, ...(c.url ? { url: c.url } : {}) })
         }
         if (!before && this.wantAudio && !this.audio) this.startAudio()
+        // Another window (or kind) under this card: its sound is found again, never the old window's kept.
+        else if (before && this.wantAudio && (before.xid !== c.xid || before.kind !== c.kind)) {
+          this.stopAudio()
+          this.startAudio()
+        }
         const moved = before && (before.xid !== c.xid || before.onStage !== c.onStage || before.box.some((n, i) => n !== c.box[i]))
         if (moved && this.want) this.startVideo()
         else if (!before && this.want) this.startVideo()
@@ -544,7 +549,8 @@ export class Live {
     const token = ++this.audioToken
     void (async () => {
       const source = await sourceOf(this.cardId, card.kind, agentScreen(), card.xid).catch(() => undefined)
-      if (token !== this.audioToken || this.ended || !this.wantAudio) return
+      // Looked up for a window that is no longer this card's: given up (a new lookup is under way).
+      if (token !== this.audioToken || this.ended || !this.wantAudio || this.card?.xid !== card.xid) return
       if (!source) return this.text({ type: "error", what: "audio", error: "分不出这个窗口自己的声音" })
       const args = [
         ...WITH_PARENT, "ffmpeg", "-hide_banner", "-loglevel", "error",

@@ -1029,6 +1029,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     var zoom by remember(cardId) { mutableFloatStateOf(1f) }
     var pan by remember(cardId) { mutableStateOf(Offset.Zero) }
     var menu by remember { mutableStateOf(false) }
+    /** The key pad (copy, paste, Enter, Delete, arrows...) over the window. */
+    var keys by remember { mutableStateOf(false) }
+    var program by remember(cardId) { mutableStateOf("") }
     // The click waiting to be told from a double-tap, and the tap it may pair with: kept for the whole screen, so
     // neither a restart of the touch handler nor a visit to the menu loses track of them.
     val wait = remember(cardId) { ClickWait() }
@@ -1036,6 +1039,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // Opening the menu drops a waiting click (what it would hit is no longer what the wearer is looking at).
     LaunchedEffect(menu) { if (menu) wait.clear() }
     BackHandler(enabled = menu) { menu = false }
+    BackHandler(enabled = keys) { keys = false }
     // Locked: the watch view stays put and every drag goes to the program (a chat list, a document) as scrolling.
     // The lock (童锁) also hides the tools: locked, the dial is all window and every touch is the program's; the lock
     // comes up on a touch and fades again. Unlocked, the tools are out and a drag moves the view.
@@ -1175,7 +1179,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         while (isActive) {
             runCatching {
                 val c = app.api.feed(jsonOf("op" to "cards")).first["cards"].arr.mapNotNull { it.obj }.firstOrNull { it["id"].text == cardId }
-                if (c != null) { title = c["title"].text; kind = c["kind"].text; pageUrl = c["url"].text }
+                if (c != null) { title = c["title"].text; kind = c["kind"].text; pageUrl = c["url"].text; program = c.path("program", "name").text }
             }
             // Live, the stream says when the title or address changes: once is enough here (for the kind).
             if (live.connected) break
@@ -1199,17 +1203,15 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         update = { v -> v.keepScreenOn = playing },
         modifier = Modifier.size(1.dp),
     )
+    if (keys) {
+        KeyPad(cardId = cardId, program = program, title = title, onClose = { keys = false }, act = { act(it) })
+        return
+    }
     if (menu) {
         ListScreen { lc ->
             item { Heading(title.ifEmpty { "窗口" }, sub = pageUrl.removePrefix("https://").take(40).ifEmpty { null }, modifier = morph(lc.spec)) }
             item { Item("输入文字", icon = Ic.Keyboard, modifier = morph(lc.spec)) { menu = false; typing("输入到窗口", null) } }
-            item {
-                Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    RoundAction(Ic.Enter, size = 36.dp, label = "回车") { act(jsonOf("op" to "key", "card" to cardId, "key" to "Return")); menu = false }
-                    RoundAction(Ic.Close, size = 36.dp, label = "Esc") { act(jsonOf("op" to "key", "card" to cardId, "key" to "Escape")); menu = false }
-                    RoundAction(Ic.Forward, size = 36.dp, label = "Tab") { act(jsonOf("op" to "key", "card" to cardId, "key" to "Tab")); menu = false }
-                }
-            }
+            item { Item("按键", sub = "复制 粘贴 回车 删除 Esc 方向…", icon = Ic.Keyboard, modifier = morph(lc.spec)) { menu = false; keys = true } }
             if (kind == "web") {
                 item {
                     Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -1242,7 +1244,6 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 }
             }
             item { Item(if (zoom > 1.01f) "看全貌" else "放大画面", sub = if (zoom > 1.01f) null else "也可双指捏合或双击", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2.5f; pan = Offset.Zero; menu = false } } // 2.5x of the whole window, centred
-            item { Item("退格", icon = Ic.Undo, tint = T.c.muted, modifier = morph(lc.spec)) { act(jsonOf("op" to "key", "card" to cardId, "key" to "BackSpace")) } }
             item {
                 Item("关闭这个窗口", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
                     // A page the watch opened for itself: leaving closes it (see WebScreen), so this is just "back".
@@ -1582,6 +1583,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             Box(Modifier.size(22.dp).clip(CircleShape).clickable { Haptics.tick(ctx); menu = true }, contentAlignment = Alignment.Center) {
                 Icon(Ic.More, "更多", Modifier.size(12.dp), tint = T.c.text)
             }
+            Box(Modifier.size(22.dp).clip(CircleShape).clickable { Haptics.tick(ctx); keys = true }, contentAlignment = Alignment.Center) {
+                Text("⌘", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.text)
+            }
             Row(
                 Modifier.height(20.dp).clip(CircleShape).background(T.c.accent).clickable { Haptics.click(ctx); typing("输入到窗口", null) }.padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1630,5 +1634,129 @@ private class LiveSurface(context: android.content.Context, private val live: io
             }
             override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
         }
+    }
+}
+
+
+/** What was copied from a window on the watch: pasted into this window or another (the watch's own clipboard). */
+object WindowClipboard {
+    var text by mutableStateOf("")
+}
+
+private val TERMINALS = listOf("terminal", "终端", "kitty", "alacritty", "konsole", "xterm", "tilix", "wezterm", "foot", "terminator", "ghostty", "urxvt", "st-")
+
+/**
+ * The keys a desktop needs, for the window under it: copy and paste that work in every program (a terminal's are
+ * Ctrl+Shift+C/V, everyone else's Ctrl+C/V: neither is guessed), Enter, Backspace, Delete, Esc, Tab, undo, select all,
+ * the arrows, Home/End and the page keys. A key goes at once and the pad stays, so a key can be pressed again.
+ *
+ * Copy takes the text selected in the window (a long-press drag selects): the X selection holds it in any program; with
+ * nothing selected, the program's own copy key and then its clipboard. Paste types that text into the window (the same
+ * in a terminal, an editor or a page), also into another window than the one it came from.
+ */
+@Composable
+private fun KeyPad(cardId: String, program: String, title: String, onClose: () -> Unit, act: (JsonObject) -> Unit) {
+    val app = LocalApp.current
+    val store = app.store
+    val scope = rememberCoroutineScope()
+    val name = "$program $title".lowercase()
+    val terminal = TERMINALS.any { name.contains(it) }
+    var note by remember { mutableStateOf("") }
+    LaunchedEffect(note) { if (note.isNotEmpty()) { delay(2200); note = "" } }
+    fun key(k: String) = act(jsonOf("op" to "key", "card" to cardId, "key" to k))
+    suspend fun clip(which: String?): String =
+        app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "get", "which" to which)).first["text"].text
+    fun copy() = scope.launch {
+        runCatching {
+            var text = clip("primary")
+            if (text.isBlank()) {
+                key(if (terminal) "ctrl+shift+c" else "ctrl+c")
+                delay(350)
+                text = clip(null)
+            }
+            if (text.isBlank()) note = "没有选中的文字：长按后拖动来选"
+            else { WindowClipboard.text = text; note = "已复制 ${text.length} 字" }
+        }.onFailure { note = store.describe(it) }
+    }
+    fun paste() {
+        val text = WindowClipboard.text
+        if (text.isNotEmpty()) { act(jsonOf("op" to "text", "card" to cardId, "text" to text)); note = "已粘贴 ${text.length} 字" }
+        // Nothing copied on the watch: the program's own paste (what was copied on the PC).
+        else { key(if (terminal) "ctrl+shift+v" else "ctrl+v"); note = "已粘贴电脑剪贴板" }
+    }
+    ListScreen { lc ->
+        item {
+            val clipped = WindowClipboard.text
+            Heading(
+                "按键",
+                sub = note.ifEmpty { if (clipped.isNotEmpty()) "剪贴：" + clipped.replace('\n', ' ').take(14) + if (clipped.length > 14) "…" else "" else "长按拖动选中，再按复制" },
+                modifier = morph(lc.spec),
+            )
+        }
+        item {
+            Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                RoundAction(Ic.Copy, size = 40.dp, label = "复制", container = T.c.accent, tint = T.c.onAccent) { copy() }
+                RoundAction(Ic.Text, size = 40.dp, label = "粘贴", container = T.c.accent, tint = T.c.onAccent) { paste() }
+                RoundAction(Ic.Enter, size = 40.dp, label = "回车") { key("Return") }
+            }
+        }
+        // Three to a row (the round edge cuts a fourth), the arrows as a cross.
+        item {
+            Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                KeyCap("⌫", "退格") { key("BackSpace") }
+                KeyCap("Del", "删除") { key("Delete") }
+                KeyCap("Esc", "Esc") { key("Escape") }
+            }
+        }
+        item {
+            Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                KeyCap("⇥", "Tab") { key("Tab") }
+                KeyCap("⇱", "行首") { key("Home") }
+                KeyCap("⇲", "行尾") { key("End") }
+            }
+        }
+        item {
+            Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.Bottom) {
+                KeyCap("⇞", "上页") { key("Prior") }
+                RoundAction(Ic.Up, size = 34.dp) { key("Up") }
+                KeyCap("⇟", "下页") { key("Next") }
+            }
+        }
+        item {
+            Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                RoundAction(Ic.Back, size = 34.dp) { key("Left") }
+                RoundAction(Ic.Down, size = 34.dp) { key("Down") }
+                RoundAction(Ic.Forward, size = 34.dp) { key("Right") }
+            }
+        }
+        // A terminal's Ctrl+A moves to the line's start and Ctrl+Z stops the program: not offered there.
+        if (!terminal) item {
+            Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                KeyCap("全", "全选") { key("ctrl+a") }
+                RoundAction(Ic.Undo, size = 34.dp, label = "撤销") { key("ctrl+z") }
+                RoundAction(Ic.Redo, size = 34.dp, label = "重做") { key("ctrl+shift+z") }
+            }
+        } else item {
+            Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                KeyCap("^C", "中断") { key("ctrl+c") }
+                KeyCap("^D", "结束") { key("ctrl+d") }
+                KeyCap("^L", "清屏") { key("ctrl+l") }
+            }
+        }
+        item { Item("返回窗口", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { onClose() } }
+    }
+}
+
+/** A key with a short sign on it (Esc, Del, ⌫) and its name under it. */
+@Composable
+private fun KeyCap(sign: String, label: String, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(34.dp).clip(CircleShape).background(T.c.surfaceHi).clickable { Haptics.tick(ctx); onClick() },
+            contentAlignment = Alignment.Center,
+        ) { Text(sign, style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1) }
+        Spacer(Modifier.height(2.dp))
+        Text(label, style = T.t.tiny, color = T.c.muted, maxLines = 1)
     }
 }
