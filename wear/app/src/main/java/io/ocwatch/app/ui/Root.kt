@@ -93,8 +93,9 @@ internal object NavCodec {
     fun encode(arg: Any?): String? = when (arg) {
         null -> "n" // a screen that needs no argument
         is List<*> -> if (arg.all { row -> row is List<*> && row.all { it is String } }) "T" + kotlinx.serialization.json.JsonArray(arg.map { row -> kotlinx.serialization.json.JsonArray((row as List<*>).map { kotlinx.serialization.json.JsonPrimitive(it as String) }) }) else null
-        // Bounded: saved state travels through a binder transaction; a picture as a data: URI must not ride along.
-        is String -> if (arg.length <= 4096) "s$arg" else null
+        // Bounded by MAX_ONE in Nav.go: saved state travels through a binder transaction.
+        is String -> "s$arg"
+        is kotlinx.serialization.json.JsonObject -> "J$arg"
         is CodeArgs -> if (arg.code.length <= 16_000) "c" + io.ocwatch.app.net.jsonOf("t" to arg.code, "l" to arg.lang) else null
         is OpenArgs -> "o" + io.ocwatch.app.net.jsonOf("t" to arg.target, "b" to arg.baseDir)
         is TermArgs -> "t" + io.ocwatch.app.net.jsonOf("p" to arg.ptyId, "n" to arg.title, "c" to arg.cols)
@@ -109,6 +110,7 @@ internal object NavCodec {
         if (s.isEmpty() || s == "n") return null
         val body = s.substring(1)
         if (s[0] == 's') return body
+        if (s[0] == 'J') return runCatching { io.ocwatch.app.net.LenientJson.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject }.getOrNull()
         if (s[0] == 'T') return runCatching {
             (io.ocwatch.app.net.LenientJson.parseToJsonElement(body) as kotlinx.serialization.json.JsonArray).map { row -> (row as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content } }
         }.getOrNull()
