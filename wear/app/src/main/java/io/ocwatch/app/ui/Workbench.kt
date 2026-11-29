@@ -1179,18 +1179,24 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         while (isActive) {
             runCatching {
                 val c = app.api.feed(jsonOf("op" to "cards")).first["cards"].arr.mapNotNull { it.obj }.firstOrNull { it["id"].text == cardId }
-                if (c != null) { title = c["title"].text; kind = c["kind"].text; pageUrl = c["url"].text; program = c.path("program", "name").text }
+                if (c != null) {
+                    kind = c["kind"].text
+                    // Once the live stream describes the window, it decides (a late answer here must not undo it).
+                    if (!live.described) { title = c["title"].text; pageUrl = c["url"].text; program = c.path("program", "name").text }
+                }
             }
             // Live, the stream says when the title or address changes: once is enough here (for the kind).
             if (live.connected) break
             delay(4000)
         }
     }
-    LaunchedEffect(live.title, live.url, live.program) {
+    LaunchedEffect(live.title, live.url, live.program, live.described) {
+        if (!live.described) return@LaunchedEffect
         if (live.title.isNotEmpty()) title = live.title
-        if (live.url.isNotEmpty()) pageUrl = live.url
-        // The program behind the window (another one may take the card's place): the key pad's keys follow it.
-        if (live.program.isNotEmpty()) program = live.program
+        pageUrl = live.url
+        // The program behind the window (another one may take the card's place), unknown included (then its title
+        // tells a terminal): the key pad's keys follow it.
+        program = live.program
     }
     DisposableEffect(cardId) {
         // A page the watch opened for itself is closed by the screen that opened it (WebScreen), when the wearer
@@ -1641,6 +1647,25 @@ private class LiveSurface(context: android.content.Context, private val live: io
 
 
 /** What was copied from a window on the watch: pasted into this window or another (the watch's own clipboard). */
+/**
+ * The key pad's operations, done one after another in the order they were pressed (a paste's text is all in before the
+ * Enter pressed after it), on the app's own scope.
+ */
+object KeyQueue {
+    private val ops = kotlinx.coroutines.channels.Channel<suspend () -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    private var running = false
+
+    fun send(scope: kotlinx.coroutines.CoroutineScope, op: suspend () -> Unit) {
+        synchronized(this) {
+            if (!running) {
+                running = true
+                scope.launch { for (o in ops) runCatching { o() } }
+            }
+        }
+        ops.trySend(op)
+    }
+}
+
 object WindowClipboard {
     var text by mutableStateOf("")
     /** A copy or paste is under way (in any window): the next waits for it. */
@@ -1667,7 +1692,9 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
     val terminal = (program.ifEmpty { title }).lowercase().let { name -> TERMINALS.any { name.contains(it) } }
     var note by remember { mutableStateOf("") }
     LaunchedEffect(note) { if (note.isNotEmpty()) { delay(2200); note = "" } }
-    fun key(k: String) = act(jsonOf("op" to "key", "card" to cardId, "key" to k))
+    fun key(k: String) = KeyQueue.send(store.scope) {
+        runCatching { app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to k)) }.onFailure { note = store.describe(it) }
+    }
     suspend fun clip(which: String?): String =
         app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "get", "which" to which)).first["text"].text
     var busy by WindowClipboard::busy
@@ -1677,7 +1704,7 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
     fun copy() {
         if (busy) return
         busy = true
-        work.launch {
+        KeyQueue.send(work) {
             try {
                 // The program's own copy (its key: a terminal's is Ctrl+Shift+C), seen by its clipboard changing. The
                 // clipboard is only read, never written: nothing of the PC's clipboard is ever overwritten here.
@@ -1706,7 +1733,7 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
         if (busy) return
         val text = WindowClipboard.text
         busy = true
-        work.launch {
+        KeyQueue.send(work) {
             try {
                 runCatching {
                     if (text.isEmpty()) {
