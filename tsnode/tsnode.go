@@ -519,6 +519,7 @@ func NetworkChanged(defaultInterface string) {
 
 // Stop shuts the node down. The login is kept on disk.
 func Stop() {
+	StopForward() // the game relay goes with the node
 	n.mu.Lock()
 	srv, cancel, ln := n.srv, n.cancel, n.proxyLn
 	n.srv, n.lc, n.cancel, n.proxyLn, n.proxyPort = nil, nil, nil, nil, 0

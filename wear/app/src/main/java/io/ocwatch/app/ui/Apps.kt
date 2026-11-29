@@ -189,6 +189,8 @@ fun AppsScreen(sessionId: String) {
     val quality = remember { ctx.getSharedPreferences("ocw-game", Context.MODE_PRIVATE).getInt("quality", 0).let { GameQuality.entries.getOrElse(it) { GameQuality.Smooth } } }
     var armed by remember { mutableStateOf<Int?>(null) }
     var launching by remember { mutableStateOf<Job?>(null) }
+    // The relay to the PC lives while this list is open (and while a stream it started runs).
+    androidx.compose.runtime.DisposableEffect(Unit) { io.ocwatch.app.game.GameNet.useRelay(); onDispose { io.ocwatch.app.game.GameNet.dropRelay() } }
     LaunchedEffect(Unit) { GameHub.load(app) }
 
     Loaded("apps", "应用", load = { desktopApps(app) }) { all, _ ->

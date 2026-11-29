@@ -153,6 +153,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             }
         })
         GameNet.hold(this)
+        GameNet.useRelay()
         lifecycleScope.launch { while (true) { pads.tick(); delay(100) } }
     }
 
@@ -240,6 +241,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         deviceListener?.let { getSystemService(InputManager::class.java).unregisterInputDeviceListener(it) }
         deviceListener = null
         GameNet.release()
+        GameNet.dropRelay()
     }
 
     // ---- connection ------------------------------------------------------------------------------------------------

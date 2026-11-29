@@ -2,7 +2,7 @@
 // does what the watch cannot do alone: says whether Sunshine is there and where to reach it on the local network,
 // starts it, enters the pairing PIN the watch made up (so the wearer never types one), and switches the NVIDIA cards
 // between the local models and games (gpu-mode), which the wearer confirms on the watch first.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { randomBytes } from "node:crypto"
 
@@ -96,22 +96,26 @@ function once<T>(job: () => Promise<T>): Promise<T> {
  */
 function prepare(stateDir: string, start: boolean): Promise<{ user: string; pass: string } | null> {
   return once(async () => {
-    let made = false
+    // A login the running Sunshine has not read yet (just made, or a restart that failed before) is marked until it
+    // is verified, so the restart is tried again on the next request rather than never.
+    const pendingPath = join(stateDir, "sunshine-web.pending")
     let c = webCredentials(stateDir)
     if (!c) {
       c = await ensureCredentials(stateDir)
-      made = c !== null
+      if (c) writeFileSync(pendingPath, "1", { mode: 0o600 })
     }
     const state = await sunshineState()
     if (state === "missing") return null
-    if (state === "running" && made) await run(["systemctl", "--user", "restart", SUNSHINE_UNIT], 20000)
+    if (state === "running" && c && existsSync(pendingPath)) await run(["systemctl", "--user", "restart", SUNSHINE_UNIT], 20000)
     else if (state !== "running" && start) await run(["systemctl", "--user", "start", SUNSHINE_UNIT], 20000)
     if ((await sunshineState()) !== "running") return null
     await waitForWeb()
     if (!c) return null
     try {
       const probe = await sunshineApi(c, "/api/pin")
-      return probe.status === 200 ? c : null
+      if (probe.status !== 200) return null
+      rmSync(pendingPath, { force: true })
+      return c
     } catch {
       return null
     }
@@ -192,8 +196,11 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)
-    await prepare(stateDir, true)
-    return (await sunshineState()) === "running" ? json({ ok: true }) : json({ error: "start_failed" }, 500)
+    const c = await prepare(stateDir, true)
+    if ((await sunshineState()) !== "running") return json({ error: "start_failed" }, 500)
+    // Running, and whether the gateway can enter pairing PINs (false: Sunshine's login is the user's own, or the new
+    // one is not active yet — the PIN is then typed in Sunshine's page).
+    return json({ ok: true, login: c !== null })
   }
   // Before pairing: pairing requests from this watch still waiting in Sunshine (an attempt that was left half-way)
   // are cancelled, or Sunshine refuses the new one ("a pairing session with this uniqueid already exists").

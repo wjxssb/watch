@@ -58,8 +58,21 @@ object GameNet {
     private const val TCP_PORTS = "47984,47989,48010"
     private const val UDP_PORTS = "47998,47999,48000,48010"
 
+    private var relayUsers = 0
+
     /** Relays Sunshine's ports on 127.0.0.1 to the PC at [target] (its address as the watch reaches the gateway). */
-    fun relay(target: String): String = runCatching { tsnode.Tsnode.forward(target, TCP_PORTS, UDP_PORTS) }.getOrElse { it.message ?: "relay" }
+    fun relay(target: String): String = synchronized(this) {
+        if (relayUsers == 0) return "relay not in use"
+        runCatching { tsnode.Tsnode.forward(target, TCP_PORTS, UDP_PORTS) }.getOrElse { it.message ?: "relay" }
+    }
+
+    /** The relay is kept while something uses it (the apps list, a stream) and stopped when the last one goes. */
+    fun useRelay() = synchronized(this) { relayUsers++ }
+
+    fun dropRelay() = synchronized(this) {
+        if (relayUsers == 0) return
+        if (--relayUsers == 0) runCatching { tsnode.Tsnode.stopForward() }
+    }
 }
 
 class GameClient(private val ctx: Context) {
