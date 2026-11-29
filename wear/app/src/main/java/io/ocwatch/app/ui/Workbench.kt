@@ -1020,7 +1020,21 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         }
     }
     DisposableEffect(cardId) {
-        onDispose { if (closeOnLeave) store.scope.launch { runCatching { app.api.feed(jsonOf("op" to "close", "card" to cardId)) } } }
+        // A page the watch opened for itself is closed when the wearer leaves it. The PC waits 2.5 s for the window
+        // and answers closed:false if it is still there (a slow page, a resize at that moment): ask again, then
+        // close it outright, so nothing the watch opened is left running.
+        onDispose {
+            if (closeOnLeave) store.scope.launch {
+                runCatching {
+                    for (attempt in 0..2) {
+                        val body = if (attempt < 2) jsonOf("op" to "close", "card" to cardId) else jsonOf("op" to "close", "card" to cardId, "force" to true)
+                        val r = app.api.feed(body).first
+                        if (r["closed"].bool || r["ok"].text == "false") break
+                        delay(1000)
+                    }
+                }
+            }
+        }
     }
 
     if (menu) {
