@@ -68,7 +68,7 @@ fun Home() {
         }
         item {
             Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RoundAction(Ic.Plus, label = "新会话", container = T.c.accent, tint = T.c.onAccent) { nav.go("compose", ComposeArgs(sessionId = null)) }
+                RoundAction(Ic.Plus, label = "新会话", container = T.c.accent, tint = T.c.onAccent) { nav.go("compose", Drafts.forSession(null)) }
                 RoundAction(Ic.Stack, label = "工作台") { nav.go("workbench") }
                 RoundAction(Ic.Mesh, label = "更多") { nav.go("hub") }
             }

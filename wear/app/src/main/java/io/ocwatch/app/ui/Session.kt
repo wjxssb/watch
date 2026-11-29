@@ -311,7 +311,7 @@ fun SessionScreen(sessionId: String) {
         FloatingAction(
             if (busy) "停止" else "回复", if (busy) Ic.Stop else Ic.Reply, visible = atEnd() && permission == null && form == null,
             container = if (busy) T.c.red else T.c.accent, content = if (busy) Color(0xFF2A0B0E) else T.c.onAccent,
-        ) { if (busy) store.act("停止") { store.interrupt(sessionId) } else nav.go("compose", ComposeArgs(sessionId)) }
+        ) { if (busy) store.act("停止") { store.interrupt(sessionId) } else nav.go("compose", Drafts.forSession(sessionId)) }
         // Reading further up while new content arrives: one tap back to the latest.
         if (!follow && restored && !atEnd() && permission == null && form == null) Box(
             Modifier.align(Alignment.BottomCenter).offset(x = 56.dp).padding(bottom = 26.dp).size(30.dp).clip(CircleShape).background(T.c.surfaceHi)
@@ -353,7 +353,7 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             RoundAction(Ic.Sliders, size = 34.dp, label = "选项", onClick = onMenu)
             RoundAction(Ic.Stack, size = 34.dp, label = "工作台") { nav.go("workbench", sessionId) }
-            if (busy) RoundAction(Ic.Keyboard, size = 34.dp, label = "插话", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", ComposeArgs(sessionId)) }
+            if (busy) RoundAction(Ic.Keyboard, size = 34.dp, label = "插话", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", Drafts.forSession(sessionId)) }
         }
         Spacer(Modifier.height(4.dp))
         val model = info?.modelId.orEmpty()

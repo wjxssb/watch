@@ -48,11 +48,12 @@ val LocalAskToolbar = staticCompositionLocalOf<AskToolbar?> { null }
 @Composable
 fun QuoteSource(name: String) {
     val t = LocalAskToolbar.current
-    // Only while this screen is shown: leaving it clears the name, so another screen's text is never labelled
-    // with it (screens that name nothing quote without a source).
-    androidx.compose.runtime.DisposableEffect(t, name) {
-        t?.source = name
-        onDispose { if (t?.source == name) t.source = "" }
+    // Recorded for this navigation entry only, removed with it: text on a screen that names nothing is quoted
+    // without a source, never with another screen's.
+    val entry = (androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner.current as? androidx.navigation.NavBackStackEntry)?.id ?: return
+    androidx.compose.runtime.DisposableEffect(t, entry, name) {
+        t?.sources?.put(entry, name)
+        onDispose { t?.sources?.remove(entry, name) }
     }
 }
 
@@ -66,7 +67,8 @@ class AskToolbar : androidx.compose.foundation.text.contextmenu.provider.TextCon
     var menu by mutableStateOf<androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider?>(null)
         private set
     private var open: kotlinx.coroutines.CompletableDeferred<Unit>? = null
-    var source = ""
+    /** Each screen's name for its text, by navigation entry: the quote takes the one of the screen it came from. */
+    val sources = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     override suspend fun showTextContextMenu(dataProvider: androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider) {
         val done = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -100,7 +102,7 @@ class AskToolbar : androidx.compose.foundation.text.contextmenu.provider.TextCon
 
 /** The capsule next to the selection; tapping it opens a message with the selection quoted. */
 @Composable
-fun BoxScope.AskCapsule(toolbar: AskToolbar, onAsk: (Quote) -> Unit) {
+fun BoxScope.AskCapsule(toolbar: AskToolbar, sourceOf: () -> String?, onAsk: (Quote) -> Unit) {
     val menu = toolbar.menu ?: return
     val ctx = LocalContext.current
     val density = LocalDensity.current
@@ -123,7 +125,7 @@ fun BoxScope.AskCapsule(toolbar: AskToolbar, onAsk: (Quote) -> Unit) {
                 .clip(CircleShape).background(Color(0xF02A2A31))
                 .clickable {
                     Haptics.click(ctx)
-                    toolbar.take(ctx)?.let { onAsk(Quote(it, toolbar.source)) }
+                    toolbar.take(ctx)?.let { onAsk(Quote(it, sourceOf()?.let { e -> toolbar.sources[e] }.orEmpty())) }
                 }
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,

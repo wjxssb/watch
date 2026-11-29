@@ -83,7 +83,7 @@ fun MarkScreen(a: MarkArgs) {
                     .let { (it as? kotlinx.serialization.json.JsonObject)?.get("path") as? JsonPrimitive }?.content
                     ?: throw IllegalStateException("没有保存成功")
                 // Just the marked picture, like any attached image; the wearer's own words go with it.
-                val draft = ComposeArgs(a.sessionId)
+                val draft = Drafts.forSession(a.sessionId)
                 draft.draft.files.add(path)
                 nav.back()
                 nav.go("compose", draft)

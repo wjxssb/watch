@@ -60,7 +60,40 @@ class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: B
     val draft = Draft().also { it.text = initial; it.shell = shell }
     var prompted = false
     /** Set once it went out: a later "问问" then starts a new message instead of adding to this one. */
-    var sent = false
+    @Volatile var sent = false
+    /** Going out right now: frozen, no longer offered to new quotes. */
+    @Volatile var sending = false
+    /** Its composer is on screen (navigation after sending happens only then). */
+    @Volatile var onScreen = false
+
+    fun isEmpty() = draft.text.isBlank() && draft.files.isEmpty() && draft.quotes.isEmpty() && draft.agents.isEmpty() && draft.skills.isEmpty() && draft.command == null
+}
+
+/**
+ * One unsent message per conversation (key: its id, or "" for a new one), shared by every way of writing to
+ * it (Reply, 插话, ✎ marks, "问问" quotes), so nothing typed or gathered is lost when going elsewhere and back.
+ */
+object Drafts {
+    private val map = LinkedHashMap<String, ComposeArgs>()
+
+    @Synchronized
+    fun forSession(sid: String?): ComposeArgs {
+        val key = sid ?: ""
+        map.remove(key)?.takeIf { !it.sent && !it.sending }?.let { map[key] = it; return it }
+        val a = ComposeArgs(sid)
+        map[key] = a
+        // Bounded: empty drafts go first, then the oldest.
+        while (map.size > 12) map.remove((map.entries.firstOrNull { it.value.isEmpty() } ?: map.entries.first()).key)
+        return a
+    }
+
+    /** Taken out while it is being sent: what is gathered next starts a new message. */
+    @Synchronized
+    fun detach(a: ComposeArgs) { map.entries.removeAll { it.value === a } }
+
+    /** A send that failed: the draft comes back unless a newer one took its place. */
+    @Synchronized
+    fun restore(a: ComposeArgs) { val key = a.sessionId ?: ""; if (map[key] == null) map[key] = a }
 }
 
 private val QUICK = listOf("继续", "好的，按你的方案做", "先停一下，说明你现在在做什么", "总结当前进度")
@@ -92,8 +125,12 @@ fun ComposeScreen(args: ComposeArgs) {
         val quoted = if (d.shell) "" else quotesToText(d.quotes)
         val body = if (quoted.isEmpty()) typed else if (typed.isEmpty()) quoted else "$quoted\n\n$typed"
         if (body.isEmpty() && d.command == null && d.skills.isEmpty() && d.files.isEmpty()) return
+        if (d.shell && d.quotes.isNotEmpty()) return // a shell command carries no quotes: shown, never silently dropped
         sending = true
+        args.sending = true
+        Drafts.detach(args) // frozen: quotes gathered from now on start a new message
         store.act("发送") {
+            var ok = false
             try {
                 val id = sid ?: run {
                     val created = store.createSession(d.directory.ifEmpty { null })
@@ -116,18 +153,29 @@ fun ComposeScreen(args: ComposeArgs) {
                     }
                 }
                 args.sent = true
+                ok = true
                 Haptics.click(ctx)
                 // Having just sent something, the wearer wants to see it and the reply: return to the end.
                 SessionViews.put(ctx, id, SessionViews.get(ctx, id).copy(follow = true))
-                nav.back()
-                if (sid == null) nav.go("session", id)
+                // Only from this composer: if the wearer went elsewhere meanwhile, leave them there.
+                if (args.onScreen) {
+                    nav.back()
+                    if (sid == null) nav.go("session", id)
+                }
             } finally {
                 sending = false
+                args.sending = false
+                if (!ok) Drafts.restore(args)
             }
         }
     }
 
-    val canSend = !sending && (d.text.isNotBlank() || d.command != null || d.skills.isNotEmpty() || (!d.shell && (d.files.isNotEmpty() || d.quotes.isNotEmpty())))
+    val canSend = !sending && !(d.shell && d.quotes.isNotEmpty()) &&
+        (d.text.isNotBlank() || d.command != null || d.skills.isNotEmpty() || (!d.shell && (d.files.isNotEmpty() || d.quotes.isNotEmpty())))
+    androidx.compose.runtime.DisposableEffect(args) {
+        args.onScreen = true
+        onDispose { args.onScreen = false }
+    }
     val prompt = if (d.shell) "命令" else "对 OpenCode 说"
     // One fixed screen: the draft, three actions and Send are all reachable without scrolling.
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
@@ -171,6 +219,7 @@ fun ComposeScreen(args: ComposeArgs) {
                 Chip(Ic.Sliders, "选项", active = d.shell || d.command != null || (busy && d.delivery == "queue")) { nav.go("composeMore", ComposeMore(args) { send(it) }) }
             }
             val hint = when {
+                d.shell && d.quotes.isNotEmpty() -> "命令模式不带引用"
                 d.shell -> "命令模式"
                 busy -> if (d.delivery == "queue") "排队：这一轮结束后处理" else "立即插入当前这一轮"
                 sid == null -> listOfNotNull(shortPath(d.directory).ifEmpty { "~" }, d.model?.second, d.agent).joinToString(" · ")

@@ -225,11 +225,10 @@ private fun Main(app: App) {
                 }
             }
         }
-        // Quotes gather in the unsent message for the same conversation, so several can be asked about at once.
-        var askDraft by remember { mutableStateOf<ComposeArgs?>(null) }
-        AskCapsule(askToolbar) { q ->
-            val draft = askDraft?.takeIf { !it.sent && it.sessionId == store.lastSessionId } ?: ComposeArgs(store.lastSessionId).also { askDraft = it }
-            if (draft.draft.quotes.none { it.text == q.text }) draft.draft.quotes.add(q)
+        // Quotes gather in the conversation's unsent message (the same one Reply and ✎ use).
+        AskCapsule(askToolbar, sourceOf = { controller.currentBackStackEntry?.id }) { q ->
+            val draft = Drafts.forSession(store.lastSessionId)
+            if (draft.draft.quotes.none { it.text == q.text && it.source == q.source }) draft.draft.quotes.add(q)
             draft.prompted = draft.draft.quotes.size > 1 || draft.draft.text.isNotEmpty() // keyboard only for the first quote
             nav.go("compose", draft)
         }
