@@ -3,7 +3,6 @@ package io.ocwatch.app.game
 import android.content.Context
 import android.content.Intent
 import android.hardware.input.InputManager
-import android.net.ConnectivityManager
 import android.os.Bundle
 import android.os.CombinedVibration
 import android.os.VibrationEffect
@@ -89,15 +88,10 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var fill by mutableStateOf(true)
     private var backArmed by mutableStateOf(false)
     private var deviceListener: InputManager.InputDeviceListener? = null
-    private var boundBefore: android.net.Network? = null
-    private var bound = false
-    private var holder: SurfaceHolder? = null    // the surface, once it has a size
-    private var netReady = false                // the process uses Wi-Fi
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val host = intent.getStringExtra(EXTRA_HOST) ?: return finish()
         val client = GameClient(this)
         prefs.width = intent.getIntExtra(EXTRA_WIDTH, 640)
         prefs.height = intent.getIntExtra(EXTRA_HEIGHT, 360)
@@ -105,7 +99,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         prefs.bitrate = intent.getIntExtra(EXTRA_BITRATE, 3500)
         fill = getSharedPreferences("ocw-game", Context.MODE_PRIVATE).getBoolean("fill", true)
 
-        decoder = MediaCodecDecoderRenderer(this, prefs, CrashListener { }, 0, false, false, "", this)
+        val gl = glRenderer(this)
+        com.limelight.binding.video.MediaCodecHelper.initialize(this, gl)
+        decoder = MediaCodecDecoderRenderer(this, prefs, CrashListener { }, 0, false, false, gl, this)
         val formats = MoonBridge.VIDEO_FORMAT_H264 or (if (decoder.isHevcSupported) MoonBridge.VIDEO_FORMAT_H265 else 0)
         val padCount = InputManager::class.java.let { getSystemService(it) }.inputDeviceIds.count { id ->
             android.view.InputDevice.getDevice(id)?.let { d -> !d.isVirtual && d.sources and android.view.InputDevice.SOURCE_GAMEPAD == android.view.InputDevice.SOURCE_GAMEPAD } == true
@@ -118,7 +114,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             .setBitrate(prefs.bitrate)
             .setEnableSops(true)                    // the game is told the stream's size (no change on the PC)
             .enableLocalAudioPlayback(false)
-            .setMaxPacketSize(1392)
+            // Under Tailscale's 1280-byte MTU (the stream goes through the tailnet), so no packet is ever fragmented.
+            .setMaxPacketSize(1024)
             .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_LOCAL)
             .setSupportedVideoFormats(formats)
             .setAttachedGamepadMaskByCount(padCount.coerceAtLeast(1))
@@ -131,7 +128,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         val cert = intent.getByteArrayExtra(EXTRA_CERT)?.let { runCatching {
             java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(it.inputStream()) as java.security.cert.X509Certificate
         }.getOrNull() } ?: return finish()
-        conn = NvConnection(applicationContext, ComputerDetails.AddressTuple(host, 47989), intent.getIntExtra(EXTRA_HTTPS_PORT, 47984),
+        conn = NvConnection(applicationContext, ComputerDetails.AddressTuple(GameNet.LOOPBACK, 47989), intent.getIntExtra(EXTRA_HTTPS_PORT, 47984),
             GameClient.UNIQUE_ID, config, client.crypto, cert)
         pads = Pads(conn) { runOnUiThread { leave() } }
         deviceListener = object : InputManager.InputDeviceListener {
@@ -156,19 +153,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             }
         })
         GameNet.hold(this)
-        lifecycleScope.launch {
-            // Wi-Fi for the native sockets too. This activity runs in a process of its own (":game"), so binding the
-            // process touches nothing else of the app (its gateway and Tailscale connections live in the main one).
-            val net = GameNet.await()
-            if (net != null) {
-                val cm = getSystemService(ConnectivityManager::class.java)
-                boundBefore = cm.boundNetworkForProcess
-                bound = cm.bindProcessToNetwork(net)
-            }
-            // Nothing goes to the PC before every socket of this process is on Wi-Fi.
-            if (bound) { netReady = true; startIfReady() } else status = "没有 Wi-Fi：手表要和电脑在同一个网络"
-            while (true) { pads.tick(); delay(100) }
-        }
+        lifecycleScope.launch { while (true) { pads.tick(); delay(100) } }
     }
 
     @Composable
@@ -221,19 +206,12 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     // ---- surface ---------------------------------------------------------------------------------------------------
     override fun surfaceCreated(holder: SurfaceHolder) {}
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        this.holder = holder
-        startIfReady()
-    }
-
-    /** The stream starts once both are there: a surface to show it on, and the process on Wi-Fi. */
-    private fun startIfReady() {
-        val h = holder ?: return
-        if (!netReady || started || stopped || isFinishing) return
+        if (started || stopped || isFinishing) return
         started = true
-        decoder.setRenderTarget(h)
+        decoder.setRenderTarget(holder)
         conn.start(AndroidAudioRenderer(this, false), decoder, this)
     }
-    override fun surfaceDestroyed(holder: SurfaceHolder) { this.holder = null; stopStream() }
+    override fun surfaceDestroyed(holder: SurfaceHolder) { stopStream() }
 
     /**
      * The one way a stream ends (left, failed, cut off): every key and button let go of, the decoder told, and the
@@ -245,7 +223,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         if (started) {
             runCatching { pads.releaseAll() }
             decoder.prepareForStop()
-            Thread { runCatching { conn.stop() } }.start()
+            conn.cancel()      // at once: nothing more goes to the PC
+            Thread { runCatching { conn.stop() } }.start()   // the native teardown may block: off the main thread
         }
     }
 
@@ -260,8 +239,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         stopStream()
         deviceListener?.let { getSystemService(InputManager::class.java).unregisterInputDeviceListener(it) }
         deviceListener = null
-        if (bound) getSystemService(ConnectivityManager::class.java).bindProcessToNetwork(boundBefore)
-        GameNet.release(this)
+        GameNet.release()
     }
 
     // ---- connection ------------------------------------------------------------------------------------------------
@@ -305,23 +283,52 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     override fun setHdrMode(enabled: Boolean, hdrMetadata: ByteArray?) {}
     override fun setMotionEventState(controllerNumber: Short, motionType: Byte, reportRateHz: Short) {}
     override fun setControllerLED(controllerNumber: Short, r: Byte, g: Byte, b: Byte) {}
-    override fun onPerfUpdate(text: String) { runOnUiThread { stats = text } }
+    override fun onPerfUpdate(text: String) {
+        if (io.ocwatch.app.BuildConfig.DEBUG) android.util.Log.i("ocw-perf", text.replace('\n', '|'))
+        runOnUiThread { stats = text }
+    }
 
     private fun hasPairedMouse(): Boolean = getSystemService(InputManager::class.java).inputDeviceIds.any { id ->
         android.view.InputDevice.getDevice(id)?.let { !it.isVirtual && it.supportsSource(android.view.InputDevice.SOURCE_MOUSE) } == true
     }
 
     companion object {
-        const val EXTRA_HOST = "host"; const val EXTRA_HTTPS_PORT = "httpsPort"; const val EXTRA_APP_ID = "appId"
+        const val EXTRA_HTTPS_PORT = "httpsPort"; const val EXTRA_APP_ID = "appId"
         const val EXTRA_APP_NAME = "appName"; const val EXTRA_WIDTH = "width"; const val EXTRA_HEIGHT = "height"
         const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"
 
-        fun start(ctx: Context, host: String, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int) {
+        fun start(ctx: Context, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int) {
             val cert = GameClient(ctx).serverCert ?: return
             ctx.startActivity(Intent(ctx, GameActivity::class.java).putExtra(EXTRA_CERT, cert.encoded)
-                .putExtra(EXTRA_HOST, host).putExtra(EXTRA_HTTPS_PORT, httpsPort)
+                .putExtra(EXTRA_HTTPS_PORT, httpsPort)
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
                 .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate))
         }
     }
+}
+
+/**
+ * The GPU's name (GL_RENDERER), which Moonlight's decoder setup uses for device quirks; read once through a tiny
+ * off-screen EGL context and kept.
+ */
+private fun glRenderer(ctx: Context): String {
+    val prefs = ctx.getSharedPreferences("ocw-game", Context.MODE_PRIVATE)
+    prefs.getString("gl", null)?.let { return it }
+    val name = runCatching {
+        val d = android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY)
+        val v = IntArray(2)
+        android.opengl.EGL14.eglInitialize(d, v, 0, v, 1)
+        val cfgs = arrayOfNulls<android.opengl.EGLConfig>(1); val n = IntArray(1)
+        android.opengl.EGL14.eglChooseConfig(d, intArrayOf(android.opengl.EGL14.EGL_RENDERABLE_TYPE, android.opengl.EGL14.EGL_OPENGL_ES2_BIT,
+            android.opengl.EGL14.EGL_SURFACE_TYPE, android.opengl.EGL14.EGL_PBUFFER_BIT, android.opengl.EGL14.EGL_NONE), 0, cfgs, 0, 1, n, 0)
+        val c = android.opengl.EGL14.eglCreateContext(d, cfgs[0], android.opengl.EGL14.EGL_NO_CONTEXT, intArrayOf(android.opengl.EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, android.opengl.EGL14.EGL_NONE), 0)
+        val sfc = android.opengl.EGL14.eglCreatePbufferSurface(d, cfgs[0], intArrayOf(android.opengl.EGL14.EGL_WIDTH, 1, android.opengl.EGL14.EGL_HEIGHT, 1, android.opengl.EGL14.EGL_NONE), 0)
+        android.opengl.EGL14.eglMakeCurrent(d, sfc, sfc, c)
+        val r = android.opengl.GLES20.glGetString(android.opengl.GLES20.GL_RENDERER) ?: ""
+        android.opengl.EGL14.eglMakeCurrent(d, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_CONTEXT)
+        android.opengl.EGL14.eglDestroySurface(d, sfc); android.opengl.EGL14.eglDestroyContext(d, c); android.opengl.EGL14.eglTerminate(d)
+        r
+    }.getOrDefault("")
+    if (name.isNotEmpty()) prefs.edit().putString("gl", name).apply()
+    return name
 }

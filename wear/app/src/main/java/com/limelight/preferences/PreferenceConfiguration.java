@@ -24,5 +24,5 @@ public class PreferenceConfiguration {
     public FormatOption videoFormat = FormatOption.AUTO;
     public int framePacing = FRAME_PACING_MIN_LATENCY;
     public boolean fullRange = false;
-    public boolean enablePerfOverlay = false;
+    public boolean enablePerfOverlay = true;   // numbers kept current; shown only when the wearer asks (long press)
 }

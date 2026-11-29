@@ -27,83 +27,45 @@ import kotlin.coroutines.resume
 
 /**
  * The watch as a Moonlight client of Sunshine on the PC (moonlight-android's Java side does the protocol, GPL-3.0).
- * The PC is reached straight over Wi-Fi on the local network — no Tailscale tunnel in between, for the lowest latency —
- * so the game screen holds the Wi-Fi network while it is open (the watch's default network is often the phone's
- * Bluetooth link).
+ * Everything goes to 127.0.0.1 on Sunshine's own ports, and the app's Tailscale node relays each port to the PC
+ * (tsnode Forward): at home Tailscale goes straight over the local network, away from home it works wherever the
+ * watch is. Moonlight's packets are kept under Tailscale's MTU (GameActivity).
  */
 object GameNet {
-    @Volatile var network: Network? = null
-        private set
-    private var callback: ConnectivityManager.NetworkCallback? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var holders = 0
-    private val waiting = ArrayList<(Network) -> Unit>()
 
-    /**
-     * Brings Wi-Fi up and holds it in low-latency mode, counted (the list screen and the stream each hold it once,
-     * and each [release] once).
-     */
+    /** Wi-Fi in low-latency mode (no power-save delays per packet) while a stream runs; counted. */
     fun hold(ctx: Context) {
         synchronized(this) {
             if (holders++ > 0) return
-            val app = ctx.applicationContext
-            // Wi-Fi power saving adds tens of milliseconds per packet: off while a game screen is open.
             wifiLock = runCatching {
-                app.getSystemService(WifiManager::class.java).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "ocw:game")
+                ctx.applicationContext.getSystemService(WifiManager::class.java).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "ocw:game")
                     .apply { setReferenceCounted(false); acquire() }
             }.getOrNull()
-            val cb = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(n: Network) {
-                    val ready = synchronized(this@GameNet) { network = n; ArrayList(waiting).also { waiting.clear() } }
-                    ready.forEach { it(n) }
-                }
-                override fun onLost(n: Network) { synchronized(this@GameNet) { if (network == n) network = null } }
-            }
-            callback = cb
-            runCatching {
-                app.getSystemService(ConnectivityManager::class.java)
-                    .requestNetwork(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
-            }.onFailure { callback = null }
         }
     }
 
-    /** The held Wi-Fi network once it is up (null after 10 s without one, or when it was never held). */
-    suspend fun await(): Network? = withTimeoutOrNull(10_000) {
-        suspendCancellableCoroutine { cont ->
-            val now = synchronized(this@GameNet) {
-                network ?: run {
-                    if (callback == null) return@run null
-                    val w: (Network) -> Unit = { n -> if (cont.isActive) cont.resume(n) }
-                    waiting += w
-                    cont.invokeOnCancellation { synchronized(this@GameNet) { waiting.remove(w) } }
-                    return@suspendCancellableCoroutine
-                }
-            }
-            cont.resume(now)
-        }
-    }
-
-    fun release(ctx: Context) {
+    fun release() {
         synchronized(this) {
             if (holders == 0 || --holders > 0) return
-            callback?.let { runCatching { ctx.applicationContext.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
-            callback = null
-            network = null
-            waiting.clear()
             runCatching { wifiLock?.release() }
             wifiLock = null
         }
     }
+
+    const val LOOPBACK = "127.0.0.1"
+    private const val TCP_PORTS = "47984,47989,48010"
+    private const val UDP_PORTS = "47998,47999,48000,48010"
+
+    /** Relays Sunshine's ports on 127.0.0.1 to the PC at [target] (its address as the watch reaches the gateway). */
+    fun relay(target: String): String = runCatching { tsnode.Tsnode.forward(target, TCP_PORTS, UDP_PORTS) }.getOrElse { it.message ?: "relay" }
 }
 
 class GameClient(private val ctx: Context) {
     private val prefs = ctx.getSharedPreferences("ocw-game", Context.MODE_PRIVATE)
     // Made once (an RSA key and certificate, a second or two on the watch), then reused: Sunshine knows the watch by it.
     val crypto by lazy { AndroidCryptoProvider(ctx.applicationContext) }
-
-    var host: String?
-        get() = prefs.getString("host", null)
-        set(v) { prefs.edit().putString("host", v).apply() }
 
     /** The PC's certificate, learned when pairing; every later connection must present exactly this one. */
     var serverCert: X509Certificate?
@@ -112,23 +74,16 @@ class GameClient(private val ctx: Context) {
         }
         set(v) { prefs.edit().putString("cert", v?.let { Base64.encodeToString(it.encoded, Base64.NO_WRAP) }).apply() }
 
-    private fun useWifi() { NvHTTP.socketFactory = GameNet.network?.socketFactory }
+    fun http(host: String = GameNet.LOOPBACK, httpsPort: Int = 47984): NvHTTP =
+        NvHTTP(ComputerDetails.AddressTuple(host, 47989), httpsPort, UNIQUE_ID, serverCert, crypto)
 
-    fun http(host: String, httpsPort: Int = 47984): NvHTTP {
-        useWifi()
-        return NvHTTP(ComputerDetails.AddressTuple(host, 47989), httpsPort, UNIQUE_ID, serverCert, crypto)
+    /** Sets the relay to the PC at [target] and checks Sunshine answers through it. */
+    suspend fun connect(target: String): String? = withContext(Dispatchers.IO) {
+        GameNet.relay(target).takeIf { it.isNotEmpty() }?.let { return@withContext "中转没有建立：$it" }
+        if (runCatching { http().getServerInfo(true) }.isSuccess) null else "电脑上的 Sunshine 没有回应"
     }
 
-    /** The first of the PC's addresses that answers over Wi-Fi (the last one that worked is tried first). */
-    suspend fun findHost(candidates: List<String>): String? = withContext(Dispatchers.IO) {
-        val order = (listOfNotNull(host) + candidates).distinct()
-        coroutineScope {
-            val tries = order.map { h -> async { if (runCatching { http(h).getServerInfo(false) }.isSuccess) h else null } }
-            tries.firstNotNullOfOrNull { it.await() }
-        }?.also { host = it }
-    }
-
-    suspend fun pairState(host: String): PairingManager.PairState = withContext(Dispatchers.IO) {
+    suspend fun pairState(host: String = GameNet.LOOPBACK): PairingManager.PairState = withContext(Dispatchers.IO) {
         if (serverCert == null) PairingManager.PairState.NOT_PAIRED
         else runCatching { http(host).pairState }.getOrDefault(PairingManager.PairState.NOT_PAIRED)
     }
@@ -138,7 +93,7 @@ class GameClient(private val ctx: Context) {
      * while the exchange waits for it), so nothing has to be typed anywhere. When the gateway cannot enter it (the
      * user's own Sunshine login), [manual] shows the PIN to type in Sunshine's web page; the wait is bounded (NvHTTP).
      */
-    suspend fun pair(host: String, enterPin: suspend (String) -> Unit, manual: (String) -> Unit): PairingManager.PairState = pairing.withLock {
+    suspend fun pair(host: String = GameNet.LOOPBACK, enterPin: suspend (String) -> Unit, manual: (String) -> Unit): PairingManager.PairState = pairing.withLock {
         coroutineScope {
             val pin = PairingManager.generatePinString()
             val entering = async { runCatching { enterPin(pin) }.onFailure { if (it !is kotlinx.coroutines.CancellationException) manual(pin) } }
@@ -170,9 +125,9 @@ class GameClient(private val ctx: Context) {
         }
     }
 
-    suspend fun apps(host: String): List<NvApp> = withContext(Dispatchers.IO) { http(host).appList.toList() }
+    suspend fun apps(host: String = GameNet.LOOPBACK): List<NvApp> = withContext(Dispatchers.IO) { http(host).appList.toList() }
 
-    suspend fun boxArt(host: String, app: NvApp): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun boxArt(app: NvApp, host: String = GameNet.LOOPBACK): Bitmap? = withContext(Dispatchers.IO) {
         runCatching {
             http(host).getBoxArt(app).use { input ->
                 val o = BitmapFactory.Options().apply { inSampleSize = 2 }   // posters are 600x800: half is plenty here

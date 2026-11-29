@@ -1307,7 +1307,7 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
 
   // Game streaming through Sunshine on this PC (game.ts): status, pairing PIN, game/model mode.
   if (path === "/watch/game" || path.startsWith("/watch/game/")) {
-    const r = await gameRoute(path, req, STATE_DIR)
+    const r = await gameRoute(path, req, STATE_DIR, address)
     if (r) return r
   }
 

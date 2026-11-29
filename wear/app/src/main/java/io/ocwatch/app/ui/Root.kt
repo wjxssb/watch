@@ -336,7 +336,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "docText" to { k -> LocalNav.current.arg<DocFind>(k)?.let { DocTextScreen(it) } },
     "docFind" to { k -> LocalNav.current.arg<DocFind>(k)?.let { DocFindScreen(it) } },
     "apps" to { k -> AppsScreen(LocalNav.current.arg<String>(k) ?: "") },
-    "games" to { _ -> GamesScreen() },
+    "appsEdit" to { k -> AppsEditScreen(LocalNav.current.arg<String>(k) ?: "") },
     "card" to { k -> LocalNav.current.arg<String>(k)?.let { CardScreen(it) } },
     "cardClose" to { k -> LocalNav.current.arg<CardClose>(k)?.let { CardCloseScreen(it) } },
     "web" to { k -> LocalNav.current.arg<String>(k)?.let { WebScreen(it, k) } },

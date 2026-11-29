@@ -86,9 +86,6 @@ public class NvHTTP {
         for (okhttp3.Call c : inflight) c.cancel();
     }
 
-    /** Sockets for the PC (OpenCode Watch: the Wi-Fi network's); null = the default network. */
-    public static volatile javax.net.SocketFactory socketFactory;
-
     private OkHttpClient httpClientLongConnectTimeout;
     private OkHttpClient httpClientLongConnectNoReadTimeout;
     private OkHttpClient httpClientShortConnectTimeout;
@@ -184,12 +181,7 @@ public class NvHTTP {
             }
         };
 
-        OkHttpClient.Builder base = new OkHttpClient.Builder();
-        // OpenCode Watch: the watch's default network is often the Bluetooth link to the phone; the PC is reached
-        // over Wi-Fi, through the socket factory of the Wi-Fi network the game screen holds.
-        javax.net.SocketFactory sf = socketFactory;
-        if (sf != null) base.socketFactory(sf);
-        httpClientLongConnectTimeout = base
+        httpClientLongConnectTimeout = new OkHttpClient.Builder()
                 .connectionPool(new ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
                 .hostnameVerifier(hv)
                 .readTimeout(READ_TIMEOUT, TimeUnit.MILLISECONDS)
@@ -455,12 +447,9 @@ public class NvHTTP {
         okhttp3.Call call = performAndroidTlsHack(client).newCall(request);
         inflight.add(call);
         if (cancelled) call.cancel();
-        Response response;
-        try {
-            response = call.execute();
-        } finally {
-            inflight.remove(call);
-        }
+        // Kept in the set while its body is read too (a stalled body is aborted as well); the set dies with this
+        // short-lived instance.
+        Response response = call.execute();
 
         ResponseBody body = response.body();
         

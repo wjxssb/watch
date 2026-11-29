@@ -90,23 +90,34 @@ public class NvConnection {
     // start then gives up before it touches the native side, and only a connection that holds the slot is stopped
     // (and the slot given back once).
     private volatile boolean cancelled;
-    private volatile boolean holdsSlot; // written under MoonBridge.class
-    private volatile NvHTTP http;       // the startup's requests, aborted by stop()
+    private volatile boolean holdsSlot; // written under OWNER
+    private volatile NvHTTP http;       // the startup's requests, aborted by cancel()
+    // The connection that owns the native side now. Taking or giving up ownership and interrupting happen under this
+    // lock, so a stop can interrupt only its own connection, never one that took the slot after it.
+    private static final Object OWNER = new Object();
+    private static NvConnection current;
 
-    public void stop() {
+    /** OpenCode Watch: at once, on the caller's thread: no further request to the PC, the one under way aborted. */
+    public void cancel() {
         cancelled = true;
         NvHTTP h = http;
         if (h != null) h.cancel();
-        // Interrupt a pending native connection, only this one's: a connection that never reached the native side
-        // must not cut off another one that did (cancelled is set before holdsSlot is read, and start() sets
-        // holdsSlot before it reads cancelled, so one of the two always sees the other).
-        if (holdsSlot) MoonBridge.interruptConnection();
+        synchronized (OWNER) {
+            if (current == this) MoonBridge.interruptConnection();
+        }
+    }
+
+    public void stop() {
+        cancel();
 
         // Moonlight-core is not thread-safe with respect to connection start and stop, so
         // we must not invoke that functionality in parallel.
         synchronized (MoonBridge.class) {
-            if (!holdsSlot) return;
-            holdsSlot = false;
+            synchronized (OWNER) {
+                if (current != this) return;
+                current = null;
+                holdsSlot = false;
+            }
             MoonBridge.stopConnection();
             MoonBridge.cleanupBridge();
         }
@@ -441,11 +452,13 @@ public class NvConnection {
                 // Moonlight-core is not thread-safe with respect to connection start and stop, so
                 // we must not invoke that functionality in parallel.
                 synchronized (MoonBridge.class) {
-                    holdsSlot = true;
-                    if (cancelled) {
-                        holdsSlot = false;
-                        connectionAllowed.release();
-                        return;
+                    synchronized (OWNER) {
+                        if (cancelled) {
+                            connectionAllowed.release();
+                            return;
+                        }
+                        current = NvConnection.this;
+                        holdsSlot = true;
                     }
                     MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, connectionListener);
                     int ret = MoonBridge.startConnection(context.serverAddress.address,
@@ -465,7 +478,10 @@ public class NvConnection {
                         // LiStartConnection() failed, so the caller is not expected
                         // to stop the connection themselves. We need to release their
                         // semaphore count for them.
-                        holdsSlot = false;
+                        synchronized (OWNER) {
+                            if (current == NvConnection.this) current = null;
+                            holdsSlot = false;
+                        }
                         MoonBridge.cleanupBridge();
                         connectionAllowed.release();
                         return;

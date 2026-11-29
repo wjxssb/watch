@@ -1,0 +1,355 @@
+package io.ocwatch.app.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.Text
+import com.limelight.nvstream.http.NvApp
+import com.limelight.nvstream.http.PairingManager
+import io.ocwatch.app.App
+import io.ocwatch.app.game.GameActivity
+import io.ocwatch.app.game.GameClient
+import io.ocwatch.app.net.arr
+import io.ocwatch.app.net.bool
+import io.ocwatch.app.net.get
+import io.ocwatch.app.net.jsonOf
+import io.ocwatch.app.net.long
+import io.ocwatch.app.net.obj
+import io.ocwatch.app.net.text
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+
+/** Stream quality the watch asks Sunshine for (the PC keeps its own resolution and scales on its GPU). */
+enum class GameQuality(val label: String, val width: Int, val height: Int, val kbps: Int) {
+    Smooth("流畅", 640, 360, 3500),
+    Sharp("清晰", 960, 540, 6000),
+}
+
+/**
+ * The PC's games, through Sunshine (GPL-3.0) and the app's Tailscale relay: loaded once and shared by the apps list
+ * and its picker. Loading starts Sunshine when it is installed and stopped, sets the relay to the PC, and pairs the
+ * watch (the gateway enters the PIN on the PC). No Sunshine on the PC: simply no games.
+ */
+object GameHub {
+    var games by mutableStateOf<List<NvApp>>(emptyList())
+    val posters = mutableStateMapOf<Int, Bitmap?>()
+    /** What is going on or what went wrong; "" when the games are there (or there are none to have). */
+    var state by mutableStateOf("")
+    var busy by mutableStateOf(false)
+    /** A PIN to type in Sunshine's web page (only when the gateway cannot enter it there). */
+    var pin by mutableStateOf("")
+    var gpu by mutableStateOf("")
+    /** Apps that take the NVIDIA cards; null when the PC could not say (then every game asks first). */
+    var gpuApps by mutableStateOf<Set<String>?>(null)
+    var httpsPort = 47984
+    private val lock = Mutex()
+
+    suspend fun load(app: App) = lock.withLock {
+        val store = app.store
+        busy = true; pin = ""
+        try {
+            var s = store.api.get("/watch/game").obj
+            if (s["sunshine"].text == "missing") { games = emptyList(); state = ""; return@withLock }
+            if (s["sunshine"].text != "running") {
+                state = "正在启动 Sunshine…"
+                store.api.post("/watch/game/start")
+                kotlinx.coroutines.delay(2500)
+                s = store.api.get("/watch/game").obj
+            }
+            gpu = s["gpu"].text
+            gpuApps = (s["gpuApps"] as? JsonArray)?.map { it.text }?.toSet()
+            httpsPort = s["httpsPort"].long.toInt().takeIf { it > 0 } ?: 47984
+            val client = GameClient(app)
+            // Sunshine is on the PC the watch already talks to: the same address, through the tailnet relay.
+            client.connect(app.ui.targetHost)?.let { state = it; return@withLock }
+            if (client.pairState() != PairingManager.PairState.PAIRED) {
+                state = "配对中…"
+                runCatching { store.api.delete("/watch/game/pin") }   // a half-way attempt left in Sunshine
+                val r = client.pair(enterPin = { pin ->
+                    store.api.post("/watch/game/pin", buildJsonObject { put("pin", JsonPrimitive(pin)); put("name", JsonPrimitive("OpenCode Watch")) })
+                }, manual = { p -> pin = p })
+                if (r != PairingManager.PairState.PAIRED) { state = "配对没有成功"; return@withLock }
+            }
+            games = client.apps()
+            state = ""
+            for (g in games) if (!posters.containsKey(g.appId)) posters[g.appId] = client.boxArt(g)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            state = store.describe(e)
+        } finally {
+            busy = false; pin = ""
+        }
+    }
+
+    suspend fun gpuNow(app: App): String = runCatching { app.store.api.get("/watch/game").obj["gpu"].text }.getOrDefault("").also { if (it.isNotEmpty()) gpu = it }
+}
+
+/** Which apps the wearer keeps in the list ("app:<desktop id>", "game:<name>"); a few useful ones until chosen. */
+class AppPins(ctx: Context) {
+    private val prefs = ctx.getSharedPreferences("ocw-apps", Context.MODE_PRIVATE)
+    var chosen by mutableStateOf(prefs.getStringSet("pinned", null)?.toSet())
+        private set
+
+    fun pinned(key: String, name: String): Boolean = chosen?.contains(key) ?: (key.startsWith("game:") || DEFAULTS.containsMatchIn(name) || DEFAULTS.containsMatchIn(key))
+
+    fun set(key: String, name: String, on: Boolean, all: List<Pair<String, String>>) {
+        // The first change turns the defaults into an explicit choice, then edits it.
+        val now = (chosen ?: all.filter { (k, n) -> pinned(k, n) }.map { it.first }.toSet()).toMutableSet()
+        if (on) now += key else now -= key
+        chosen = now
+        prefs.edit().putStringSet("pinned", now).apply()
+    }
+
+    companion object {
+        private val DEFAULTS = Regex("微信|wechat|chrome|claude|qq ?音乐|qqmusic", RegexOption.IGNORE_CASE)
+    }
+}
+
+private fun gameKey(g: NvApp) = "game:" + g.appName
+private fun appKey(a: JsonObject) = "app:" + a["id"].text
+
+/** The desktop programs Sunshine already streams (Steam): listed once, as the game. */
+private fun shadowed(a: JsonObject, games: List<NvApp>) = games.any { it.appName.equals(a["name"].text, true) }
+
+/**
+ * The workbench's apps: only the ones the wearer keeps (games first, as posters), a + at the end to choose. A game
+ * opens straight into play; a desktop program opens in a window of its own (or its mirror when it already runs).
+ */
+@Composable
+fun AppsScreen(sessionId: String) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pins = remember { AppPins(ctx) }
+    val quality = remember { ctx.getSharedPreferences("ocw-game", Context.MODE_PRIVATE).getInt("quality", 0).let { GameQuality.entries.getOrElse(it) { GameQuality.Smooth } } }
+    var armed by remember { mutableStateOf<Int?>(null) }
+    var launching by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(Unit) { GameHub.load(app) }
+
+    Loaded("apps", "应用", load = { desktopApps(app) }) { all, _ ->
+        val games = GameHub.games.filter { pins.pinned(gameKey(it), it.appName) }
+        val apps = all.filter { (a, _, _) -> !shadowed(a, GameHub.games) && pins.pinned(appKey(a), a["name"].text) }
+            .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
+
+        fun startGame(g: NvApp) = GameActivity.start(ctx, GameHub.httpsPort, g, quality.width, quality.height, quality.kbps)
+        fun tapGame(g: NvApp) {
+            if (launching?.isActive == true) return
+            val takesGpu = GameHub.gpuApps?.contains(g.appName) ?: true
+            if (!takesGpu) { armed = null; startGame(g); return }
+            // A game that takes the NVIDIA cards starts without asking only when the PC says, right now, that they
+            // are already given to games; otherwise a second tap, which tells the PC (its launch script refuses
+            // without it: the local models never stop unasked). Tied to this screen: leaving cancels it.
+            launching = scope.launch {
+                if (armed == g.appId) {
+                    armed = null
+                    store.api.post("/watch/game/allow", buildJsonObject { put("app", JsonPrimitive(g.appName)) })
+                    startGame(g)
+                } else if (GameHub.gpuNow(app) == "game") startGame(g) else armed = g.appId
+            }
+        }
+
+        ListScreen { lc ->
+            item { Heading("应用", modifier = morph(lc.spec)) }
+            // The games' state as one small mark, not a sentence: moving dots while connecting or pairing, the PIN
+            // when it has to be typed on the PC, a warning to tap (says why, and tries again) when it failed.
+            if (GameHub.busy || GameHub.state.isNotEmpty() || GameHub.pin.isNotEmpty()) item {
+                Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.clip(RoundedCornerShape(14.dp)).background(T.c.surface).focusRing(RoundedCornerShape(14.dp))
+                        .combinedClickable(onClick = {
+                            if (!GameHub.busy) { if (GameHub.state.isNotEmpty()) store.toast(GameHub.state); scope.launch { GameHub.load(app) } }
+                        }).padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Ic.Gamepad, "游戏", Modifier.size(15.dp), tint = T.c.accent)
+                        Spacer(Modifier.width(6.dp))
+                        when {
+                            GameHub.pin.isNotEmpty() -> Text("PIN " + GameHub.pin, style = T.t.small, color = T.c.text)
+                            GameHub.busy -> Dots(modifier = Modifier.size(22.dp, 6.dp))
+                            else -> Icon(Ic.Warn, GameHub.state, Modifier.size(14.dp), tint = T.c.yellow)
+                        }
+                    }
+                }
+            }
+            // Three to a row: icons and posters carry the meaning, names are secondary. The last tile chooses.
+            val tiles: List<@Composable () -> Unit> = games.map { g ->
+                @Composable {
+                    AppTile(name = g.appName, poster = GameHub.posters[g.appId], icon = null, badge = Ic.Gamepad, running = false, armed = armed == g.appId,
+                        onLongClick = { pins.set(gameKey(g), g.appName, false, allKeys(all)); store.toast("已移除，点 + 可加回") }) { tapGame(g) }
+                }
+            } + apps.map { (a, icon, running) ->
+                @Composable {
+                    AppTile(name = a["name"].text, poster = null, icon = icon, badge = null, running = running, armed = false,
+                        onLongClick = { pins.set(appKey(a), a["name"].text, false, allKeys(all)); store.toast("已移除，点 + 可加回") }) { openDesktopApp(app, nav, a, sessionId) }
+                }
+            } + listOf(@Composable {
+                AppTile(name = "", poster = null, icon = null, badge = null, running = false, armed = false, plus = true, onLongClick = null) { nav.go("appsEdit", sessionId) }
+            })
+            val rows = tiles.chunked(3)
+            items(rows.size) { r ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    for (t in rows[r]) t()
+                    repeat(3 - rows[r].size) { Spacer(Modifier.width(58.dp)) }
+                }
+            }
+            if (armed != null) item {
+                Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Ic.Model, null, Modifier.size(13.dp), tint = T.c.yellow)
+                    Text(" 再点一次 · 本地模型会停", style = T.t.tiny, color = T.c.yellow)
+                }
+            }
+        }
+    }
+}
+
+private fun allKeys(all: List<Triple<JsonObject, ImageBitmap?, Boolean>>): List<Pair<String, String>> =
+    GameHub.games.map { gameKey(it) to it.appName } + all.map { appKey(it.first) to it.first["name"].text }
+
+private suspend fun desktopApps(app: App) =
+    app.store.api.rpc(WB, "applications", jsonOf()).arr.mapNotNull { it.obj }
+        .map { a -> Triple(a, decodeIcon(a["icon"].obj), a["running"].bool) }
+
+/** Choosing the apps the list keeps: every game and every desktop program, a tap to keep or drop it. */
+@Composable
+fun AppsEditScreen(sessionId: String) {
+    val app = LocalApp.current
+    val ctx = LocalContext.current
+    val pins = remember { AppPins(ctx) }
+    var filter by remember { mutableStateOf("") }
+    val search = rememberTextInput { filter = it }
+    var quality by remember { mutableStateOf(ctx.getSharedPreferences("ocw-game", Context.MODE_PRIVATE).getInt("quality", 0)) }
+    Loaded("appsEdit", "选择应用", load = { desktopApps(app) }) { all, _ ->
+        val keys = allKeys(all)
+        fun match(name: String) = filter.isEmpty() || name.contains(filter, true)
+        val games = GameHub.games.filter { match(it.appName) }
+        val apps = all.filter { (a, _, _) -> !shadowed(a, GameHub.games) && (match(a["name"].text) || a["words"].text.contains(filter, true)) }
+            .sortedWith(compareBy({ !pins.pinned(appKey(it.first), it.first["name"].text) }, { it.first["name"].text.lowercase() }))
+        ListScreen { lc ->
+            item {
+                Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Text(filter.ifEmpty { "选择应用" }, style = T.t.title, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 8.dp))
+                    RoundAction(if (filter.isEmpty()) Ic.Search else Ic.Close, size = 30.dp, description = if (filter.isEmpty()) "搜索" else "清除筛选") { if (filter.isEmpty()) search("应用名", null) else filter = "" }
+                }
+            }
+            items(games.size) { i ->
+                val g = games[i]
+                PickRow(g.appName, GameHub.posters[g.appId]?.asImageBitmap(), Ic.Gamepad, pins.pinned(gameKey(g), g.appName), morph(lc.spec)) { on -> pins.set(gameKey(g), g.appName, on, keys) }
+            }
+            items(apps.size) { i ->
+                val (a, icon, _) = apps[i]
+                PickRow(a["name"].text, icon, null, pins.pinned(appKey(a), a["name"].text), morph(lc.spec)) { on -> pins.set(appKey(a), a["name"].text, on, keys) }
+            }
+            // How games are streamed: smooth (lower latency, less data) or sharp.
+            if (GameHub.games.isNotEmpty()) item {
+                Row(morph(lc.spec).fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Ic.Gamepad, "游戏画质", Modifier.size(16.dp), tint = T.c.muted)
+                    for (q in GameQuality.entries) {
+                        val on = q.ordinal == quality
+                        Box(Modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(14.dp)).background(if (on) T.c.accent else T.c.surface)
+                            .focusRing(RoundedCornerShape(14.dp))
+                            .combinedClickable(onClick = { quality = q.ordinal; ctx.getSharedPreferences("ocw-game", Context.MODE_PRIVATE).edit().putInt("quality", q.ordinal).apply() })
+                            .padding(horizontal = 12.dp, vertical = 6.dp)) {
+                            Text(q.label, style = T.t.small, color = if (on) T.c.onAccent else T.c.muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PickRow(name: String, icon: ImageBitmap?, fallback: androidx.compose.ui.graphics.vector.ImageVector?, on: Boolean, modifier: Modifier, toggle: (Boolean) -> Unit) {
+    val ctx = LocalContext.current
+    val shape = RoundedCornerShape(22.dp)
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 44.dp).clip(shape).background(T.c.surface).focusRing(shape)
+            .combinedClickable(onClick = { Haptics.tick(ctx); toggle(!on) }).padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(T.c.surfaceHi), contentAlignment = Alignment.Center) {
+            if (icon != null) Image(icon, null, Modifier.size(30.dp), contentScale = ContentScale.Crop)
+            else if (fallback != null) Icon(fallback, null, Modifier.size(18.dp), tint = T.c.muted)
+            else Text(name.take(1), style = T.t.body, color = T.c.accent)
+        }
+        Text(name, style = T.t.body, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 9.dp))
+        Box(Modifier.size(22.dp).clip(CircleShape).background(if (on) T.c.accent else T.c.surfaceHi), contentAlignment = Alignment.Center) {
+            if (on) Icon(Ic.Check, "已添加", Modifier.size(14.dp), tint = T.c.onAccent)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AppTile(
+    name: String, poster: Bitmap?, icon: ImageBitmap?, badge: androidx.compose.ui.graphics.vector.ImageVector?, running: Boolean,
+    armed: Boolean, plus: Boolean = false, onLongClick: (() -> Unit)?, onClick: () -> Unit,
+) {
+    val c = LocalContext.current
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier.width(58.dp).clip(shape).focusRing(shape)
+            .combinedClickable(onClick = { Haptics.tick(c); onClick() }, onLongClick = onLongClick?.let { { Haptics.click(c); it() } })
+            .padding(vertical = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box {
+            val tileShape = RoundedCornerShape(10.dp)
+            when {
+                plus -> Box(Modifier.size(38.dp).clip(CircleShape).background(T.c.surfaceHi), contentAlignment = Alignment.Center) { Icon(Ic.Plus, null, Modifier.size(20.dp), tint = T.c.muted) }
+                poster != null -> Image(poster.asImageBitmap(), null, Modifier.size(38.dp).clip(tileShape)
+                    .then(if (armed) Modifier.border(2.dp, T.c.yellow, tileShape) else Modifier), contentScale = ContentScale.Crop)
+                icon != null -> Image(icon, null, Modifier.size(38.dp))
+                badge != null -> Box(Modifier.size(38.dp).clip(tileShape).background(T.c.surfaceHi)
+                    .then(if (armed) Modifier.border(2.dp, T.c.yellow, tileShape) else Modifier), contentAlignment = Alignment.Center) { Icon(badge, null, Modifier.size(20.dp), tint = T.c.accent) }
+                else -> Box(Modifier.size(38.dp).clip(tileShape).background(T.c.surfaceHi), contentAlignment = Alignment.Center) { Text(name.take(1), style = T.t.title, color = T.c.accent) }
+            }
+            if (badge != null && poster != null) Box(Modifier.align(Alignment.BottomEnd).size(15.dp).clip(CircleShape).background(T.c.bg), contentAlignment = Alignment.Center) {
+                Icon(badge, null, Modifier.size(11.dp), tint = T.c.accent)
+            }
+            if (running) Box(Modifier.align(Alignment.BottomEnd).size(9.dp).clip(CircleShape).background(T.c.bg).padding(1.5.dp).clip(CircleShape).background(T.c.green))
+        }
+        if (name.isNotEmpty()) Text(name, style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+    }
+}

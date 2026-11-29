@@ -97,7 +97,7 @@ import java.net.URLEncoder
  * and web windows live on the PC's agent screen and are shown and driven through its window feed.
  */
 
-private const val WB = "opencode.workbench"
+internal const val WB = "opencode.workbench"
 
 private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
@@ -574,7 +574,7 @@ fun WbFilesScreen(start: String) {
 
 // ----------------------------------------------------------------- workbench
 
-private fun decodeIcon(pic: JsonObject?): ImageBitmap? = runCatching {
+internal fun decodeIcon(pic: JsonObject?): ImageBitmap? = runCatching {
     val bytes = Base64.decode(pic["data"].text, Base64.DEFAULT)
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
 }.getOrNull()
@@ -636,8 +636,6 @@ fun WorkbenchScreen(sessionId: String?) {
                 RoundAction(Ic.Globe, size = 44.dp, description = "网页", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("网址或搜索", null) }
             }
         }
-        // Games on the PC, streamed (Sunshine): controllers, keyboard and mouse paired with the watch play them.
-        item { Item("游戏", icon = Ic.Gamepad, tint = T.c.accent, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("games") } }
         val all = cards?.filter { it["id"].text !in closing }
         val list = all?.filter { it["id"].text !in hidden }
         val hiddenHere = (all?.size ?: 0) - (list?.size ?: 0)
@@ -775,64 +773,25 @@ fun CardCloseScreen(a: CardClose) {
     }
 }
 
-@Composable
-fun AppsScreen(sessionId: String) {
-    val app = LocalApp.current
+/**
+ * Opens a desktop program as a window of the wearer's own: the one already open (any window of it, a mirror or not)
+ * when there is one, never a second copy of a program that keeps one; at a desktop's size, so a program laid out for
+ * a desktop is whole (QQ音乐 was cut off at 760x760), shown fitted to the dial and zoomed from there.
+ */
+internal fun openDesktopApp(app: io.ocwatch.app.App, nav: Nav, a: JsonObject, sessionId: String) {
     val store = app.store
-    val nav = LocalNav.current
-    var filter by remember { mutableStateOf("") }
-    val search = rememberTextInput { filter = it }
-    Loaded("apps", "应用", load = {
-        store.api.rpc(WB, "applications", jsonOf()).arr.mapNotNull { it.obj }.map { a -> Triple(a, decodeIcon(a["icon"].obj), a["running"].bool) }
-    }) { all, _ ->
-        val apps = all.filter { filter.isEmpty() || it.first["name"].text.contains(filter, true) || it.first["words"].text.contains(filter, true) }
-            .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
-        fun openApp(a: JsonObject) = store.act("打开应用") {
-            // Open already in a window of its own (the watch's or the side panel's, a mirror or not): that window, not
-            // a second one.
-            val open = app.api.feed(jsonOf("op" to "cards")).first["cards"].arr.mapNotNull { it.obj }
-                .firstOrNull { it["owner"].text == "user" && it.path("program", "id").text == a["id"].text }
-            if (open != null) { nav.go("card", open["id"].text); return@act }
-            store.toast("正在打开 ${a["name"].text}…")
-            // Opened as the wearer's own: a program that keeps one copy and already runs on the desktop (WeChat, Claude,
-            // Blender, ...) is not started again; its window on the desktop is shown as it is (a mirror), and is used,
-            // marked and handed to the agent like any other window. Never "again" (that would start a second copy).
-            // At a desktop's size: a program laid out for a desktop is whole there (in a small screen it is cut off, as
-            // QQ音乐 was at 760x760), and the watch shows all of it fitted to the dial, then zooms.
-            val body = jsonOf("op" to "open_app", "desktop_id" to a["id"].text, "width" to APP_WIDTH, "height" to APP_HEIGHT,
-                "session" to sessionId.ifEmpty { null }, "opener" to "user")
-            app.api.feed(body).first["card"].obj?.get("id").text.takeIf { it.isNotEmpty() }?.let { nav.go("card", it) }
-        }
-        fun open(a: JsonObject) {
-            // A second tap while the first is still opening is the same open (never two windows of one app).
-            val id = a["id"].text
-            if (!openingApps.add(id)) return
-            openApp(a).invokeOnCompletion { openingApps.remove(id) }
-        }
-        ListScreen { ctx ->
-            item { Heading("应用", sub = if (filter.isEmpty()) null else filter, modifier = morph(ctx.spec)) }
-            item { Item(if (filter.isEmpty()) "搜索应用" else "清除筛选", icon = if (filter.isEmpty()) Ic.Search else Ic.Close, tint = T.c.muted, modifier = morph(ctx.spec)) { if (filter.isEmpty()) search("应用名", null) else filter = "" } }
-            // Three to a row: icons carry the meaning, names are secondary.
-            val rows = apps.chunked(3)
-            items(rows.size) { r ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    for ((a, icon, running) in rows[r]) {
-                        val c = LocalContext.current
-                        Column(Modifier.width(58.dp).clip(RoundedCornerShape(12.dp)).clickable { Haptics.tick(c); open(a) }.padding(vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box {
-                                if (icon != null) Image(icon, null, Modifier.size(38.dp))
-                                else Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(T.c.surfaceHi), contentAlignment = Alignment.Center) { Text(a["name"].text.take(1), style = T.t.title, color = T.c.accent) }
-                                if (running) Box(Modifier.align(Alignment.BottomEnd).size(9.dp).clip(CircleShape).background(T.c.bg).padding(1.5.dp).clip(CircleShape).background(T.c.green))
-                            }
-                            Text(a["name"].text, style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                        }
-                    }
-                    repeat(3 - rows[r].size) { Spacer(Modifier.width(58.dp)) }
-                }
-            }
-            if (apps.isEmpty()) item { Text("没有匹配的应用", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(10.dp)) }
-        }
-    }
+    val id = a["id"].text
+    // A second tap while the first is still opening is the same open (never two windows of one app).
+    if (!openingApps.add(id)) return
+    store.act("打开应用") {
+        val open = app.api.feed(jsonOf("op" to "cards")).first["cards"].arr.mapNotNull { it.obj }
+            .firstOrNull { it["owner"].text == "user" && it.path("program", "id").text == id }
+        if (open != null) { nav.go("card", open["id"].text); return@act }
+        store.toast("正在打开 ${a["name"].text}…")
+        val body = jsonOf("op" to "open_app", "desktop_id" to id, "width" to APP_WIDTH, "height" to APP_HEIGHT,
+            "session" to sessionId.ifEmpty { null }, "opener" to "user")
+        app.api.feed(body).first["card"].obj?.get("id").text.takeIf { it.isNotEmpty() }?.let { nav.go("card", it) }
+    }.invokeOnCompletion { openingApps.remove(id) }
 }
 
 // ------------------------------------------------------------- live windows
