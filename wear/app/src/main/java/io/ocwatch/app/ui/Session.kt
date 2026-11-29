@@ -344,18 +344,18 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
         val queued = t.inbox.count { !isShellResult(it) }
         val results = t.inbox.size - queued
         if (queued > 0) {
-            Tag("$queued 条指令排队中", T.c.blue, Modifier.clickable { nav.go("queue", sessionId) })
+            Tag("排队 $queued", T.c.blue, Modifier.clickable { nav.go("queue", sessionId) })
             Spacer(Modifier.height(5.dp))
         }
         if (results > 0) {
-            Tag("$results 个命令结果待交给 AI", T.c.cyan, Modifier.clickable { nav.go("queue", sessionId) })
+            Tag("待交 $results", T.c.cyan, Modifier.clickable { nav.go("queue", sessionId) })
             Spacer(Modifier.height(5.dp))
         }
         // Shortcuts only for what is not already in reach: Reply/Stop is the edge button, model and the rest live in 选项.
         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            RoundAction(Ic.Sliders, size = 34.dp, label = "选项", onClick = onMenu)
-            RoundAction(Ic.Stack, size = 34.dp, label = "工作台") { nav.go("workbench", sessionId) }
-            if (busy) RoundAction(Ic.Keyboard, size = 34.dp, label = "插话", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", Drafts.forSession(sessionId)) }
+            RoundAction(Ic.Sliders, size = 36.dp, description = "选项", onClick = onMenu)
+            RoundAction(Ic.Windows, size = 36.dp, description = "工作台") { nav.go("workbench", sessionId) }
+            if (busy) RoundAction(Ic.Keyboard, size = 36.dp, description = "插话", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", Drafts.forSession(sessionId)) }
         }
         Spacer(Modifier.height(4.dp))
         val model = info?.modelId.orEmpty()

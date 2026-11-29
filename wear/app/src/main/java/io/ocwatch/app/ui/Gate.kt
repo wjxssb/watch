@@ -175,7 +175,7 @@ private fun DirectHost(app: App, onOptions: () -> Unit) {
         if (host.isNotEmpty()) app.setTarget(host, host)
     }
     ListScreen { ctx ->
-        item { Heading("直连电脑", sub = "手表与电脑在同一网络时使用", modifier = morph(ctx.spec)) }
+        item { Heading("直连电脑", sub = "同一网络", modifier = morph(ctx.spec)) }
         if (Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk", true) || Build.HARDWARE.contains("ranchu")) {
             item { Item("模拟器宿主机", sub = "10.0.2.2", icon = Ic.Computer, modifier = morph(ctx.spec)) { app.setTarget("10.0.2.2", "宿主机") } }
         }
@@ -275,7 +275,7 @@ private fun ConnectionOptions(app: App, onClose: () -> Unit) {
             }
         }
         item {
-            Item("直连", sub = "同一网络内，不经过 Tailscale", icon = Ic.Link, selected = app.ui.mode == "direct", modifier = morph(ctx.spec)) {
+            Item("直连", sub = "同一网络", icon = Ic.Link, selected = app.ui.mode == "direct", modifier = morph(ctx.spec)) {
                 app.switchMode("direct"); onClose()
             }
         }

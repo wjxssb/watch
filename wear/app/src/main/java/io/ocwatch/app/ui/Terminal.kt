@@ -125,8 +125,8 @@ fun TerminalsScreen(sessionId: String?) {
             item {
                 Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("终端", style = T.t.title, color = T.c.text)
-                    Text(
-                        if (ptys.isEmpty()) "电脑上的命令行" else "${ptys.size} 个打开" + ptys.count { it["busy"].bool }.let { if (it > 0) " · $it 个有程序在跑" else "" },
+                    if (ptys.isNotEmpty()) Text(
+                        "${ptys.size}" + ptys.count { it["busy"].bool }.let { if (it > 0) " · $it 运行中" else "" },
                         style = T.t.tiny, color = T.c.muted,
                     )
                 }
@@ -136,12 +136,6 @@ fun TerminalsScreen(sessionId: String?) {
                     IconDisc(Ic.Terminal, T.c.green, size = 46.dp)
                     Spacer(Modifier.height(6.dp))
                     Text("没有打开的终端", style = T.t.small, color = T.c.muted)
-                }
-            } else item {
-                Row(morph(ctx.spec).fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(Modifier.weight(1f))
-                    Icon(Ic.Back, null, Modifier.size(10.dp), tint = T.c.faint)
-                    Text("左滑关闭", style = T.t.tiny, color = T.c.faint)
                 }
             }
             items(ptys.size, key = { ptys[it]["id"].text }) { i ->
@@ -545,15 +539,15 @@ fun TerminalScreen(args: TermArgs) {
         // Rarely used keys and view settings: an ordinary list, so nothing here needs a small target.
         if (more) Box(Modifier.fillMaxSize().background(T.c.bg)) {
             ListScreen { lc ->
-                item { Heading("终端", sub = "不常用的键和显示设置", modifier = morph(lc.spec)) }
+                item { Heading("终端", modifier = morph(lc.spec)) }
                 item { Item("← 左", icon = Ic.Back, modifier = morph(lc.spec)) { sendKey("\u001b[D") } }
                 item { Item("→ 右", icon = Ic.Forward, modifier = morph(lc.spec)) { sendKey("\u001b[C") } }
-                item { Item("Ctrl-D", sub = "结束输入 / 退出 shell", icon = Ic.Power, tint = T.c.muted, modifier = morph(lc.spec)) { sendKey("\u0004"); more = false; keys = false } }
-                item { Item("Ctrl-Z", sub = "把当前程序挂到后台", icon = Ic.Pause, tint = T.c.muted, modifier = morph(lc.spec)) { sendKey("\u001a"); more = false; keys = false } }
+                item { Item("Ctrl-D", sub = "退出", icon = Ic.Power, tint = T.c.muted, modifier = morph(lc.spec)) { sendKey("\u0004"); more = false; keys = false } }
+                item { Item("Ctrl-Z", sub = "挂起", icon = Ic.Pause, tint = T.c.muted, modifier = morph(lc.spec)) { sendKey("\u001a"); more = false; keys = false } }
                 item { Section("显示", morph(lc.spec)) }
                 item {
                     val cur = if (fontSp > 0) fontSp else 9.2f
-                    Item("字号", sub = "点按放大，到最大后回到最小", trailing = String.format("%.0f", cur), icon = Ic.Text, modifier = morph(lc.spec)) {
+                    Item("字号", trailing = String.format("%.0f", cur), icon = Ic.Text, modifier = morph(lc.spec)) {
                         fontSp = if (cur >= 15f) 7f else cur + 1f
                     }
                 }
@@ -565,7 +559,7 @@ fun TerminalScreen(args: TermArgs) {
                 }
                 item { Section("", morph(lc.spec)) }
                 item {
-                    Item(if (confirmKill) "再点一次确认关闭" else "关闭这个终端", sub = "结束里面正在运行的程序", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
+                    Item(if (confirmKill) "再点一次确认关闭" else "关闭这个终端", sub = "里面的程序会结束", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
                         if (!confirmKill) confirmKill = true else store.act("关闭终端") { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)); nav.back() }
                     }
                 }

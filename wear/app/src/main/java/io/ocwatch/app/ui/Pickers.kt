@@ -164,7 +164,7 @@ fun AgentsScreen(target: Any?) {
     val current = sid?.let { store.session(it)?.agent }
     Loaded("agents$sid:${draft?.sessionId}:${draft?.directory}", "代理", load = { store.api.data("/api/agent", store.api.loc(pickerDir(store, sid ?: draft?.sessionId, draft))).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "subagent" } }) { agents, _ ->
         ListScreen { ctx ->
-            item { Heading("代理", sub = "决定它能做什么、怎么做", modifier = morph(ctx.spec)) }
+            item { Heading("代理", modifier = morph(ctx.spec)) }
             items(agents.size) { i ->
                 val a = agents[i]
                 Item(a["name"].text.ifEmpty { a["id"].text }, sub = a["description"].text, icon = Ic.Agent, selected = current == a["id"].text, modifier = morph(ctx.spec)) {

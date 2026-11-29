@@ -631,23 +631,16 @@ fun WorkbenchScreen(sessionId: String?) {
         item { Heading("工作台", sub = shortPath(dir).ifEmpty { "~" }, modifier = morph(ctx.spec)) }
         item {
             Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RoundAction(Ic.Folder, label = "文件", container = T.c.blue.copy(alpha = 0.22f), tint = T.c.blue) { nav.go("wbFiles", dir) }
-                RoundAction(Ic.Mesh, label = "应用", container = T.c.purple.copy(alpha = 0.22f), tint = T.c.purple) { nav.go("apps", sessionId ?: "") }
-                RoundAction(Ic.Globe, label = "网页", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("网址或搜索", null) }
+                RoundAction(Ic.Folder, size = 44.dp, description = "文件", container = T.c.blue.copy(alpha = 0.22f), tint = T.c.blue) { nav.go("wbFiles", dir) }
+                RoundAction(Ic.Mesh, size = 44.dp, description = "应用", container = T.c.purple.copy(alpha = 0.22f), tint = T.c.purple) { nav.go("apps", sessionId ?: "") }
+                RoundAction(Ic.Globe, size = 44.dp, description = "网页", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("网址或搜索", null) }
             }
         }
         val all = cards?.filter { it["id"].text !in closing }
         val list = all?.filter { it["id"].text !in hidden }
         val hiddenHere = (all?.size ?: 0) - (list?.size ?: 0)
-        item {
-            Row(morph(ctx.spec).fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (list.isNullOrEmpty()) "没有打开的窗口" else "打开的窗口", style = T.t.tiny, color = T.c.faint, modifier = Modifier.weight(1f))
-                if (!list.isNullOrEmpty()) {
-                    Icon(Ic.Back, null, Modifier.size(10.dp), tint = T.c.faint)
-                    Text("左滑关闭", style = T.t.tiny, color = T.c.faint)
-                }
-            }
-        }
+        // No windows: a faint mark in their place (rows close by swiping left, as everywhere on the watch).
+        if (list != null && list.isEmpty()) item { Icon(Ic.Windows, "没有打开的窗口", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
         if (list == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         if (feedError.isNotEmpty()) item { Text(feedError, style = T.t.tiny, color = T.c.yellow, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 12.dp)) }
         items(list?.size ?: 0, key = { list!![it]["id"].text }) { i ->
@@ -703,7 +696,7 @@ fun WorkbenchScreen(sessionId: String?) {
             ) { row() }
         }
         if (hiddenHere > 0) item {
-            Item("另有 $hiddenHere 个窗口没在手表上显示", sub = "程序仍在电脑上运行 · 点按重新显示", icon = Ic.Eye, tint = T.c.muted, modifier = morph(ctx.spec)) {
+            Item("$hiddenHere 个隐藏的窗口", icon = Ic.Eye, tint = T.c.muted, modifier = morph(ctx.spec)) {
                 app.prefs.hiddenCards = emptySet(); hidden = emptySet()
             }
         }
@@ -815,7 +808,7 @@ fun AppsScreen(sessionId: String) {
             openApp(a).invokeOnCompletion { openingApps.remove(id) }
         }
         ListScreen { ctx ->
-            item { Heading("应用", sub = if (filter.isEmpty()) "在电脑的代理屏幕上打开，画面传到手表" else "筛选：$filter", modifier = morph(ctx.spec)) }
+            item { Heading("应用", sub = if (filter.isEmpty()) null else filter, modifier = morph(ctx.spec)) }
             item { Item(if (filter.isEmpty()) "搜索应用" else "清除筛选", icon = if (filter.isEmpty()) Ic.Search else Ic.Close, tint = T.c.muted, modifier = morph(ctx.spec)) { if (filter.isEmpty()) search("应用名", null) else filter = "" } }
             // Three to a row: icons carry the meaning, names are secondary.
             val rows = apps.chunked(3)
@@ -1221,7 +1214,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         ListScreen { lc ->
             item { Heading(title.ifEmpty { "窗口" }, sub = pageUrl.removePrefix("https://").take(40).ifEmpty { null }, modifier = morph(lc.spec)) }
             item { Item("输入文字", icon = Ic.Keyboard, modifier = morph(lc.spec)) { menu = false; typing("输入到窗口", null) } }
-            item { Item("按键", sub = "复制 粘贴 回车 删除 Esc 方向…", icon = Ic.Keys, modifier = morph(lc.spec)) { menu = false; keys = true } }
+            item { Item("按键", icon = Ic.Keys, modifier = morph(lc.spec)) { menu = false; keys = true } }
             if (kind == "web") {
                 item {
                     Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -1230,7 +1223,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                         RoundAction(Ic.Globe, size = 36.dp, label = "网址") { menu = false; address("网址或搜索", null) }
                     }
                 }
-                if (pageUrl.startsWith("http")) item { Item("阅读模式", sub = "只看正文，文字更大", icon = Ic.Text, modifier = morph(lc.spec)) { menu = false; nav.go("reader", pageUrl) } }
+                if (pageUrl.startsWith("http")) item { Item("阅读模式", icon = Ic.Text, modifier = morph(lc.spec)) { menu = false; nav.go("reader", pageUrl) } }
             }
             if (kind == "web") item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {

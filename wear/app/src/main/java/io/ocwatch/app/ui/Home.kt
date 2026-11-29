@@ -19,6 +19,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,11 +45,11 @@ fun Home() {
     val rest = store.sessions.filter { it.parentId.isEmpty() && it !in attention && it !in running }
 
     ListScreen(
-        overlay = { Bezel(busy = store.conn == Conn.Connecting, attention = attention.isNotEmpty() || orphanRequests.isNotEmpty(), track = false) },
+        overlay = { Bezel(attention = attention.isNotEmpty() || orphanRequests.isNotEmpty(), track = false) },
     ) { ctx ->
         item {
-            // Connected: only a small green dot by the name (which computer it is, is one tap away: the computer's
-            // page). Connecting or offline: the dot's colour, and a few words on why.
+            // The mark, the name and one dot: green online, a breathing amber while connecting, red offline. Which
+            // computer it is (and why it is offline) is one tap away, on the computer's page.
             val context = LocalContext.current
             Column(
                 morph(ctx.spec).fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { Haptics.tick(context); nav.go("computer") }.padding(vertical = 2.dp),
@@ -58,45 +60,46 @@ fun Home() {
                     Spacer(Modifier.width(3.dp))
                     Text("OpenCode", style = T.t.title, color = T.c.text)
                     Spacer(Modifier.width(6.dp))
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(when (store.conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.yellow; else -> T.c.red }))
+                    StatusDot(store.conn)
                 }
-                if (store.conn != Conn.Online) Text(
-                    if (store.conn == Conn.Connecting) store.connError.ifEmpty { "连接中…" } else store.connError.ifEmpty { "未连接" },
-                    style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                if (store.conn == Conn.Offline) Text("未连接", style = T.t.tiny, color = T.c.muted, maxLines = 1)
             }
         }
         item {
-            Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RoundAction(Ic.Plus, label = "新会话", container = T.c.accent, tint = T.c.onAccent) { nav.go("compose", Drafts.forSession(null)) }
-                RoundAction(Ic.Stack, label = "工作台") { nav.go("workbench") }
-                RoundAction(Ic.Mesh, label = "更多") { nav.go("hub") }
+            // Three marks, no words: the computer's windows, a new session (the main action, larger), everything else.
+            Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+                RoundAction(Ic.Windows, size = 40.dp, description = "工作台") { nav.go("workbench") }
+                RoundAction(Ic.Plus, size = 50.dp, description = "新会话", container = T.c.accent, tint = T.c.onAccent) { nav.go("compose", Drafts.forSession(null)) }
+                RoundAction(Ic.Mesh, size = 40.dp, description = "更多") { nav.go("hub") }
             }
         }
-        if (attention.isNotEmpty() || orphanRequests.isNotEmpty()) {
-            item { Section("等你处理", morph(ctx.spec)) }
-            items(attention.size, key = { "a" + attention[it].id }) { i -> SessionRow(attention[i], morph(ctx.spec)) }
-            items(orphanRequests.size, key = { "o" + orphanRequests[it] }) { i ->
-                Item("待处理的请求", sub = orphanRequests[i].takeLast(8), icon = Ic.Shield, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", orphanRequests[i]) }
-            }
+        // Waiting for the wearer first (shield, amber), then running (moving dots), then the rest by time: the row's
+        // own mark says which, so no headings.
+        items(attention.size, key = { "a" + attention[it].id }) { i -> SessionRow(attention[i], morph(ctx.spec)) }
+        items(orphanRequests.size, key = { "o" + orphanRequests[it] }) { i ->
+            Item("待处理的请求", icon = Ic.Shield, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", orphanRequests[i]) }
         }
-        if (running.isNotEmpty()) {
-            item { Section("进行中", morph(ctx.spec)) }
-            items(running.size, key = { "r" + running[it].id }) { i -> SessionRow(running[i], morph(ctx.spec)) }
-        }
-        if (rest.isNotEmpty()) {
-            item { Section("最近", morph(ctx.spec)) }
-            items(rest.size, key = { "s" + rest[it].id }) { i -> SessionRow(rest[i], morph(ctx.spec)) }
-        }
+        items(running.size, key = { "r" + running[it].id }) { i -> SessionRow(running[i], morph(ctx.spec)) }
+        items(rest.size, key = { "s" + rest[it].id }) { i -> SessionRow(rest[i], morph(ctx.spec)) }
         if (store.sessionsLoaded && store.sessions.isEmpty()) item {
-            Text("还没有会话。按下方按钮开始。", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(16.dp))
+            Icon(Ic.Chat, "还没有会话", morph(ctx.spec).padding(16.dp).size(26.dp), tint = T.c.faint)
         }
         if (!store.sessionsLoaded && store.conn != Conn.Offline) item { Dots(modifier = morph(ctx.spec).padding(12.dp)) }
         if (store.sessionsCursor != null) item {
-            Item("更早的会话", icon = Ic.Clock, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act { store.moreSessions() } }
+            Item("更早", icon = Ic.Clock, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act { store.moreSessions() } }
         }
-        item { Item("搜索会话", icon = Ic.Search, tint = T.c.muted, modifier = morph(ctx.spec)) { nav.go("search") } }
+        item { RoundAction(Ic.Search, morph(ctx.spec).padding(top = 2.dp), size = 36.dp, description = "搜索会话", container = T.c.surface, tint = T.c.muted) { nav.go("search") } }
     }
+}
+
+/** The connection as one dot: green, amber breathing while connecting, red. */
+@Composable
+fun StatusDot(conn: Conn, size: androidx.compose.ui.unit.Dp = 7.dp) {
+    val pulse = if (conn == Conn.Connecting) {
+        val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "conn")
+        t.animateFloat(0.3f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(650), androidx.compose.animation.core.RepeatMode.Reverse), label = "breath").value
+    } else 1f
+    Box(Modifier.size(size).graphicsLayer { alpha = pulse }.clip(CircleShape).background(when (conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.yellow; else -> T.c.red }))
 }
 
 @Composable
@@ -124,7 +127,7 @@ fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
             Text(s.title.ifEmpty { "新会话" }, style = T.t.body.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val meta = listOf(
                 if (pending > 0) "等你确认" else if (busy) "运行中" else relativeTime(s.updated),
-                shortPath(s.directory),
+                shortPath(s.directory).takeIf { it.trim() != "~" }.orEmpty(),
             ).filter { it.isNotEmpty() }.joinToString(" · ")
             Text(meta, style = T.t.tiny, color = if (pending > 0) T.c.yellow else T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

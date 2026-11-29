@@ -58,14 +58,14 @@ fun HubScreen() {
         }
         item { Section("OpenCode", morph(ctx.spec)) }
         item { Item("待处理的请求", sub = if (pending == 0) "没有" else "$pending 个在等你", icon = Ic.Shield, tint = if (pending > 0) T.c.yellow else T.c.muted, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("requests") } }
-        item { Item("辅助模型", sub = "子代理、研究、审查、记忆各用哪个模型", icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("controls") } }
+        item { Item("辅助模型", icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("controls") } }
         item { Item("模型与服务商", icon = Ic.Stack, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("providers") } }
         item { Item("技能", icon = Ic.Book, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("skills") } }
         item { Item("插件", icon = Ic.Puzzle, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("plugins") } }
-        item { Item("已保存的许可", sub = "“始终允许”过的操作", icon = Ic.Check, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("saved") } }
+        item { Item("已保存的许可", icon = Ic.Check, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("saved") } }
         item { Item("用量统计", icon = Ic.Chart, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("stats") } }
         item { Item("工作树", icon = Ic.Branch, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("worktrees") } }
-        item { Item("重新载入配置", sub = "改了配置或插件后用", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act("重新载入") { store.api.post("/api/location/reload"); store.toast("已重新载入") } } }
+        item { Item("重新载入配置", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act("重新载入") { store.api.post("/api/location/reload"); store.toast("已重新载入") } } }
     }
 }
 
@@ -140,8 +140,8 @@ fun ComputerScreen() {
                 )
             }
             item { Section("操作", morph(ctx.spec)) }
-            item { Item("打开终端", sub = "在电脑上开一个 shell", icon = Ic.Terminal, modifier = morph(ctx.spec)) { nav.go("terminals") } }
-            item { Item("工作台", sub = "文件、应用、网页窗口", icon = Ic.Stack, modifier = morph(ctx.spec)) { nav.go("workbench") } }
+            item { Item("打开终端", icon = Ic.Terminal, modifier = morph(ctx.spec)) { nav.go("terminals") } }
+            item { Item("工作台", icon = Ic.Windows, modifier = morph(ctx.spec)) { nav.go("workbench") } }
         }
     }
 }
@@ -154,7 +154,7 @@ fun McpScreen() {
     Loaded("mcp", "MCP", load = { store.api.data("/api/mcp").arr.mapNotNull { it.obj } }) { servers, reload ->
         ListScreen { ctx ->
             val up = servers.count { it.path("status", "status").text == "connected" }
-            item { Heading("MCP 服务", sub = "$up / ${servers.size} 已连接 · 点按开关", modifier = morph(ctx.spec)) }
+            item { Heading("MCP 服务", sub = "$up / ${servers.size}", modifier = morph(ctx.spec)) }
             items(servers.size, key = { servers[it]["name"].text }) { i ->
                 val sv = servers[i]
                 val st = sv.path("status", "status").text
@@ -235,7 +235,7 @@ fun ProvidersScreen() {
                     store.act("启用凭据") { store.api.post("/api/credential/${c["id"].text}/activate"); store.toast("已设为使用中") }
                 }
             }
-            item { Item("接入新的服务商", sub = "用 API Key 连接", icon = Ic.Plus, modifier = morph(ctx.spec)) { nav.go("integrations") } }
+            item { Item("接入新的服务商", icon = Ic.Plus, modifier = morph(ctx.spec)) { nav.go("integrations") } }
         }
     }
 }
@@ -456,8 +456,8 @@ fun GoalScreen(sessionId: String) {
         }
         ListScreen { ctx ->
             if (g.isEmpty()) {
-                item { Heading("目标", sub = "这个会话还没有设定长期目标", modifier = morph(ctx.spec)) }
-                item { Item("设定目标", sub = "让它朝一个目标持续工作", icon = Ic.Target, modifier = morph(ctx.spec)) { set("目标", null) } }
+                item { Heading("目标", modifier = morph(ctx.spec)) }
+                item { Item("设定目标", icon = Ic.Target, modifier = morph(ctx.spec)) { set("目标", null) } }
             } else {
                 item { Heading("目标", sub = g["status"].text.ifEmpty { g["state"].text }, modifier = morph(ctx.spec)) }
                 item { Markdown(g["text"].text.ifEmpty { g["goal"].text.ifEmpty { g["title"].text.ifEmpty { prettyJson(g) } } }, Modifier.padding(horizontal = 4.dp)) }
@@ -489,7 +489,7 @@ fun ControlsScreen() {
             nav.go("modelRef", ModelRefArgs(models) { ref -> nav.back(); store.act("设置模型") { apply(ref); reload() } })
         }
         ListScreen { ctx ->
-            item { Heading("辅助模型", sub = "这些角色各自使用的模型", modifier = morph(ctx.spec)) }
+            item { Heading("辅助模型", modifier = morph(ctx.spec)) }
             for ((t, label) in targets) {
                 val v = values[t]
                 item(key = t) {
@@ -642,7 +642,7 @@ fun SettingsScreen() {
         }
         item { Section("行为", morph(ctx.spec)) }
         item { Toggle("震动反馈", ui.haptics, morph(ctx.spec), icon = Ic.Bolt) { ui.haptics = it; ui.save() } }
-        item { Toggle("运行时保持亮屏", ui.keepAwake, morph(ctx.spec), icon = Ic.Eye, sub = "有会话在运行时屏幕不熄灭") { ui.keepAwake = it; ui.save() } }
+        item { Toggle("运行时保持亮屏", ui.keepAwake, morph(ctx.spec), icon = Ic.Eye) { ui.keepAwake = it; ui.save() } }
         item { Toggle("显示思考过程", ui.showThinking, morph(ctx.spec), icon = Ic.Thought) { ui.showThinking = it; ui.save() } }
         item { Section("连接", morph(ctx.spec)) }
         item { Item("电脑", sub = "${ui.targetName} · ${ui.targetHost}", icon = Ic.Computer, tint = T.c.green, modifier = morph(ctx.spec)) }

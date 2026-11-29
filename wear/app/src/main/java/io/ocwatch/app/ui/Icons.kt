@@ -70,6 +70,8 @@ object Ic {
     val Form = line("form", "M6,6.5 H18", "M6,12 H18", "M6,17.5 H13", fills = listOf(dot(17f, 17.5f, 1.4f)))
     val Trash = line("trash", "M5,7 H19", "M9.5,7 V4.8 H14.5 V7", "M7,7 L7.8,19 a1.2,1.2 0 0,0 1.2,1.1 H15 a1.2,1.2 0 0,0 1.2,-1.1 L17,7", "M10.3,10.5 V16.5", "M13.7,10.5 V16.5")
     val Pencil = line("pencil", "M5,19 L5.8,15.2 L15.8,5.2 a1.6,1.6 0 0,1 2.3,0 l0.7,0.7 a1.6,1.6 0 0,1 0,2.3 L8.8,18.2z", "M14,7 L17,10")
+    /** Windows on the computer's screen (the workbench): one window in front of another. */
+    val Windows = line("windows", "M8,8 V6 a1.5,1.5 0 0,1 1.5,-1.5 H19 a1.5,1.5 0 0,1 1.5,1.5 V13.5 a1.5,1.5 0 0,1 -1.5,1.5 H17", "M5,8 H15.5 a1.5,1.5 0 0,1 1.5,1.5 V18 a1.5,1.5 0 0,1 -1.5,1.5 H5 A1.5,1.5 0 0,1 3.5,18 V9.5 A1.5,1.5 0 0,1 5,8z", "M3.5,11.5 H17")
     val Stack = line("stack", "M12,4 L20,8.2 L12,12.4 L4,8.2z", "M4,12.2 L12,16.4 L20,12.2", "M4,16.2 L12,20.4 L20,16.2")
     val Eye = line("eye", "M2.8,12 C5,7.8 8.2,5.8 12,5.8 s7,2 9.2,6.2 c-2.2,4.2 -5.4,6.2 -9.2,6.2 s-7,-2 -9.2,-6.2z", "M12,9.3 a2.7,2.7 0 1,0 0.01,0")
     val Warn = line("warn", "M12,4.5 L20.5,19 H3.5z", "M12,10 V14", fills = listOf(dot(12f, 16.6f, 1.1f)))

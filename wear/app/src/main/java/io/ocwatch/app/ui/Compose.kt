@@ -574,11 +574,11 @@ fun ComposeMoreScreen(more: ComposeMore) {
         item { Heading("选项", modifier = morph(ctx2.spec)) }
         if (busy) {
             item { Section("会话正在运行", morph(ctx2.spec)) }
-            item { Item("立即插入", sub = "当前步骤结束后马上让它看到", icon = Ic.Bolt, selected = d.delivery == "steer", modifier = morph(ctx2.spec)) { d.delivery = "steer"; nav.back() } }
-            item { Item("排队", sub = "等这一轮全部做完再处理", icon = Ic.Stack, selected = d.delivery == "queue", modifier = morph(ctx2.spec)) { d.delivery = "queue"; nav.back() } }
+            item { Item("立即插入", sub = "这一步后", icon = Ic.Bolt, selected = d.delivery == "steer", modifier = morph(ctx2.spec)) { d.delivery = "steer"; nav.back() } }
+            item { Item("排队", sub = "这一轮后", icon = Ic.Stack, selected = d.delivery == "queue", modifier = morph(ctx2.spec)) { d.delivery = "queue"; nav.back() } }
         }
         item { Item("命令与技能", sub = d.command?.let { "/$it" } ?: "斜杠命令、技能", icon = Ic.Bolt, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("commands", d) } }
-        item { Toggle("命令模式", d.shell, morph(ctx2.spec), icon = Ic.Terminal, sub = "当作 shell 命令在会话目录直接执行，不让模型处理；输出写进会话") { d.shell = it; if (it) d.command = null } }
+        item { Toggle("命令模式", d.shell, morph(ctx2.spec), icon = Ic.Terminal, sub = "直接执行，不经模型") { d.shell = it; if (it) d.command = null } }
         if (sid == null) {
             item { Section("新会话", morph(ctx2.spec)) }
             item { Item("目录", sub = d.directory.ifEmpty { "默认（主目录）" }, icon = Ic.Folder, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("directories", d) } }

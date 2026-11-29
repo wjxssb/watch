@@ -16,6 +16,13 @@ class MainActivity : ComponentActivity() {
             for (t in am.appTasks) if (t.taskInfo?.taskId != taskId) t.finishAndRemoveTask()
         }
         route(intent)
+        // The launch mark (splash_icon) hands over to the app in one short move: it shrinks a little and fades while
+        // the first screen, already drawn underneath, shows through.
+        if (android.os.Build.VERSION.SDK_INT >= 31) splashScreen.setOnExitAnimationListener { view ->
+            view.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).setDuration(220)
+                .setInterpolator(android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f))
+                .withEndAction { view.remove() }.start()
+        }
         setContent { Root(application as App) }
     }
 

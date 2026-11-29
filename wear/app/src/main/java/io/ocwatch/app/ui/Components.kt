@@ -431,13 +431,13 @@ fun BoxScope.FloatingAction(
 }
 
 @Composable
-fun RoundAction(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 40.dp, container: Color = T.c.surfaceHi, tint: Color = T.c.text, label: String? = null, onClick: () -> Unit) {
+fun RoundAction(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 40.dp, container: Color = T.c.surfaceHi, tint: Color = T.c.text, label: String? = null, description: String? = label, onClick: () -> Unit) {
     val ctx = LocalContext.current
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.size(size).clip(CircleShape).background(container).clickable { Haptics.tick(ctx); onClick() },
+            Modifier.size(size).clip(CircleShape).background(container).clickable(onClickLabel = description) { Haptics.tick(ctx); onClick() },
             contentAlignment = Alignment.Center,
-        ) { Icon(icon, label, Modifier.size(size * 0.48f), tint = tint) }
+        ) { Icon(icon, description, Modifier.size(size * 0.48f), tint = tint) }
         if (label != null) {
             Spacer(Modifier.height(2.dp))
             Text(label, style = T.t.tiny, color = T.c.muted, maxLines = 1)
