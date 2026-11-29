@@ -78,7 +78,7 @@ class Prefs(context: Context) {
 
     /** Live windows: whether dragging is locked to the program (the watch view itself does not move). */
     var cardLock: Boolean
-        get() = sp.getBoolean("cardLock", false)
+        get() = sp.getBoolean("cardLock", true) // locked by default: the window fills the dial, tools behind the lock
         set(v) = sp.edit().putBoolean("cardLock", v).apply()
 
     /** Windows the wearer removed from the watch while leaving the program running on the PC. */

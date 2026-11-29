@@ -316,6 +316,7 @@ private data class Key(val label: String, val seq: String)
 
 @Composable
 fun TerminalScreen(args: TermArgs) {
+    NoClock() // the terminal gets the whole dial
     val app = LocalApp.current
     val store = app.store
     val nav = LocalNav.current

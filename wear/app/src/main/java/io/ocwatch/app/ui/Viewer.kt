@@ -161,12 +161,12 @@ fun ZoomableImage(
             )
         }
         if (b != null && scale <= 1.01f && onMark != null) Row(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xE6151518))
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).height(24.dp).clip(CircleShape).background(Color(0xE6151518))
                 .clickable { onMark(b) }.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Ic.Pencil, null, Modifier.size(13.dp), tint = T.c.text)
-            Text("  标记", style = T.t.tiny, color = T.c.text)
+            Icon(Ic.Pencil, null, Modifier.size(11.dp), tint = T.c.text)
+            Text(" 标记", style = T.t.tiny, color = T.c.text)
         }
     }
 }
@@ -179,7 +179,12 @@ fun ImageScreen(uri: String) {
     val app = LocalApp.current
     val nav = LocalNav.current
     val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, 1400) }
-    ZoomableImage(bmp, uri, onMark = { b -> nav.go("mark", MarkArgs(b, "这张图片", app.store.lastSessionId)) })
+    // All picture; the mark tool waits behind the lock (see Chrome.kt).
+    val chrome = rememberChrome(uri)
+    Box(Modifier.fillMaxSize().pokesChrome(chrome)) {
+        ZoomableImage(bmp, uri, onMark = if (chrome.shown) ({ b -> nav.go("mark", MarkArgs(b, "这张图片", app.store.lastSessionId)) }) else null)
+        ChromeLock(chrome)
+    }
 }
 
 /** A document's pages, one at a time, each zoomable like a picture. */
@@ -201,26 +206,30 @@ fun PagesScreen(a: PagesArgs) {
         val n = (page + d).coerceIn(1, a.pages)
         if (n != page) { Haptics.tick(ctx); page = n }
     }
-    Box(Modifier.fillMaxSize()) {
+    // All page: the page controls wait behind the lock (see Chrome.kt); turning a page says where you are for a moment.
+    val chrome = rememberChrome(a.path)
+    Box(Modifier.fillMaxSize().pokesChrome(chrome)) {
         ZoomableImage(bmp, page, onPage = { turn(it) }, onZoomChanged = { zoomed = it })
+        ChromeLock(chrome)
+        if (a.pages > 1) ChromeNote("$page / ${a.pages}", page, chrome)
         // Page controls: slim, at the bottom edge, and out of the way while zoomed in. The ✎ is there for every
         // document, one page or many.
-        if (!zoomed) Row(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xE6151518)),
+        if (!zoomed && chrome.shown) Row(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).height(24.dp).clip(CircleShape).background(Color(0xE6151518)),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
         ) {
             if (a.pages > 1) {
-                Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = page > 1) { turn(-1) }, contentAlignment = Alignment.Center) {
-                    Icon(Ic.Back, "上一页", Modifier.size(14.dp), tint = if (page > 1) T.c.text else T.c.faint)
+                Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = page > 1) { turn(-1) }, contentAlignment = Alignment.Center) {
+                    Icon(Ic.Back, "上一页", Modifier.size(12.dp), tint = if (page > 1) T.c.text else T.c.faint)
                 }
                 Text("$page / ${a.pages}", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 4.dp))
-                Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = page < a.pages) { turn(1) }, contentAlignment = Alignment.Center) {
-                    Icon(Ic.Forward, "下一页", Modifier.size(14.dp), tint = if (page < a.pages) T.c.text else T.c.faint)
+                Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = page < a.pages) { turn(1) }, contentAlignment = Alignment.Center) {
+                    Icon(Ic.Forward, "下一页", Modifier.size(12.dp), tint = if (page < a.pages) T.c.text else T.c.faint)
                 }
             }
-            Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = bmp != null) {
+            Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = bmp != null) {
                 bmp?.let { b -> nav.go("mark", MarkArgs(b, "《${a.path.substringAfterLast('/')}》第 $page 页", app.store.lastSessionId)) }
-            }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "标记这一页", Modifier.size(13.dp), tint = T.c.text) }
+            }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "标记这一页", Modifier.size(11.dp), tint = T.c.text) }
         }
     }
 }

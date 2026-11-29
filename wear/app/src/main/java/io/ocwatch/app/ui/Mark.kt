@@ -61,6 +61,7 @@ private class Mark(val box: Boolean, val points: List<Offset>) // points in pict
 
 @Composable
 fun MarkScreen(a: MarkArgs) {
+    NoClock() // the picture being marked gets the whole dial
     val app = LocalApp.current
     val store = app.store
     val nav = LocalNav.current
@@ -187,7 +188,7 @@ fun MarkScreen(a: MarkArgs) {
         )
         // Bottom: one slim capsule with the tools, in reach of the thumb and clear of the picture's middle.
         Row(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(34.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 3.dp),
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).height(28.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             // Leave marking without the side key.
@@ -196,11 +197,11 @@ fun MarkScreen(a: MarkArgs) {
             ToolDot(Ic.Expand, "框选", selected = tool == "box") { tool = if (tool == "box") null else "box" }
             ToolDot(Ic.Undo, "撤销", enabled = marks.isNotEmpty()) { if (marks.isNotEmpty()) marks.removeAt(marks.lastIndex) }
             Box(
-                Modifier.size(28.dp).clip(CircleShape).background(if (marks.isNotEmpty() && !busy) T.c.accent else Color(0xFF2E2E35))
+                Modifier.size(24.dp).clip(CircleShape).background(if (marks.isNotEmpty() && !busy) T.c.accent else Color(0xFF2E2E35))
                     .clickable(enabled = marks.isNotEmpty() && !busy) { Haptics.click(ctx); done() },
                 contentAlignment = Alignment.Center,
             ) {
-                if (busy) Dots(T.c.onAccent) else Icon(Ic.Check, "完成", Modifier.size(15.dp), tint = if (marks.isNotEmpty()) T.c.onAccent else T.c.faint)
+                if (busy) Dots(T.c.onAccent) else Icon(Ic.Check, "完成", Modifier.size(12.dp), tint = if (marks.isNotEmpty()) T.c.onAccent else T.c.faint)
             }
         }
     }
@@ -210,10 +211,10 @@ fun MarkScreen(a: MarkArgs) {
 private fun ToolDot(icon: ImageVector, label: String, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val ctx = LocalContext.current
     Box(
-        Modifier.size(28.dp).clip(CircleShape).background(if (selected) Color(0xFF3A3A42) else Color.Transparent)
+        Modifier.size(24.dp).clip(CircleShape).background(if (selected) Color(0xFF3A3A42) else Color.Transparent)
             .clickable(enabled = enabled) { Haptics.tick(ctx); onClick() },
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, label, Modifier.size(15.dp), tint = if (!enabled) T.c.faint else if (selected) INK else T.c.text) }
+    ) { Icon(icon, label, Modifier.size(12.dp), tint = if (!enabled) T.c.faint else if (selected) INK else T.c.text) }
 }
 
 /**

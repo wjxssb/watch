@@ -905,7 +905,10 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     var menu by remember { mutableStateOf(false) }
     BackHandler(enabled = menu) { menu = false }
     // Locked: the watch view stays put and every drag goes to the program (a chat list, a document) as scrolling.
-    var locked by remember { mutableStateOf(app.prefs.cardLock) }
+    // The lock (童锁) also hides the tools: locked, the dial is all window and every touch is the program's; the lock
+    // comes up on a touch and fades again. Unlocked, the tools are out and a drag moves the view.
+    val chrome = rememberChrome(cardId, shown = !app.prefs.cardLock)
+    val locked = !chrome.shown
     var lockHint by remember { mutableStateOf(0) }
     var lastTap by remember { mutableStateOf<Offset?>(null) }
     var pageZoom by remember(cardId) { mutableIntStateOf(if (closeOnLeave) 150 else 100) }
@@ -1006,7 +1009,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         return
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).pokesChrome(chrome)) {
         val w = with(density) { maxWidth.toPx() }
         val h = with(density) { maxHeight.toPx() }
         val b = frame
@@ -1142,6 +1145,10 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                             return@awaitEachGesture
                         }
                         if (moved || multi || startF == null) return@awaitEachGesture
+                        // A tap on the lock's place while the lock was away only brings the lock up: it never clicks
+                        // what happens to lie under it.
+                        val (spot, r) = lockSpot(w, density.density)
+                        if (chrome.touchedHidden && (down.position - spot).getDistance() <= r) return@awaitEachGesture
                         // A tap: wait a moment for a second one (double-tap zooms), else it is a click.
                         val now = android.os.SystemClock.uptimeMillis()
                         if (now - lastTapAt < 300 && (down.position - lastTapPos).getDistance() < slop * 4) {
@@ -1187,34 +1194,41 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 drawCircle(accent, radius = 3.dp.toPx(), center = pts.first())
             }
         }
-        TopFade()
-        // Top: the lock, and the window's name (or what just changed).
-        // One dark capsule so it reads on any page, white or black.
+        val hideTools = !chrome.shown
+        if (!hideTools) TopFade()
+        // Locked: only the lock (when it is up), and what went wrong if anything did.
+        ChromeLock(chrome, whenShown = false) { shown -> app.prefs.cardLock = !shown; lockHint++ }
+        if (hideTools && status.isNotEmpty()) Text(
+            status, style = T.t.tiny, color = T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 36.dp, start = 40.dp, end = 40.dp).clip(CircleShape).background(Color(0xE6151518)).padding(horizontal = 8.dp, vertical = 2.dp),
+        )
+        // Unlocked: the lock, marking, and the window's name (or what just changed), in one dark capsule.
+        androidx.compose.animation.AnimatedVisibility(!hideTools, Modifier.align(Alignment.TopCenter), enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
         Row(
-            Modifier.align(Alignment.TopCenter).padding(top = 16.dp, start = 38.dp, end = 38.dp)
-                .clip(CircleShape).background(Color(0xE6151518)).padding(start = 3.dp, end = 11.dp, top = 3.dp, bottom = 3.dp),
+            Modifier.padding(top = 8.dp, start = 40.dp, end = 40.dp)
+                .clip(CircleShape).background(Color(0xE6151518)).padding(start = 2.dp, end = 9.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(26.dp).clip(CircleShape).background(if (locked) T.c.accent else Color(0xFF2E2E35))
+                Modifier.size(22.dp).clip(CircleShape).background(Color(0xFF2E2E35))
                     .clickable {
                         Haptics.click(ctx)
-                        locked = !locked
-                        app.prefs.cardLock = locked
+                        chrome.toggle()
+                        app.prefs.cardLock = !chrome.shown
                         lockHint++
                     },
                 contentAlignment = Alignment.Center,
-            ) { Icon(if (locked) Ic.Lock else Ic.Unlock, if (locked) "解锁画面" else "锁定画面", Modifier.size(15.dp), tint = if (locked) T.c.onAccent else T.c.text) }
+            ) { Icon(Ic.Unlock, "锁定并收起工具", Modifier.size(11.dp), tint = T.c.text) }
             Spacer(Modifier.width(4.dp))
             // Mark up what is on screen for the agent.
             Box(
-                Modifier.size(26.dp).clip(CircleShape).background(Color(0xFF2E2E35))
+                Modifier.size(22.dp).clip(CircleShape).background(Color(0xFF2E2E35))
                     .clickable(enabled = frame != null) {
                         Haptics.click(ctx)
                         frame?.let { f -> nav.go("mark", MarkArgs(f, "「${title.ifEmpty { "窗口" }}」窗口（card $cardId）", store.lastSessionId)) }
                     },
                 contentAlignment = Alignment.Center,
-            ) { Icon(Ic.Pencil, "标记画面", Modifier.size(14.dp), tint = T.c.text) }
+            ) { Icon(Ic.Pencil, "标记画面", Modifier.size(11.dp), tint = T.c.text) }
             Spacer(Modifier.width(6.dp))
             var hint by remember { mutableStateOf("") }
             LaunchedEffect(lockHint) {
@@ -1227,26 +1241,41 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             val tone = if (hint.isNotEmpty()) (if (locked) T.c.accent else T.c.text) else if (status.isEmpty()) T.c.text else T.c.yellow
             Text(text, style = T.t.tiny.copy(fontWeight = if (hint.isNotEmpty()) FontWeight.SemiBold else null), color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(58.dp).background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black))))
-        // One slim capsule at the bottom edge, like the page viewer and the mark tools: more · type · back.
+        }
+        // One slim capsule at the bottom edge, like the page viewer and the mark tools: more · type · back (unlocked only).
+        if (!hideTools) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(58.dp).background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black))))
+        androidx.compose.animation.AnimatedVisibility(!hideTools, Modifier.align(Alignment.BottomCenter), enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
         Row(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(32.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 3.dp),
+            Modifier.padding(bottom = 6.dp).height(26.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Box(Modifier.size(28.dp).clip(CircleShape).clickable { Haptics.tick(ctx); menu = true }, contentAlignment = Alignment.Center) {
-                Icon(Ic.More, "更多", Modifier.size(15.dp), tint = T.c.text)
+            Box(Modifier.size(22.dp).clip(CircleShape).clickable { Haptics.tick(ctx); menu = true }, contentAlignment = Alignment.Center) {
+                Icon(Ic.More, "更多", Modifier.size(12.dp), tint = T.c.text)
             }
             Row(
-                Modifier.height(26.dp).clip(CircleShape).background(T.c.accent).clickable { Haptics.click(ctx); typing("输入到窗口", null) }.padding(horizontal = 11.dp),
+                Modifier.height(20.dp).clip(CircleShape).background(T.c.accent).clickable { Haptics.click(ctx); typing("输入到窗口", null) }.padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Ic.Keyboard, null, Modifier.size(13.dp), tint = T.c.onAccent)
-                Spacer(Modifier.width(4.dp))
+                Icon(Ic.Keyboard, null, Modifier.size(11.dp), tint = T.c.onAccent)
+                Spacer(Modifier.width(3.dp))
                 Text("输入", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.onAccent)
             }
-            if (kind == "web") Box(Modifier.size(28.dp).clip(CircleShape).clickable { Haptics.tick(ctx); act(jsonOf("op" to "back", "card" to cardId)) }, contentAlignment = Alignment.Center) {
-                Icon(Ic.Back, "后退", Modifier.size(15.dp), tint = T.c.text)
+            if (kind == "web") Box(Modifier.size(22.dp).clip(CircleShape).clickable { Haptics.tick(ctx); act(jsonOf("op" to "back", "card" to cardId)) }, contentAlignment = Alignment.Center) {
+                Icon(Ic.Back, "后退", Modifier.size(12.dp), tint = T.c.text)
             }
         }
+        }
+        // Locking says what it means, once, under the lock.
+        var lockNote by remember { mutableStateOf("") }
+        LaunchedEffect(lockHint) {
+            if (lockHint == 0) return@LaunchedEffect
+            lockNote = if (locked) "已锁定 · 触摸都给应用" else ""
+            delay(1600)
+            lockNote = ""
+        }
+        if (lockNote.isNotEmpty() && hideTools) Text(
+            lockNote, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 36.dp).clip(CircleShape).background(Color(0xE6151518)).padding(horizontal = 8.dp, vertical = 2.dp),
+        )
     }
 }

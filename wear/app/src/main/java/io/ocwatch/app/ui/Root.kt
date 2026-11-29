@@ -158,7 +158,12 @@ fun Root(app: App) {
     val ui = app.ui
     OcwTheme(ui.accent, ui.textScale) {
         CompositionLocalProvider(LocalApp provides app) {
-            AppScaffold {
+            // The clock hides while an immersive screen's lock is away (see Chrome.kt): the dial is all content.
+            AppScaffold(timeText = {
+                androidx.compose.animation.AnimatedVisibility(!Immersive.clockHidden, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
+                    androidx.wear.compose.material3.TimeText()
+                }
+            }) {
                 Box(Modifier.fillMaxSize()) {
                     Gate(app) { Main(app) }
                     var toast by remember { mutableStateOf<String?>(null) }

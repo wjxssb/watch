@@ -315,7 +315,10 @@ fun ExplainerScreen(path: String) {
         LaunchedEffect(fv.changed, frame.uri(1400)) { if (fv.changed) reload() }
         LaunchedEffect(frame.uri(1400)) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.uri(1400), 1400) } } }
         fun go(to: Int) { val n = to.coerceIn(0, steps.lastIndex); if (n != place.step) { Haptics.tick(ctx); place.step = n } }
-        Box(Modifier.fillMaxSize().background(T.c.bg)) {
+        // All frame: the step's caption and the controls wait behind the lock (see Chrome.kt); stepping names the
+        // step for a moment.
+        val chrome = rememberChrome(path)
+        Box(Modifier.fillMaxSize().background(T.c.bg).pokesChrome(chrome)) {
             ZoomableImage(
                 bmp, frame.frame, onPage = { go(step + it) }, onZoomChanged = { zoomed = it },
                 // Long-press quotes this step's frame into the message being gathered, as on the card.
@@ -325,11 +328,13 @@ fun ExplainerScreen(path: String) {
                 "画面没加载出来 · 点按重试", style = T.t.tiny, color = T.c.muted,
                 modifier = Modifier.align(Alignment.Center).clip(CircleShape).background(Color(0xE6151518)).clickable { fv.retry() }.padding(horizontal = 10.dp, vertical = 5.dp),
             )
-            if (!zoomed) {
+            ChromeLock(chrome)
+            ChromeNote(frame.caption.substringBefore('\n').trim().ifEmpty { "第 ${step + 1} 步" }, "${frame.frame}", chrome)
+            if (!zoomed && chrome.shown) {
                 // The step's name at the top; a tap opens the whole caption over the frame (and closes it again).
                 val head = frame.caption.substringBefore('\n').trim()
                 if (head.isNotEmpty() || captionOpen) Column(
-                    Modifier.align(Alignment.TopCenter).padding(top = 30.dp, start = 28.dp, end = 28.dp).clip(RoundedCornerShape(14.dp))
+                    Modifier.align(Alignment.TopCenter).padding(top = 38.dp, start = 30.dp, end = 30.dp).clip(RoundedCornerShape(14.dp))
                         .background(Color(0xE6151518)).clickable { captionOpen = !captionOpen }.padding(horizontal = 10.dp, vertical = 5.dp).animateContentSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -341,15 +346,15 @@ fun ExplainerScreen(path: String) {
                 }
                 // Controls: slim, at the bottom edge, like the page viewer: ‹ n/N ›, a variant switch, ✎.
                 Row(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xE6151518)),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).height(24.dp).clip(CircleShape).background(Color(0xE6151518)),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = step > 0) { go(step - 1) }, contentAlignment = Alignment.Center) {
-                        Icon(Ic.Back, "上一步", Modifier.size(14.dp), tint = if (step > 0) T.c.text else T.c.faint)
+                    Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = step > 0) { go(step - 1) }, contentAlignment = Alignment.Center) {
+                        Icon(Ic.Back, "上一步", Modifier.size(12.dp), tint = if (step > 0) T.c.text else T.c.faint)
                     }
                     Text("${step + 1} / ${steps.size}", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 4.dp))
-                    Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = step < steps.lastIndex) { go(step + 1) }, contentAlignment = Alignment.Center) {
-                        Icon(Ic.Forward, "下一步", Modifier.size(14.dp), tint = if (step < steps.lastIndex) T.c.text else T.c.faint)
+                    Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = step < steps.lastIndex) { go(step + 1) }, contentAlignment = Alignment.Center) {
+                        Icon(Ic.Forward, "下一步", Modifier.size(12.dp), tint = if (step < steps.lastIndex) T.c.text else T.c.faint)
                     }
                     // Each switch cycles through its options: one tap shows the other variant at the same step.
                     for (c in d.controls) {
@@ -360,12 +365,12 @@ fun ExplainerScreen(path: String) {
                             modifier = Modifier.padding(horizontal = 2.dp).clip(CircleShape).background(T.c.accentDim).clickable {
                                 val i = c.options.indexOfFirst { it.first == cur }
                                 Haptics.tick(ctx); place.choose(d, c.id, c.options[(i + 1) % c.options.size].first)
-                            }.padding(horizontal = 8.dp, vertical = 3.dp),
+                            }.padding(horizontal = 7.dp, vertical = 1.dp),
                         )
                     }
-                    Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = bmp != null) {
+                    Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = bmp != null) {
                         bmp?.let { b -> nav.go("mark", MarkArgs(b, "《${d.title.ifEmpty { "讲解" }}》第 ${step + 1} 步", app.store.lastSessionId)) }
-                    }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "标记这一步", Modifier.size(13.dp), tint = T.c.text) }
+                    }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "标记这一步", Modifier.size(11.dp), tint = T.c.text) }
                 }
             }
         }
