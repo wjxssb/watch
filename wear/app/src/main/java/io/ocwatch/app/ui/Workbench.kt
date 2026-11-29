@@ -826,6 +826,11 @@ fun AppsScreen(sessionId: String) {
 
 // ------------------------------------------------------------- live windows
 
+/** A web page the watch opens: desktop-sized window, page at 80 % (see WebScreen). */
+private const val WEB_WIDTH = 1280
+private const val WEB_HEIGHT = 1000
+private const val WEB_PAGE_ZOOM = 80
+
 /** Opens a web page as a live browser window on the PC and shows it. */
 @Composable
 fun WebScreen(url: String) {
@@ -835,10 +840,11 @@ fun WebScreen(url: String) {
     var error by remember(url) { mutableStateOf("") }
     LaunchedEffect(url) {
         try {
-            // Sized like a phone screen so sites serve their narrow layout and text stays readable on the dial.
-            val id = app.api.feed(jsonOf("op" to "open_web", "url" to url, "width" to 500, "height" to 620)).first.path("card", "id").text
-            // Page zoom, not picture zoom: the site reflows with larger type, which is what a small dial needs.
-            if (id.isNotEmpty()) runCatching { app.api.feed(jsonOf("op" to "zoom", "card" to id, "to" to 150)) }
+            // Opened at desktop size with the page at 80 %: the whole site fits its window (a narrow window made
+            // wide sites cut themselves off and scroll sideways). The watch shows the window whole and the wearer
+            // zooms into the part to read or work on.
+            val id = app.api.feed(jsonOf("op" to "open_web", "url" to url, "width" to WEB_WIDTH, "height" to WEB_HEIGHT)).first.path("card", "id").text
+            if (id.isNotEmpty()) runCatching { app.api.feed(jsonOf("op" to "zoom", "card" to id, "to" to WEB_PAGE_ZOOM)) }
             cardId = id
             if (cardId.isEmpty()) error = "窗口没有打开"
         } catch (e: Exception) {
@@ -963,7 +969,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     val locked = !chrome.shown
     var lockHint by remember { mutableStateOf(0) }
     var lastTap by remember { mutableStateOf<Offset?>(null) }
-    var pageZoom by remember(cardId) { mutableIntStateOf(if (closeOnLeave) 150 else 100) }
+    var pageZoom by remember(cardId) { mutableIntStateOf(if (closeOnLeave) WEB_PAGE_ZOOM else 100) }
     var cardHeight by remember(cardId) { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
