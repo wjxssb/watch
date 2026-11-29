@@ -176,8 +176,8 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
         val fv = rememberFrame(frame.uri(520), 520)
         val bmp = fv.shown
         // A frame that cannot be had at its version was most likely regenerated: read the explainer again (once).
-        val retried = remember(path) { HashSet<String>() }
-        LaunchedEffect(fv.failed, frame.uri(520)) { if (fv.failed && retried.add(frame.uri(520))) reloads++ }
+        // A frame the PC has in a newer version: the explainer is read again (each failed read can be retried).
+        LaunchedEffect(fv.changed, frame.uri(520)) { if (fv.changed) reloads++ }
         // The next frame waits in the cache, so stepping is instant.
         LaunchedEffect(frame.uri(520)) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.uri(520), 520) } } }
         fun go(to: Int) { val n = to.coerceIn(0, steps.lastIndex); if (n != place.step) { Haptics.tick(ctx); place.step = n } }
@@ -215,7 +215,8 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
  * (no flash to empty), but it is never taken for the selected step: [current] says whether the pixels are the
  * selected frame's, and only then may they be quoted or marked.
  */
-private class FrameView(val shown: ImageBitmap?, val current: Boolean, val failed: Boolean, val retry: () -> Unit)
+/** [changed]: the PC no longer has this version of the frame (HTTP 409): the explainer itself must be read again. */
+private class FrameView(val shown: ImageBitmap?, val current: Boolean, val failed: Boolean, val changed: Boolean, val retry: () -> Unit)
 
 @Composable
 private fun rememberFrame(path: String, size: Int): FrameView {
@@ -224,18 +225,21 @@ private fun rememberFrame(path: String, size: Int): FrameView {
     var failedPath by remember { mutableStateOf<String?>(null) }
     // Bumped to ask again for the same frame (after a dropped connection): the same URI must load anew.
     var attempt by remember(path) { mutableIntStateOf(0) }
+    var changedPath by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(path, size, attempt) {
-        failedPath = null
+        failedPath = null; changedPath = null
         // A brief network drop is retried by itself, a few times with growing pauses; then a tap retries.
+        // A changed frame (409) is not retried here: only reading the explainer again gives its new version.
         for (i in 0..2) {
-            val b = runCatching { loadImage(app, path, size) }.getOrNull()
-            if (b != null) { shown = path to b; return@LaunchedEffect }
+            val r = try { Result.success(loadImageOrThrow(app, path, size)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+            r.getOrNull()?.let { shown = path to it; return@LaunchedEffect }
+            if ((r.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 409) { changedPath = path; break }
             if (i < 2) kotlinx.coroutines.delay(1500L * (i + 1))
         }
         failedPath = path
     }
     val s = shown
-    return FrameView(s?.second, s?.first == path, failedPath == path) { attempt++ }
+    return FrameView(s?.second, s?.first == path, failedPath == path, changedPath == path) { attempt++ }
 }
 
 /** A switch between an explainer's variants, as a small segmented capsule: its label, then each option. */
@@ -308,8 +312,7 @@ fun ExplainerScreen(path: String) {
         var captionOpen by remember { mutableStateOf(false) }
         val fv = rememberFrame(frame.uri(1400), 1400)
         val bmp = fv.shown?.takeIf { fv.current } // full screen shows only the selected step's pixels
-        val retried = remember(path) { HashSet<String>() }
-        LaunchedEffect(fv.failed, frame.uri(1400)) { if (fv.failed && retried.add(frame.uri(1400))) reload() }
+        LaunchedEffect(fv.changed, frame.uri(1400)) { if (fv.changed) reload() }
         LaunchedEffect(frame.uri(1400)) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.uri(1400), 1400) } } }
         fun go(to: Int) { val n = to.coerceIn(0, steps.lastIndex); if (n != place.step) { Haptics.tick(ctx); place.step = n } }
         Box(Modifier.fillMaxSize().background(T.c.bg)) {

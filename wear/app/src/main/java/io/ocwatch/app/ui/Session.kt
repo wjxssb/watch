@@ -802,10 +802,14 @@ private val imageCache = object : LruCache<String, ImageBitmap>(28 * 1024 * 1024
     override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
 }
 
-suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? = withContext(Dispatchers.IO) {
+suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? =
+    try { loadImageOrThrow(app, uri, size) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+
+/** [loadImage], telling why it failed (an [io.ocwatch.app.net.ApiException] carries the HTTP status). */
+suspend fun loadImageOrThrow(app: App, uri: String, size: Int = 420): ImageBitmap? = withContext(Dispatchers.IO) {
     val key = if (uri.length > 200) uri.hashCode().toString() + uri.length else uri
     imageCache.get("$key@$size")?.let { return@withContext it }
-    val bytes: ByteArray? = runCatching {
+    val bytes: ByteArray? = run {
         when {
             uri.startsWith("data:") -> {
                 val raw = Base64.decode(uri.substringAfter("base64,", ""), Base64.DEFAULT)
@@ -817,7 +821,7 @@ suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? = wi
             uri.startsWith("file://") || uri.startsWith("/") -> app.api.bytes("/watch/thumb", mapOf("path" to uri.removePrefix("file://"), "size" to size.toString()))
             else -> null
         }
-    }.getOrNull()
+    }
     val bmp = bytes?.let {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(it, 0, it.size, opts)

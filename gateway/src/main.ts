@@ -1247,10 +1247,7 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     // watch is told it changed (and fetches the explainer again), so old and new pixels never share a version.
     const want = url.searchParams.get("v")
     if (want) {
-      // Unchanged since it was hashed (same inode, size, mtime, ctime): no need to read it twice.
-      const st2 = await stat(file)
-      const known = digestCache.get(`${file}\0${st2.ino}-${st2.size}-${st2.mtimeMs}-${st2.ctimeMs}`)
-      if (known === want) return thumbnail({ path: file }, size)
+      // One snapshot of the bytes is both checked and drawn: the picture sent is exactly the version asked for.
       const bytes = new Uint8Array(await Bun.file(file).arrayBuffer())
       if (contentVersion(bytes) !== want) return json({ error: "changed" }, 409)
       return thumbnail({ bytes }, size)
