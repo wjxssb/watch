@@ -79,6 +79,14 @@ function webCredentials(stateDir: string): { user: string; pass: string } | null
   return null
 }
 
+// One initialization at a time: two first requests must not make two logins (and restart Sunshine twice).
+let credInit: Promise<unknown> = Promise.resolve()
+function once<T>(job: () => Promise<T>): Promise<T> {
+  const next = credInit.then(job, job)
+  credInit = next.catch(() => {})
+  return next
+}
+
 async function ensureCredentials(stateDir: string): Promise<{ user: string; pass: string } | null> {
   const have = webCredentials(stateDir)
   if (have) return have
@@ -93,7 +101,7 @@ async function ensureCredentials(stateDir: string): Promise<{ user: string; pass
 }
 
 /** Sunshine's web API on this PC (self-signed TLS on localhost). */
-async function sunshineApi(c: { user: string; pass: string }, path: string, body?: Json, method?: string): Promise<{ status: number; body: Json }> {
+async function sunshineApi(c: { user: string; pass: string }, path: string, body?: Json, method?: string, cancel?: AbortSignal): Promise<{ status: number; body: Json }> {
   const res = await fetch(`https://127.0.0.1:${WEB_PORT}${path}`, {
     method: method ?? (body ? "POST" : "GET"),
     headers: { authorization: "Basic " + Buffer.from(`${c.user}:${c.pass}`).toString("base64"), "content-type": "application/json" },
@@ -101,7 +109,7 @@ async function sunshineApi(c: { user: string; pass: string }, path: string, body
     redirect: "manual", // a wrong login is answered with a redirect to the login page: seen as such, never followed
     // @ts-ignore Bun's fetch option: the web UI's certificate is Sunshine's own, made on this PC
     tls: { rejectUnauthorized: false },
-    signal: AbortSignal.timeout(5000),
+    signal: cancel ? AbortSignal.any([AbortSignal.timeout(5000), cancel]) : AbortSignal.timeout(5000),
   })
   let parsed: Json = {}
   try { parsed = (await res.json()) as Json } catch {}
@@ -148,17 +156,20 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // The web login the gateway enters pairing PINs with is made before any pairing starts: Sunshine reads its
     // login only when it starts, so it is restarted once, right after the login is made.
     if ((await sunshineState()) === "running" && !webCredentials(stateDir)) {
-      if (await ensureCredentials(stateDir)) {
-        await run(["systemctl", "--user", "restart", SUNSHINE_UNIT], 20000)
-        await waitForWeb()
-      }
+      await once(async () => {
+        if (webCredentials(stateDir)) return // made meanwhile by the request before this one
+        if (await ensureCredentials(stateDir)) {
+          await run(["systemctl", "--user", "restart", SUNSHINE_UNIT], 20000)
+          await waitForWeb()
+        }
+      })
     }
     const [sunshine, gpu, hosts] = await Promise.all([sunshineState(), gpuMode(), lanAddresses()])
     return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)
-    await ensureCredentials(stateDir) // before it starts, so it reads the login now
+    await once(() => ensureCredentials(stateDir)) // before it starts, so it reads the login now
     const r = await run(["systemctl", "--user", "start", SUNSHINE_UNIT], 20000)
     if (r.ok) await waitForWeb()
     return r.ok ? json({ ok: true }) : json({ error: "start_failed" }, 500)
@@ -167,14 +178,18 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
   // are cancelled, or Sunshine refuses the new one ("a pairing session with this uniqueid already exists").
   if (path === "/watch/game/pin" && req.method === "DELETE") {
     const c = webCredentials(stateDir)
-    if (!c) return json({ ok: true })
+    // Sunshine's login is the user's own: the gateway cannot look (the watch says to cancel it in Sunshine's page).
+    if (!c) return json({ error: "web_login" }, 409)
     try {
       const list = await sunshineApi(c, "/api/pin")
+      if (list.status !== 200) return json({ error: "web_login" }, 409)
       const waiting = (Array.isArray(list.body.pairings) ? list.body.pairings : []) as Json[]
       for (const p of waiting.filter((p) => p.address === address && typeof p.id === "string")) {
         await sunshineApi(c, "/api/pin", { pairing_id: p.id }, "DELETE")
       }
-    } catch {}
+    } catch {
+      return json({ error: "sunshine_unreachable" }, 502)
+    }
     return json({ ok: true })
   }
   // The watch started pairing (Moonlight's PIN exchange) and waits for the PIN to be entered on the PC: entered here.
@@ -192,13 +207,15 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       // The watch gave up (left, cancelled): this PIN must not go into a later pairing.
       if (req.signal.aborted) return json({ error: "cancelled" }, 499)
       try {
-        const list = await sunshineApi(c, "/api/pin")
+        const list = await sunshineApi(c, "/api/pin", undefined, undefined, req.signal)
         if (list.status === 401 || list.status === 403 || list.status === 307) return json({ error: "web_login" }, 409)
         const waiting = (Array.isArray(list.body.pairings) ? list.body.pairings : []) as Json[]
         const mine = waiting.filter((p) => p.address === address)
         const target = mine.length === 1 ? mine[0] : waiting.length === 1 ? waiting[0] : null
         if (target && typeof target.id === "string") {
-          const r = await sunshineApi(c, "/api/pin", { pin, name, pairing_id: target.id })
+          // Checked again right before the PIN goes: a watch that gave up meanwhile sends nothing.
+          if (req.signal.aborted) return json({ error: "cancelled" }, 499)
+          const r = await sunshineApi(c, "/api/pin", { pin, name, pairing_id: target.id }, undefined, req.signal)
           if (r.status === 200 && r.body.status === true) return json({ ok: true })
           return json({ error: "pin_refused", message: String(r.body.error ?? "") }, 409)
         }

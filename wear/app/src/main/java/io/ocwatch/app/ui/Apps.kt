@@ -105,11 +105,16 @@ object GameHub {
             client.connect(app.ui.targetHost)?.let { state = it; return@withLock }
             if (client.pairState() != PairingManager.PairState.PAIRED) {
                 state = "配对中…"
-                runCatching { store.api.delete("/watch/game/pin") }   // a half-way attempt left in Sunshine
+                // A half-way attempt left in Sunshine would refuse this one: cleared first (the gateway cannot when
+                // Sunshine's login is the user's own, then the PC's Sunshine page has to cancel it).
+                val cleared = runCatching { store.api.delete("/watch/game/pin") }.isSuccess
                 val r = client.pair(enterPin = { pin ->
                     store.api.post("/watch/game/pin", buildJsonObject { put("pin", JsonPrimitive(pin)); put("name", JsonPrimitive("OpenCode Watch")) })
                 }, manual = { p -> pin = p })
-                if (r != PairingManager.PairState.PAIRED) { state = "配对没有成功"; return@withLock }
+                if (r != PairingManager.PairState.PAIRED) {
+                    state = if (cleared) "配对没有成功" else "配对没有成功：在电脑的 Sunshine 网页里取消旧的配对请求"
+                    return@withLock
+                }
             }
             games = client.apps()
             state = ""
@@ -126,17 +131,29 @@ object GameHub {
     suspend fun gpuNow(app: App): String = runCatching { app.store.api.get("/watch/game").obj["gpu"].text }.getOrDefault("").also { if (it.isNotEmpty()) gpu = it }
 }
 
-/** Which apps the wearer keeps in the list ("app:<desktop id>", "game:<name>"); a few useful ones until chosen. */
+/**
+ * Which apps the wearer keeps in the list. Games are kept unless removed (a game that shows up later is in the list
+ * from the start); desktop programs only when chosen, with a few useful ones chosen until the wearer changes anything.
+ */
 class AppPins(ctx: Context) {
     private val prefs = ctx.getSharedPreferences("ocw-apps", Context.MODE_PRIVATE)
     var chosen by mutableStateOf(prefs.getStringSet("pinned", null)?.toSet())
         private set
+    var hiddenGames by mutableStateOf(prefs.getStringSet("hiddenGames", emptySet())!!.toSet())
+        private set
 
-    fun pinned(key: String, name: String): Boolean = chosen?.contains(key) ?: (key.startsWith("game:") || DEFAULTS.containsMatchIn(name) || DEFAULTS.containsMatchIn(key))
+    fun pinned(key: String, name: String): Boolean =
+        if (key.startsWith("game:")) key !in hiddenGames
+        else chosen?.contains(key) ?: (DEFAULTS.containsMatchIn(name) || DEFAULTS.containsMatchIn(key))
 
     fun set(key: String, name: String, on: Boolean, all: List<Pair<String, String>>) {
-        // The first change turns the defaults into an explicit choice, then edits it.
-        val now = (chosen ?: all.filter { (k, n) -> pinned(k, n) }.map { it.first }.toSet()).toMutableSet()
+        if (key.startsWith("game:")) {
+            hiddenGames = if (on) hiddenGames - key else hiddenGames + key
+            prefs.edit().putStringSet("hiddenGames", hiddenGames).apply()
+            return
+        }
+        // The first change turns the default programs into an explicit choice, then edits it.
+        val now = (chosen ?: all.filter { (k, n) -> !k.startsWith("game:") && pinned(k, n) }.map { it.first }.toSet()).toMutableSet()
         if (on) now += key else now -= key
         chosen = now
         prefs.edit().putStringSet("pinned", now).apply()
@@ -193,11 +210,13 @@ fun AppsScreen(sessionId: String) {
         }
 
         ListScreen { lc ->
-            item { Heading("应用", modifier = morph(lc.spec)) }
+            item(key = "title") { Heading("应用", modifier = morph(lc.spec)) }
             // The games' state as one small mark, not a sentence: moving dots while connecting or pairing, the PIN
             // when it has to be typed on the PC, a warning to tap (says why, and tries again) when it failed.
-            if (GameHub.busy || GameHub.state.isNotEmpty() || GameHub.pin.isNotEmpty()) item {
-                Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            // Always the same slot (empty when there is nothing to say): the list's anchor never jumps as it comes and goes.
+            item(key = "games-state") {
+                val show = GameHub.busy || GameHub.state.isNotEmpty() || GameHub.pin.isNotEmpty()
+                if (show) Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.clip(RoundedCornerShape(14.dp)).background(T.c.surface).focusRing(RoundedCornerShape(14.dp))
                         .combinedClickable(onClick = {
                             if (!GameHub.busy) { if (GameHub.state.isNotEmpty()) store.toast(GameHub.state); scope.launch { GameHub.load(app) } }
@@ -210,7 +229,7 @@ fun AppsScreen(sessionId: String) {
                             else -> Icon(Ic.Warn, GameHub.state, Modifier.size(14.dp), tint = T.c.yellow)
                         }
                     }
-                }
+                } else Spacer(Modifier.size(1.dp))
             }
             // Three to a row: icons and posters carry the meaning, names are secondary. The last tile chooses.
             val tiles: List<@Composable () -> Unit> = games.map { g ->

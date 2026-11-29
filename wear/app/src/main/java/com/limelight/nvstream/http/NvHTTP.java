@@ -77,13 +77,20 @@ public class NvHTTP {
 
     private int httpsPort;
     
-    private volatile boolean cancelled;
-    private final java.util.Set<okhttp3.Call> inflight = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private boolean cancelled;                                   // guarded by inflight
+    private final java.util.List<okhttp3.Call> inflight = new java.util.ArrayList<>();
 
-    /** OpenCode Watch: ends every request of this instance, the ones under way and any later one. */
+    /**
+     * OpenCode Watch: ends every request of this instance, the ones under way and any later one. A request is either
+     * registered before this (and cancelled here: OkHttp then fails it even if it has not started) or refused after.
+     */
     public void cancel() {
-        cancelled = true;
-        for (okhttp3.Call c : inflight) c.cancel();
+        java.util.List<okhttp3.Call> calls;
+        synchronized (inflight) {
+            cancelled = true;
+            calls = new java.util.ArrayList<>(inflight);
+        }
+        for (okhttp3.Call c : calls) c.cancel();
     }
 
     private OkHttpClient httpClientLongConnectTimeout;
@@ -443,10 +450,11 @@ public class NvHTTP {
         Request request = new Request.Builder().url(completeUrl).get().build();
         // OpenCode Watch: a stream or pairing the wearer left stops here (no further request goes to the PC: no
         // quit, resume or launch after leaving), and a request under way is aborted.
-        if (cancelled) throw new IOException("cancelled");
         okhttp3.Call call = performAndroidTlsHack(client).newCall(request);
-        inflight.add(call);
-        if (cancelled) call.cancel();
+        synchronized (inflight) {
+            if (cancelled) throw new IOException("cancelled");
+            inflight.add(call);
+        }
         // Kept in the set while its body is read too (a stalled body is aborted as well); the set dies with this
         // short-lived instance.
         Response response = call.execute();

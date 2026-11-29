@@ -49,8 +49,9 @@ func Forward(target string, tcpPorts string, udpPorts string) string {
 			stopLocked()
 			return "tcp " + p + ": " + err.Error()
 		}
-		fw.closers = append(fw.closers, ln)
-		go acceptTCP(ln, net.JoinHostPort(target, p))
+		t := &tcpRelay{ln: ln, to: net.JoinHostPort(target, p), conns: map[net.Conn]struct{}{}}
+		fw.closers = append(fw.closers, t)
+		go t.run()
 	}
 	for _, p := range split(udpPorts) {
 		pc, err := net.ListenPacket("udp", "127.0.0.1:"+p)
@@ -92,27 +93,69 @@ func split(s string) []string {
 	return out
 }
 
-func acceptTCP(ln net.Listener, to string) {
+// tcpRelay: a listener and the connections it accepted, all closed by Close (a stopped relay leaves nothing open).
+type tcpRelay struct {
+	ln     net.Listener
+	to     string
+	mu     sync.Mutex
+	closed bool
+	conns  map[net.Conn]struct{}
+}
+
+// track adds c to the set; false (and c closed) once the relay is closed.
+func (t *tcpRelay) track(c net.Conn) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		c.Close()
+		return false
+	}
+	t.conns[c] = struct{}{}
+	return true
+}
+
+func (t *tcpRelay) untrack(c net.Conn) {
+	t.mu.Lock()
+	delete(t.conns, c)
+	t.mu.Unlock()
+	c.Close()
+}
+
+func (t *tcpRelay) Close() error {
+	err := t.ln.Close()
+	t.mu.Lock()
+	t.closed = true
+	for c := range t.conns {
+		c.Close()
+	}
+	t.conns = map[net.Conn]struct{}{}
+	t.mu.Unlock()
+	return err
+}
+
+func (t *tcpRelay) run() {
 	for {
-		c, err := ln.Accept()
+		c, err := t.ln.Accept()
 		if err != nil {
 			return
 		}
+		if !t.track(c) {
+			return
+		}
 		go func() {
+			defer t.untrack(c)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			up, err := dialPeer(ctx, "tcp", to)
+			up, err := dialPeer(ctx, "tcp", t.to)
 			cancel()
-			if err != nil {
-				c.Close()
+			if err != nil || !t.track(up) {
 				return
 			}
+			defer t.untrack(up)
 			done := make(chan struct{}, 2)
 			go func() { io.Copy(up, c); closeWrite(up); done <- struct{}{} }()
 			go func() { io.Copy(c, up); closeWrite(c); done <- struct{}{} }()
 			<-done
 			<-done
-			c.Close()
-			up.Close()
 		}()
 	}
 }
@@ -126,21 +169,22 @@ func closeWrite(c net.Conn) {
 }
 
 type udpRelay struct {
-	pc    net.PacketConn
-	to    string
-	mu    sync.Mutex
-	flows map[string]net.Conn
+	pc     net.PacketConn
+	to     string
+	mu     sync.Mutex
+	closed bool
+	flows  map[string]net.Conn
 }
 
 func (r *udpRelay) Close() error {
-	err := r.pc.Close()
 	r.mu.Lock()
+	r.closed = true // a dial finishing after this is closed, never added
 	for _, f := range r.flows {
 		f.Close()
 	}
 	r.flows = map[string]net.Conn{}
 	r.mu.Unlock()
-	return err
+	return r.pc.Close()
 }
 
 func (r *udpRelay) run() {
@@ -162,7 +206,7 @@ func (r *udpRelay) run() {
 				continue
 			}
 			r.mu.Lock()
-			if r.flows == nil {
+			if r.closed {
 				r.mu.Unlock()
 				c.Close()
 				return
