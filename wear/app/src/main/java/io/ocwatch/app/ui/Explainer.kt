@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -166,7 +167,8 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
         val steps = v.steps
         val step = place.step.coerceIn(0, steps.lastIndex)
         val frame = steps[step]
-        val bmp = rememberFrame(frame.frame, 520)
+        val fv = rememberFrame(frame.frame, 520)
+        val bmp = fv.shown
         // The next frame waits in the cache, so stepping is instant.
         LaunchedEffect(frame.frame) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.frame, 520) } } }
         fun go(to: Int) { val n = to.coerceIn(0, steps.lastIndex); if (n != place.step) { Haptics.tick(ctx); place.step = n } }
@@ -176,11 +178,16 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
             Modifier.fillMaxWidth().aspectRatio(bmp?.let { it.width.toFloat() / it.height } ?: (16f / 8f)).clip(RoundedCornerShape(11.dp)).background(Color(0xFF0E0E10))
                 .combinedClickable(
                     onClick = { nav.go("explainer", path) },
-                    onLongClick = { bmp?.let { Haptics.click(ctx); quoteImage(app, frame.frame, it, origin = frame.frame) } },
+                    // Only the selected step's own pixels are quoted.
+                    onLongClick = if (fv.current && bmp != null) ({ Haptics.click(ctx); quoteImage(app, frame.frame, bmp, origin = frame.frame) }) else null,
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            if (bmp != null) Image(bmp, alt.ifEmpty { d.title }, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) else Dots()
+            if (bmp != null) Image(bmp, alt.ifEmpty { d.title }, Modifier.fillMaxSize().then(if (fv.current) Modifier else Modifier.alpha(0.35f)), contentScale = ContentScale.Fit)
+            when {
+                fv.failed -> Text("这一步的画面打不开", style = T.t.tiny, color = T.c.muted)
+                !fv.current -> Dots()
+            }
             // A quiet sign that the frame opens full screen (to zoom into the numbers).
             Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).size(18.dp).clip(CircleShape).background(Color(0xB0151518)), contentAlignment = Alignment.Center) {
                 Icon(Ic.Expand, "全屏", Modifier.size(10.dp), tint = T.c.muted)
@@ -194,13 +201,25 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** A frame decoded at [size], keeping the previous one on screen until the new one is ready (no flash). */
+/**
+ * A frame decoded at [size]. While the selected frame loads, the last one stays on screen dimmed under a spinner
+ * (no flash to empty), but it is never taken for the selected step: [current] says whether the pixels are the
+ * selected frame's, and only then may they be quoted or marked.
+ */
+private class FrameView(val shown: ImageBitmap?, val current: Boolean, val failed: Boolean)
+
 @Composable
-private fun rememberFrame(path: String, size: Int): ImageBitmap? {
+private fun rememberFrame(path: String, size: Int): FrameView {
     val app = LocalApp.current
-    var shown by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(path, size) { loadImage(app, path, size)?.let { shown = it } }
-    return shown
+    var shown by remember { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
+    var failedPath by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(path, size) {
+        failedPath = null
+        val b = runCatching { loadImage(app, path, size) }.getOrNull()
+        if (b != null) shown = path to b else failedPath = path
+    }
+    val s = shown
+    return FrameView(s?.second, s?.first == path, failedPath == path)
 }
 
 /** A switch between an explainer's variants, as a small segmented capsule: its label, then each option. */
@@ -271,11 +290,17 @@ fun ExplainerScreen(path: String) {
         val frame = steps[step]
         var zoomed by remember { mutableStateOf(false) }
         var captionOpen by remember { mutableStateOf(false) }
-        val bmp = rememberFrame(frame.frame, 1400)
+        val fv = rememberFrame(frame.frame, 1400)
+        val bmp = fv.shown?.takeIf { fv.current } // full screen shows only the selected step's pixels
         LaunchedEffect(frame.frame) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.frame, 1400) } } }
         fun go(to: Int) { val n = to.coerceIn(0, steps.lastIndex); if (n != place.step) { Haptics.tick(ctx); place.step = n } }
         Box(Modifier.fillMaxSize().background(T.c.bg)) {
-            ZoomableImage(bmp, frame.frame, onPage = { go(step + it) }, onZoomChanged = { zoomed = it })
+            ZoomableImage(
+                bmp, frame.frame, onPage = { go(step + it) }, onZoomChanged = { zoomed = it },
+                // Long-press quotes this step's frame into the message being gathered, as on the card.
+                onLongPress = bmp?.let { b -> { Haptics.click(ctx); quoteImage(app, frame.frame, b, origin = frame.frame) } },
+            )
+            if (fv.failed) Text("这一步的画面打不开", style = T.t.tiny, color = T.c.muted, modifier = Modifier.align(Alignment.Center))
             if (!zoomed) {
                 // The step's name at the top; a tap opens the whole caption over the frame (and closes it again).
                 val head = frame.caption.substringBefore('\n').trim()

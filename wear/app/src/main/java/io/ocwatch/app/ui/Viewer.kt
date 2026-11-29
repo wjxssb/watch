@@ -54,7 +54,10 @@ import kotlin.math.min
  * picture is not zoomed, a swipe turns the page (left/up for the next one, right/down for the previous).
  */
 @Composable
-fun ZoomableImage(bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)? = null, onZoomChanged: (Boolean) -> Unit = {}, onMark: ((ImageBitmap) -> Unit)? = null) {
+fun ZoomableImage(
+    bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)? = null, onZoomChanged: (Boolean) -> Unit = {},
+    onMark: ((ImageBitmap) -> Unit)? = null, onLongPress: (() -> Unit)? = null,
+) {
     var scale by remember(resetKey) { mutableFloatStateOf(1f) }
     var offset by remember(resetKey) { mutableStateOf(Offset.Zero) }
     val focus = remember { FocusRequester() }
@@ -91,7 +94,7 @@ fun ZoomableImage(bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)?
             Modifier.fillMaxSize()
                 .onRotaryScrollEvent { e -> zoomAt(center, scale * (1f + e.verticalScrollPixels / 500f)); true }
                 .focusRequester(focus).focusable()
-                .pointerInput(resetKey, b) {
+                .pointerInput(resetKey, b, onLongPress) {
                     // One handler for everything, so a tap and a drag never fight: a press that barely moves and is
                     // short is a tap, two taps close together a double-tap (zoom in at that point, or back out).
                     val slop = viewConfiguration.touchSlop
@@ -103,8 +106,13 @@ fun ZoomableImage(bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)?
                         var moved = false
                         var pinched = false
                         var multi = false
-                        do {
-                            val event = awaitPointerEvent()
+                        var held = false // a long press happened: this gesture is done being a tap or a swipe
+                        while (true) {
+                            // A press that stays put long enough is a long press (when the screen has a use for one).
+                            val waitFor = if (onLongPress != null && !held && !moved && !multi && !pinched)
+                                viewConfiguration.longPressTimeoutMillis - (android.os.SystemClock.uptimeMillis() - down.uptimeMillis) else -1L
+                            val event = if (waitFor >= 0) withTimeoutOrNull(waitFor.coerceAtLeast(1)) { awaitPointerEvent() } else awaitPointerEvent()
+                            if (event == null) { held = true; onLongPress?.invoke(); continue }
                             if (event.changes.size > 1) multi = true
                             val zoom = event.calculateZoom()
                             val pan = event.calculatePan()
@@ -117,7 +125,9 @@ fun ZoomableImage(bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)?
                                 offset = clamp(offset + pan, scale)
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                             }
-                        } while (event.changes.any { it.pressed })
+                            if (event.changes.none { it.pressed }) break
+                        }
+                        if (held) return@awaitEachGesture
                         val now = System.currentTimeMillis()
                         if (!moved && !pinched && !multi) {
                             val isDouble = now - lastTapAt < 350 && (down.position - lastTapPos).getDistance() < slop * 4

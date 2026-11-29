@@ -273,6 +273,9 @@ object SavedCopies {
     @Synchronized fun originOf(p: String): String? = originsOf(p).singleOrNull()
 }
 
+/** The folder holding an absolute path ("/" for a file at the root); empty for a bare name. */
+fun parentOf(p: String): String = when (val i = p.lastIndexOf('/')) { -1 -> ""; 0 -> "/"; else -> p.substring(0, i) }
+
 /** Percent-decoding as in a URI path (not a form): "%XX" bytes as UTF-8, '+' left alone; a stray '%' is kept. */
 fun pctDecode(s: String): String {
     if ('%' !in s) return s

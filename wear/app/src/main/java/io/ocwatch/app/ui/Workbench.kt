@@ -103,7 +103,7 @@ fun openLink(app: App, nav: Nav, raw: String, baseDir: String? = null) {
         target.startsWith("http://") || target.startsWith("https://") -> nav.go("reader", target)
         // A step-by-step explainer opens as one, wherever the link to it appears.
         isExplainerPath(target) && !target.contains("://") || target.startsWith("file://") && isExplainerPath(target) ->
-            pcPath(target, baseDir, app.ui.directory)?.let { nav.go("explainer", it) } ?: nav.go("open", OpenArgs(target, baseDir))
+            pcPath(target, baseDir, app.ui.directory)?.let { nav.go("explainer", it) } ?: nav.go("open", OpenArgs(target, baseDir, link = true))
         target.startsWith("opencode://file") -> {
             // The path is a literal file name: decoded as a URI component ('+' stays), and carried on as a file URL
             // so nothing in it is later taken for a ":line" or "#anchor".
@@ -116,12 +116,16 @@ fun openLink(app: App, nav: Nav, raw: String, baseDir: String? = null) {
         target.startsWith("ssh://") || target.startsWith("opencode://ssh") -> app.store.toast("SSH 链接请在 终端 里打开")
         target.startsWith("mailto:") || target.startsWith("tel:") -> app.store.toast(target)
         target.startsWith("#") -> Unit
-        else -> nav.go("open", OpenArgs(target, baseDir))
+        else -> nav.go("open", OpenArgs(target, baseDir, link = true))
     }
 }
 
-/** [copyOf]: the file is a copy the watch had saved from a message attachment, which named this original. */
-class OpenArgs(val target: String, val baseDir: String? = null, val copyOf: String? = null)
+/**
+ * [copyOf]: the file is a copy the watch had saved from a message attachment, which named this original.
+ * [link]: [target] is link text (may carry "#anchor" or ":line", or be a file URL); otherwise it is a path as
+ * the filesystem spells it, taken exactly.
+ */
+class OpenArgs(val target: String, val baseDir: String? = null, val copyOf: String? = null, val link: Boolean = false)
 
 /** The attachment original of the document open on this screen (see [OpenArgs.copyOf]). */
 val LocalOpenCopyOf = androidx.compose.runtime.staticCompositionLocalOf<String?> { null }
@@ -138,7 +142,7 @@ fun OpenScreen(args: OpenArgs) {
     val app = LocalApp.current
     val store = app.store
     val nav = LocalNav.current
-    val wanted = remember(args) { cleanPath(args.target) }
+    val wanted = remember(args) { if (args.link || args.target.startsWith("file://")) cleanPath(args.target) else args.target }
     var info by remember(args) { mutableStateOf<JsonObject?>(ScreenCache.get("open:${args.baseDir}:$wanted")) }
     var candidates by remember(args) { mutableStateOf<List<String>>(emptyList()) }
     var error by remember(args) { mutableStateOf("") }
@@ -193,6 +197,8 @@ fun OpenScreen(args: OpenArgs) {
         d == null -> Centered(Ic.File, wanted.substringAfterLast('/'), "正在打开", busy = true)
         d["pending"].bool -> Centered(Ic.File, d["name"].text, "正在转换成可以翻看的页面…", busy = true)
         d["problem"].text.isNotEmpty() -> Centered(Ic.Warn, d["name"].text, d["problem"].text)
+        // Whichever way it was reached (a link, a file list), an explainer is shown as one.
+        isExplainerPath(d["path"].text) -> ExplainerScreen(d["path"].text)
         else -> when (d["kind"].text) {
             "folder" -> WbFilesScreen(d["path"].text)
             "document", "notebook" -> DocScreen(d)
@@ -340,7 +346,7 @@ fun askAbout(nav: Nav, path: String, copyOf: String? = null) {
     // A copy saved from a message lives in a cache, which is no place to work in: its original's folder is
     // (the one this copy was opened for, else the registry's when unambiguous); otherwise the draft follows the wearer.
     val copy = copyOf != null || SavedCopies.isCopy(path)
-    val home = if (copy) (copyOf ?: SavedCopies.originOf(path))?.substringBeforeLast('/') else path.substringBeforeLast('/')
+    val home = (if (copy) copyOf ?: SavedCopies.originOf(path) else path)?.let { parentOf(it) }
     if (a.isEmpty() && !home.isNullOrEmpty()) { a.draft.directory = home; a.draft.directoryChosen = true }
     else a.followFolder(App.instance.ui.directory)
     a.draft.addFile(path, origin = copyOf)
