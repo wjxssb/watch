@@ -1822,8 +1822,21 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
             } finally { WindowClipboard.pending-- }
         }
     }
+    /** A paste of several lines into a terminal waiting for its second tap (when it was asked, and of what). */
+    var armed by remember { mutableStateOf<Pair<Long, String>?>(null) }
     /** Pastes [picked] (a clipboard entry), else what 粘贴 types when its turn comes (a copy just before it counts). */
     fun paste(picked: String? = null) {
+        // Several lines into a terminal may run as they arrive (a shell without bracketed paste): only on a second tap.
+        val now = picked ?: WindowClipboard.text
+        if (terminal && now.any { it == '\n' || it == '\r' }) {
+            val a = armed
+            if (a == null || a.second != now || android.os.SystemClock.uptimeMillis() - a.first > 3000) {
+                armed = android.os.SystemClock.uptimeMillis() to now
+                note = "多行内容：终端可能逐行执行，再点一次粘贴"
+                return
+            }
+            armed = null
+        }
         WindowClipboard.pending++
         KeyQueue.send(work, dropped = { WindowClipboard.pending-- }) {
             val text = picked ?: WindowClipboard.text
@@ -1835,13 +1848,13 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                         note = "已粘贴电脑剪贴板"
                         return@runCatching
                     }
-                    if (terminal && text.any { it == '\n' || it == '\r' || it == '\t' }) {
-                        // Typed into a terminal, a line break is Enter: each line would run as it came. The terminal's own
-                        // paste instead (its clipboard, then Ctrl+Shift+V): a shell takes it as one pasted block and
-                        // runs nothing until Enter is pressed.
+                    if (text.any { it < ' ' || it == '\u007f' }) {
+                        // Typed in, a control character is a key (a line break Enter, a tab Tab, a backspace Backspace,
+                        // Esc...): it would change the text or send it. The program's own paste instead (its clipboard,
+                        // then its paste key): the text goes in as text, as it is.
                         app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "set", "text" to text))
-                        app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to "ctrl+shift+v"))
-                        note = "已粘贴 ${text.length} 字（多行，按回车才执行）"
+                        app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+v" else "ctrl+v"))
+                        note = "已粘贴 ${text.length} 字"
                         return@runCatching
                     }
                     // Typed in, in order, a piece at a time (the feed takes at most 20 000 characters a request).
