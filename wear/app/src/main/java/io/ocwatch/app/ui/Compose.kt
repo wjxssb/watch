@@ -67,6 +67,8 @@ class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: B
     var sending by mutableStateOf(false)
     /** Its composer is on screen (navigation after sending happens only then). */
     var onScreen by mutableStateOf(false)
+    /** Merged into another draft (after a failed send): its composer switches to that one. */
+    var mergedInto by mutableStateOf<ComposeArgs?>(null)
 
     fun isEmpty() = draft.text.isBlank() && draft.files.isEmpty() && draft.quotes.isEmpty() && draft.agents.isEmpty() && draft.skills.isEmpty() && draft.command == null
 }
@@ -94,20 +96,27 @@ object Drafts {
     fun detach(a: ComposeArgs) { map.entries.removeAll { it.value === a } }
 
     /**
-     * A send that failed: the draft comes back. If a newer one was started meanwhile, the two are merged into the
-     * newer one (its own text first), so nothing written or gathered is lost and both stay reachable.
+     * A send that failed: that draft (whose composer may still be open) is the conversation's draft again. Anything
+     * gathered meanwhile in a newer one is moved into it, after its own content, keeping every quote; the newer one
+     * points to it, so a composer showing the newer one switches over and nothing is left in two places.
      */
     @Synchronized
     fun restore(a: ComposeArgs) {
         val key = a.sessionId ?: ""
         val newer = map[key]
-        if (newer == null || newer === a) { map[key] = a; return }
-        val n = newer.draft; val o = a.draft
-        n.text = listOf(o.text.trim(), n.text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
-        o.quotes.forEach { q -> if (q !in n.quotes) n.quotes.add(q) }
-        o.files.forEach { f -> if (f !in n.files) n.files.add(f) }
-        o.agents.forEach { g -> if (g !in n.agents) n.agents.add(g) }
-        o.skills.forEach { k -> if (k !in n.skills) n.skills.add(k) }
+        map[key] = a
+        if (newer == null || newer === a) return
+        val o = a.draft; val n = newer.draft
+        o.text = listOf(o.text.trim(), n.text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
+        o.quotes.addAll(n.quotes)
+        n.files.forEach { f -> if (f !in o.files) o.files.add(f) }
+        n.agents.forEach { g -> if (g !in o.agents) o.agents.add(g) }
+        n.skills.forEach { k -> if (k !in o.skills) o.skills.add(k) }
+        // The failed message's own mode (command, shell, delivery) stands; the newer one's apply only if it had none.
+        if (o.command == null) o.command = n.command
+        if (!o.shell && o.command == null) o.shell = n.shell
+        newer.mergedInto = a
+        if (AskState.target === newer) AskState.target = a
     }
 }
 
@@ -199,6 +208,7 @@ fun ComposeScreen(args: ComposeArgs) {
         args.onScreen = true
         onDispose { args.onScreen = false }
     }
+    args.mergedInto?.let { target -> LaunchedEffect(target) { nav.back(); nav.go("compose", target) } }
     val prompt = if (d.shell) "命令" else "对 OpenCode 说"
     // One fixed screen: the draft, three actions and Send are all reachable without scrolling.
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
@@ -220,7 +230,12 @@ fun ComposeScreen(args: ComposeArgs) {
                         Modifier.padding(bottom = 4.dp).horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        QuotesChip(d.quotes, Modifier.widthIn(max = 110.dp), onOpen = if (d.quotes.size > 1) ({ nav.go("quotes", d.quotes) }) else null) { d.quotes.clear() }
+                        // Fixed while it is being sent (removing or opening them then would change what failed or went out).
+                        QuotesChip(
+                            d.quotes, Modifier.widthIn(max = 110.dp),
+                            onOpen = if (d.quotes.size > 1 && !sending) ({ nav.go("quotes", d.quotes) }) else null,
+                            onRemove = if (sending) null else ({ d.quotes.clear() }),
+                        )
                         for (pic in pictures.take(4)) RemoteImage(pic, Modifier.size(width = 36.dp, height = 26.dp).clip(RoundedCornerShape(6.dp)), size = 140, scale = androidx.compose.ui.layout.ContentScale.Crop)
                         for (f in others.take(3)) Row(
                             Modifier.height(26.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2A31)).padding(horizontal = 7.dp),
@@ -291,7 +306,13 @@ fun ComposeMoreScreen(more: ComposeMore) {
         }
         if (!d.shell && d.command == null) {
             item { Section("快捷回复", morph(ctx2.spec)) }
-            items(QUICK.size) { i -> Item(QUICK[i], modifier = morph(ctx2.spec), maxTitleLines = 2) { nav.back(); more.send(QUICK[i]) } }
+            // Added to what is already written (nothing typed is thrown away), then sent.
+            items(QUICK.size) { i ->
+                Item(QUICK[i], modifier = morph(ctx2.spec), maxTitleLines = 2) {
+                    d.text = listOf(d.text.trim(), QUICK[i]).filter { it.isNotEmpty() }.joinToString("\n")
+                    nav.back(); more.send(d.text)
+                }
+            }
         }
         if (d.text.isNotEmpty()) item { Item("清空文字", icon = Ic.Close, tint = T.c.muted, modifier = morph(ctx2.spec)) { d.text = ""; nav.back() } }
     }

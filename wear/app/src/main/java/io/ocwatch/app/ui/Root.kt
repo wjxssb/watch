@@ -231,7 +231,7 @@ private fun Main(app: App) {
         AskCapsule(askToolbar, sourceOf = { controller.currentBackStackEntry?.id }) { q ->
             val draft = AskState.gather(store.lastSessionId)
             // Only a repeated tap on the same selection is ignored; equal text picked again on purpose is kept.
-            if (!AskState.isRepeat(q)) draft.draft.quotes.add(q)
+            if (!AskState.isRepeat(q, store.lastSessionId)) draft.draft.quotes.add(q)
             store.toast("已引用")
         }
         GatheredCapsule { draft ->

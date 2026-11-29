@@ -40,7 +40,7 @@ import androidx.wear.compose.material3.Text
 import kotlin.math.roundToInt
 
 /** A piece of text the wearer picked out to ask about, and where it came from. */
-data class Quote(val text: String, val source: String = "")
+data class Quote(val text: String, val source: String = "", val origin: String = "") // origin: the screen (navigation entry) it was picked on
 
 val LocalAskToolbar = staticCompositionLocalOf<AskToolbar?> { null }
 
@@ -125,7 +125,8 @@ fun BoxScope.AskCapsule(toolbar: AskToolbar, sourceOf: () -> String?, onAsk: (Qu
                 .clip(CircleShape).background(Color(0xF02A2A31))
                 .clickable {
                     Haptics.click(ctx)
-                    toolbar.take(ctx)?.let { onAsk(Quote(it, sourceOf()?.let { e -> toolbar.sources[e] }.orEmpty())) }
+                    val entry = sourceOf()
+                    toolbar.take(ctx)?.let { onAsk(Quote(it, entry?.let { e -> toolbar.sources[e] }.orEmpty(), origin = entry.orEmpty())) }
                 }
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -144,14 +145,18 @@ object AskState {
 
     fun gather(sessionId: String?): ComposeArgs = Drafts.forSession(sessionId).also { target = it }
 
-    private var last: Quote? = null
+    private var last: Pair<Quote, String?>? = null
     private var lastAt = 0L
 
-    /** The same quote again within a second and a half: a double tap, not a second quote. */
-    fun isRepeat(q: Quote): Boolean {
-        val now = System.currentTimeMillis()
-        val repeat = q == last && now - lastAt < 1500
-        last = q; lastAt = now
+    /**
+     * The same selection on the same screen, for the same conversation, again within a second and a half: a
+     * double tap, not a second quote. Anything else (other screen, other file, other conversation) is kept.
+     */
+    fun isRepeat(q: Quote, sessionId: String?): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val key = q to sessionId
+        val repeat = q.origin.isNotEmpty() && key == last && now - lastAt < 1500
+        last = key; lastAt = now
         return repeat
     }
 }
