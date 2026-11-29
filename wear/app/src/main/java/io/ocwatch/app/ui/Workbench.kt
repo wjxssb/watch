@@ -883,15 +883,37 @@ fun WebReaderScreen(url: String) {
 }
 
 /**
- * Keeps a drag's way within 400 points (what the program is sent, and what is drawn): past that, every other point
- * is dropped, the first and the latest always kept, so a long drag is evenly thinned, never cut short.
+ * Keeps a drag's way within 400 points (what the program is sent, and what is drawn). Past that, the whole way is
+ * simplified by its shape (Ramer-Douglas-Peucker, tolerance raised until it fits in 300 points): turns anywhere
+ * along it and both ends survive, straight runs lose their redundant points.
  */
-private fun thinPath(path: ArrayList<Offset>) {
+internal fun thinPath(path: ArrayList<Offset>) {
     if (path.size <= 400) return
-    val last = path.last()
-    val kept = path.filterIndexed { i, _ -> i % 2 == 0 }.toMutableList()
-    if (kept.last() != last) kept.add(last)
+    var tolerance = 1f
+    var kept = simplify(path, tolerance)
+    while (kept.size > 300) { tolerance *= 1.5f; kept = simplify(path, tolerance) }
     path.clear(); path.addAll(kept)
+}
+
+private fun simplify(points: List<Offset>, tolerance: Float): List<Offset> {
+    if (points.size < 3) return points.toList()
+    val keep = BooleanArray(points.size).also { it[0] = true; it[points.lastIndex] = true }
+    val stack = ArrayDeque<Pair<Int, Int>>().apply { addLast(0 to points.lastIndex) }
+    while (stack.isNotEmpty()) {
+        val (a, b) = stack.removeLast()
+        if (b - a < 2) continue
+        val pa = points[a]; val pb = points[b]
+        val dx = pb.x - pa.x; val dy = pb.y - pa.y
+        val len = kotlin.math.sqrt(dx * dx + dy * dy)
+        var far = -1; var dist = -1f
+        for (i in a + 1 until b) {
+            val p = points[i]
+            val d = if (len == 0f) (p - pa).getDistance() else kotlin.math.abs(dy * p.x - dx * p.y + pb.x * pa.y - pb.y * pa.x) / len
+            if (d > dist) { dist = d; far = i }
+        }
+        if (dist > tolerance) { keep[far] = true; stack.addLast(a to far); stack.addLast(far to b) }
+    }
+    return points.filterIndexed { i, _ -> keep[i] }
 }
 
 /** The one click waiting to be told from a double-tap (see CardScreen), outliving restarts of the touch handler. */
@@ -1068,6 +1090,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             placed = true
             pan = clampPan(Offset(0f, -imgH() * (92f / cardHeight)))
         }
+        /** The nearest point on the window to [p]: a drag carried past its edge ends at the edge, not before it. */
+        fun onWindow(p: Offset): Offset = Offset(
+            p.x.coerceIn(pan.x, pan.x + imgW()),
+            p.y.coerceIn(top0 + pan.y, top0 + pan.y + imgH()),
+        )
         /** Where on the window (as fractions of it) a point on the dial is, at the current zoom and position. */
         fun fractionAt(p: Offset): Offset? {
             val x = (p.x - pan.x) / imgW()
@@ -1145,7 +1172,8 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                 if (!moved && travel.getDistance() > slop) { moved = true; if (!held) { pendingClick?.cancel(); pendingClick = null; pendingSend = null; lastTapAt = 0L } }
                                 if (held) {
                                     // Drawing the drag's way, a point every few pixels (the program gets all of them at the end).
-                                    if (path.isEmpty() || (ch.position - path.last()).getDistance() > 6f) { path.add(ch.position); thinPath(path); dragPath = path.toList() }
+                                    val at = onWindow(ch.position)
+                                    if (path.isEmpty() || (at - path.last()).getDistance() > 6f) { path.add(at); thinPath(path); dragPath = path.toList() }
                                 } else if (moved) {
                                     val before = pan
                                     if (!locked) pan = clampPan(pan + d)
@@ -1164,12 +1192,13 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                             }
                             if (event.changes.none { it.pressed }) {
                                 // The drag ends exactly where the finger was lifted.
-                                if (held) event.changes.firstOrNull()?.position?.let { p -> if (path.isEmpty() || path.last() != p) path.add(p); thinPath(path); dragPath = path.toList() }
+                                if (held) event.changes.firstOrNull()?.position?.let { onWindow(it) }?.let { p -> if (path.isEmpty() || path.last() != p) path.add(p); thinPath(path); dragPath = path.toList() }
                                 break
                             }
                         }
                         if (held) {
-                            val pts = path.mapNotNull { fractionAt(it) }
+                            // Every point is on the window (see onWindow), so every point is sent: what is drawn is the drag.
+                            val pts = path.map { p -> Offset(((p.x - pan.x) / imgW()).coerceIn(0f, 1f), ((p.y - top0 - pan.y) / imgH()).coerceIn(0f, 1f)) }
                             dragPath = emptyList()
                             val first = pts.firstOrNull() ?: return@awaitEachGesture
                             if (!moved || pts.size < 2) {

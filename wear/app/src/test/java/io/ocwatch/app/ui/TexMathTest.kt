@@ -223,3 +223,19 @@ class QuoteTest {
         org.junit.Assert.assertEquals("没有引用的消息", rest)
     }
 }
+
+class DragPathTest {
+    @Test
+    fun longDragKeepsItsShape() {
+        // An L-shaped drag: 600 points right, then 1400 points down. The corner and both ends must survive thinning.
+        val path = ArrayList<androidx.compose.ui.geometry.Offset>()
+        for (i in 0 until 2001) {
+            path.add(if (i <= 600) androidx.compose.ui.geometry.Offset(i.toFloat(), 0f) else androidx.compose.ui.geometry.Offset(600f, (i - 600).toFloat()))
+            thinPath(path)
+        }
+        org.junit.Assert.assertTrue(path.size <= 400)
+        org.junit.Assert.assertEquals(androidx.compose.ui.geometry.Offset(0f, 0f), path.first())
+        org.junit.Assert.assertEquals(androidx.compose.ui.geometry.Offset(600f, 1400f), path.last())
+        org.junit.Assert.assertTrue(path.any { (it - androidx.compose.ui.geometry.Offset(600f, 0f)).getDistance() < 2f })
+    }
+}

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -383,10 +384,8 @@ fun ComposeScreen(args: ComposeArgs) {
         // A new conversation's folder follows where the wearer is, until the draft holds something (or the folder
         // was picked on purpose): a draft in progress never moves to another project behind the wearer's back.
         args.followFolder(app.ui.directory)
-        if (!args.prompted && d.text.isEmpty()) {
-            args.prompted = true
-            input(if (d.shell) "命令" else "对 OpenCode 说", null)
-        }
+        // The keyboard opens only when the text box is tapped: opening a conversation or a new message shows the
+        // message first (what is gathered, the options), with the whole dial in view.
     }
 
     fun send(text: String) {
@@ -488,6 +487,8 @@ fun ComposeScreen(args: ComposeArgs) {
             // The draft itself is the input control: tapping it opens voice/keyboard, so there is no separate button for that.
             Box(
                 Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(20.dp)).background(T.c.surfaceHi)
+                    // Empty, it says where to tap: a faint accent outline around the text box.
+                    .then(if (d.text.isEmpty() && !sending) Modifier.border(1.dp, T.c.accent.copy(alpha = 0.35f), RoundedCornerShape(20.dp)) else Modifier)
                     .clickable(enabled = !sending) { input(prompt, null) },
             ) {
                 Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 30.dp, top = 7.dp, bottom = 7.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
