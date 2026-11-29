@@ -78,3 +78,15 @@ class TexMathTest {
         assertFalse("TeX left over:\n" + bad.joinToString("\n"), bad.isNotEmpty())
     }
 }
+
+class DisplayMathSplitTest {
+    @Test
+    fun textAfterClosingDelimiterStaysText() {
+        val blocks = markdownBlocks("\$\$x^2\$\$ where x is the side.\n\nNext paragraph.")
+        val math = blocks.filterIsInstance<MdBlock.Code>().filter { it.lang == "math" }
+        org.junit.Assert.assertEquals(1, math.size)
+        org.junit.Assert.assertEquals("x²", math[0].text)
+        org.junit.Assert.assertTrue(blocks.any { it is MdBlock.Para && it.text.contains("where x is the side") })
+        org.junit.Assert.assertTrue(blocks.any { it is MdBlock.Para && it.text.contains("Next paragraph") })
+    }
+}

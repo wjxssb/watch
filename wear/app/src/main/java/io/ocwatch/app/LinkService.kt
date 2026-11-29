@@ -28,10 +28,12 @@ class LinkService : Service() {
 
     private val tick = object : Runnable {
         override fun run() {
-            val store = (application as App).store
+            val app = application as App
+            val store = app.store
             val active = store.busy.size
             val waiting = store.permissions.size + store.forms.size
-            if (active == 0 && waiting == 0) {
+            // The same test the app uses: also "a prompt was just sent" and "the last refresh was incomplete".
+            if (app.quiet()) {
                 if (quietSince == 0L) quietSince = System.currentTimeMillis()
                 if (System.currentTimeMillis() - quietSince > QUIET_MS) {
                     (application as App).linkNoLongerNeeded()

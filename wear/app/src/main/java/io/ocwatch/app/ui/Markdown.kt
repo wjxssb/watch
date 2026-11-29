@@ -61,7 +61,7 @@ sealed class MdBlock {
 
 fun parseMarkdown(src: String): List<MdBlock> {
     val out = ArrayList<MdBlock>()
-    val lines = src.replace("\r\n", "\n").split('\n')
+    val lines = splitDisplayMath(src.replace("\r\n", "\n").split('\n'))
     var i = 0
     val para = StringBuilder()
     fun flush() {
@@ -157,6 +157,29 @@ fun parseMarkdown(src: String): List<MdBlock> {
         i++
     }
     flush()
+    return out
+}
+
+/**
+ * A line that starts a displayed formula and also closes it, with more text after ("$$x$$ where x is…",
+ * "\\[ a \\] so…"), becomes two lines: the formula, then the text, which stays ordinary text.
+ */
+private fun splitDisplayMath(lines: List<String>): List<String> {
+    val out = ArrayList<String>(lines.size)
+    for (line in lines) {
+        val t = line.trimStart()
+        val (open, close) = when {
+            t.startsWith("$$") -> "$$" to "$$"
+            t.startsWith("\\[") -> "\\[" to "\\]"
+            else -> { out.add(line); continue }
+        }
+        val end = t.indexOf(close, open.length)
+        if (end < 0) { out.add(line); continue }
+        val rest = t.substring(end + close.length)
+        if (rest.isBlank()) { out.add(line); continue }
+        out.add(t.substring(0, end + close.length))
+        out.add(rest.trimStart())
+    }
     return out
 }
 

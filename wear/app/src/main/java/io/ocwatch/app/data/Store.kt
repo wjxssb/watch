@@ -188,7 +188,9 @@ class Store(val api: Api, val link: Link) {
                     // Subscribe first, then take the snapshot: anything that happens while the snapshot is read
                     // waits in the stream's buffer and is applied after it, so nothing falls in between.
                     var synced = false
-                    api.events().buffer(kotlinx.coroutines.channels.Channel.UNLIMITED).collect { ev ->
+                    // Bounded: if the snapshot takes so long that this fills, the stream closes and the next round
+                    // starts again with a fresh snapshot (nothing is lost, the watch's memory is not at risk).
+                    api.events().collect { ev ->
                         if (!synced) {
                             refreshAll()
                             synced = true
@@ -243,31 +245,61 @@ class Store(val api: Api, val link: Link) {
 
     suspend fun refreshAll() {
         refreshSessions()
-        runCatching {
-            val active = api.get("/api/session/active")["data"].obj
+        refreshState()
+        // Reload transcripts that are on screen so nothing is missed across a reconnect.
+        transcripts.values.filter { it.loaded }.forEach { scheduleRefetch(it, 0) }
+    }
+
+    /**
+     * What is running and what is waiting for an answer. A list that cannot be read is not taken as "nothing":
+     * what was known for that part stays, the refresh counts as incomplete (so the watch does not go quiet on
+     * it), and it is tried again shortly until a complete read replaces it.
+     */
+    suspend fun refreshState() {
+        var failed = false
+        val active = runCatching { api.get("/api/session/active")["data"] as? JsonObject ?: throw IllegalStateException("bad active list") }
+            .onFailure { failed = true }.getOrNull()
+        if (active != null) {
             busy.clear()
-            active?.forEach { (id, v) -> busy[id] = v["type"].text.ifEmpty { v["status"].text.ifEmpty { "busy" } } }
+            active.forEach { (id, v) -> busy[id] = v["type"].text.ifEmpty { v["status"].text.ifEmpty { "busy" } } }
         }
         // Pending requests are listed per project directory: ask for every directory in use.
         val dirs = (listOf<String?>(null) + sessions.map { it.directory }.filter { it.isNotEmpty() }.distinct().take(10))
         val perms = ArrayList<JsonObject>()
         val fms = ArrayList<JsonObject>()
-        // A directory whose list could not be read keeps the requests already known for it: an error is not
-        // an answer, and treating it as "nothing waiting" could let the watch go quiet on a pending question.
-        var failed = false
+        val failedDirs = HashSet<String?>()
         for (dir in dirs) {
-            runCatching { perms.addAll(api.data("/api/permission/request", api.loc(dir)).arr.mapNotNull { it.obj }) }.onFailure { failed = true }
-            runCatching { fms.addAll(api.data("/api/form", api.loc(dir)).arr.mapNotNull { it.obj }) }.onFailure { failed = true }
+            runCatching { perms.addAll(api.data("/api/permission/request", api.loc(dir)).arr.mapNotNull { it.obj }) }.onFailure { failedDirs.add(dir) }
+            runCatching { fms.addAll(api.data("/api/form", api.loc(dir)).arr.mapNotNull { it.obj }) }.onFailure { failedDirs.add(dir) }
         }
-        if (failed) {
-            perms.addAll(permissions)
-            fms.addAll(forms)
+        if (failedDirs.isNotEmpty()) {
+            failed = true
+            // Keep only what belongs to a directory that could not be read (or whose directory is unknown).
+            fun unread(o: JsonObject): Boolean {
+                val dir = session(o["sessionID"].text)?.directory?.ifEmpty { null }
+                return dir == null || dir in failedDirs || null in failedDirs
+            }
+            perms.addAll(permissions.filter { unread(it) })
+            fms.addAll(forms.filter { unread(it) })
         }
         permissions.clear(); permissions.addAll(perms.distinctBy { it["id"].text })
         forms.clear(); forms.addAll(fms.distinctBy { it["id"].text })
         refreshIncomplete = failed
-        // Reload transcripts that are on screen so nothing is missed across a reconnect.
-        transcripts.values.filter { it.loaded }.forEach { scheduleRefetch(it, 0) }
+        if (failed) scheduleStateRetry()
+    }
+
+    private var stateRetry: Job? = null
+
+    private fun scheduleStateRetry() {
+        if (stateRetry?.isActive == true) return
+        stateRetry = scope.launch {
+            var wait = 5_000L
+            while (refreshIncomplete && eventJob?.isActive == true) {
+                delay(wait)
+                runCatching { refreshState() }
+                wait = (wait * 2).coerceAtMost(60_000L)
+            }
+        }
     }
 
     suspend fun refreshSessions(search: String? = null) {

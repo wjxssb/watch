@@ -51,7 +51,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.wear.compose.foundation.CurvedTextStyle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.ButtonDefaults
@@ -60,10 +59,7 @@ import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.TimeText
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
-import androidx.wear.compose.material3.timeTextCurvedText
-import androidx.wear.compose.material3.timeTextSeparator
 import io.ocwatch.app.App
 import io.ocwatch.app.data.Msg
 import io.ocwatch.app.data.Part
@@ -283,7 +279,8 @@ fun SessionScreen(sessionId: String) {
                 item(key = "head") {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(title, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 14.dp))
-                        Text(shortPath(info?.directory ?: ""), style = T.t.tiny, color = T.c.muted, maxLines = 1)
+                        val where = shortPath(info?.directory ?: "")
+                        if (where.isNotEmpty() && where != "~") Text(where, style = T.t.tiny, color = T.c.muted, maxLines = 1)
                         if (t.olderCursor != null) {
                             Spacer(Modifier.height(5.dp))
                             PillButton(if (t.loading) "载入中…" else "更早的消息", primary = false, icon = Ic.Up) { scope.launch { store.loadOlder(t) } }
@@ -318,8 +315,9 @@ fun SessionScreen(sessionId: String) {
             }
         }
         val usage = if (t.contextWindow > 0) t.contextUsed.toFloat() / t.contextWindow else 0f
+        // No title or clock over the conversation: the dial is for the text. The edge arc shows how full the context
+        // is; the title heads the transcript itself.
         TopFade()
-        SessionTitle(title)
         Bezel(progress = usage, busy = busy, attention = permission != null || form != null)
         // Reading further up while new content arrives: one tap back to the latest.
         if (!follow && restored && !atEnd() && permission == null && form == null) Box(
@@ -330,18 +328,6 @@ fun SessionScreen(sessionId: String) {
         if (permission != null) PermissionSheet(permission)
         else if (form != null) FormSheet(form)
     }
-    }
-}
-
-/** Session title and the time, curved along the top of the dial. */
-@Composable
-private fun SessionTitle(title: String) {
-    val style = CurvedTextStyle(T.t.tiny)
-    val accent = T.c.accent
-    TimeText { time ->
-        timeTextCurvedText(title.take(9) + if (title.length > 9) "…" else "", style.copy(color = accent))
-        timeTextSeparator(style)
-        timeTextCurvedText(time, style)
     }
 }
 
@@ -380,10 +366,6 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
         val model = info?.modelId.orEmpty()
         val line = listOf(model, info?.variant.orEmpty(), info?.agent.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
         if (line.isNotEmpty()) Text(line, style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 20.dp))
-        if (t.contextWindow > 0) Text(
-            "上下文 ${compactNumber(t.contextUsed)} / ${compactNumber(t.contextWindow)}", style = T.t.tiny, color = T.c.faint, maxLines = 1,
-            modifier = Modifier.clickable { nav.go("context", sessionId) },
-        )
         Spacer(Modifier.height(8.dp))
     }
 }

@@ -81,6 +81,8 @@ class App : Application() {
     /** Idle and away: close the event stream, stop the Tailscale node and give back the Wi-Fi request. */
     private fun pauseLink() {
         store.disconnect()
+        // Idle keep-alive sockets too: nothing of ours stays open while the app is away and idle.
+        runCatching { store.api.http.connectionPool.evictAll() }
         link.pause()
     }
 

@@ -161,7 +161,8 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
         if (paused) return
         paused = true
         releaseWifi()
-        if (prefs.mode == "tailscale") scope.launch(nodeQueue) { runCatching { tsnode.Tsnode.stop() } }
+        // Whatever the mode now, a node still running from before stops too.
+        scope.launch(nodeQueue) { runCatching { tsnode.Tsnode.stop() } }
     }
 
     fun resume() {
@@ -202,6 +203,8 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
 
     fun switchMode(mode: String) {
         if (prefs.mode == mode) return
+        // Leaving Tailscale: the node must not keep running unseen.
+        if (prefs.mode == "tailscale") scope.launch(nodeQueue) { runCatching { tsnode.Tsnode.stop() } }
         prefs.mode = mode
         prefs.forgetTarget()
         if (mode == "tailscale") {

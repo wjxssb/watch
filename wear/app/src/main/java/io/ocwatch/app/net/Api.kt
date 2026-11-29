@@ -1,5 +1,6 @@
 package io.ocwatch.app.net
 
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -232,7 +233,9 @@ class Api(private val link: Link) {
                             line.isEmpty() -> {
                                 if (data.isNotEmpty()) {
                                     val el = runCatching { LenientJson.parseToJsonElement(data.toString()) }.getOrNull()
-                                    (el as? JsonObject)?.let { trySend(it) }
+                                    // Never drop an event: if the reader falls this far behind, end the stream so the
+                                    // caller reconnects and starts from a fresh snapshot.
+                                    (el as? JsonObject)?.let { if (trySend(it).isFailure) throw IOException("event backlog") }
                                     data.setLength(0)
                                 }
                             }
@@ -249,7 +252,7 @@ class Api(private val link: Link) {
         thread.name = "ocw-events"
         thread.start()
         awaitClose { call.cancel() }
-    }.flowOn(Dispatchers.IO)
+    }.buffer(512).flowOn(Dispatchers.IO)
 
     fun webSocket(path: String, query: Map<String, String?>, listener: WebSocketListener): WebSocket? {
         val u = url(path, query) ?: return null
