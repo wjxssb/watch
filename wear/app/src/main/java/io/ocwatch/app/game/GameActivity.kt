@@ -92,7 +92,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     /** The whole desktop (zoom, pan, pointer on the watch) rather than a game (controller, picture fitted). */
     private var desktop: Desktop? = null
     private var ctrlHeld = false
-    @Volatile private var imeSeenAt = 0L         // when the system keyboard was last seen up (window insets)
+    @Volatile private var imeUp = false          // the system keyboard is up now (window insets)
+    @Volatile private var imeClosedAt = 0L       // when it last went down
     private var typing by mutableStateOf(false)  // the text field (and the system keyboard) is open over the stream
     private var zoomed by mutableStateOf(false)
 
@@ -156,7 +157,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         }
         setContent { Screen() }
         window.decorView.setOnApplyWindowInsetsListener { v, insets ->
-            if (insets.isVisible(android.view.WindowInsets.Type.ime())) imeSeenAt = android.os.SystemClock.uptimeMillis()
+            val up = insets.isVisible(android.view.WindowInsets.Type.ime())
+            if (imeUp && !up) imeClosedAt = android.os.SystemClock.uptimeMillis()
+            imeUp = up
             v.onApplyWindowInsets(insets)
         }
 
@@ -266,10 +269,10 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             }
         }
         LaunchedEffect(Unit) { focus.requestFocus() }
-        // On a watch the keyboard's ✓ (and closing it) arrives as Back. Back while the keyboard was just showing means
-        // "done" (read after its late commit); Back with no keyboard up means "cancel": nothing is sent.
+        // On a watch the keyboard's ✓ (and closing it) arrives as Back. Back while the keyboard is up, or within 600 ms
+        // of it closing, means "done" (read after its late commit); Back with no keyboard up means "cancel".
         androidx.activity.compose.BackHandler {
-            if (android.os.SystemClock.uptimeMillis() - imeSeenAt < 600) finish() else onDone("")
+            if (imeUp || android.os.SystemClock.uptimeMillis() - imeClosedAt < 600) finish() else onDone("")
         }
     }
 
