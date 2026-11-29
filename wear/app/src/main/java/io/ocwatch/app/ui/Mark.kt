@@ -1,5 +1,6 @@
 package io.ocwatch.app.ui
 
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -69,11 +70,13 @@ fun MarkScreen(a: MarkArgs) {
     var current by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var box by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     fun done() {
         if (busy || marks.isEmpty()) return
         busy = true
-        store.act("标记") {
+        // Tied to this screen: leaving it cancels the upload, so nothing navigates from under the wearer later.
+        scope.launch {
             try {
                 val bytes = render(a.image, marks.toList())
                 val path = app.api.postBytes("/watch/mark", bytes).let { io.ocwatch.app.net.LenientJson.parseToJsonElement(String(it)) }
@@ -84,6 +87,10 @@ fun MarkScreen(a: MarkArgs) {
                 draft.draft.files.add(path)
                 nav.back()
                 nav.go("compose", draft)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                store.toast(store.describe(e, "标记"))
             } finally {
                 busy = false
             }

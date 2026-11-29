@@ -84,7 +84,7 @@ fun ComposeScreen(args: ComposeArgs) {
     fun send(text: String) {
         if (sending) return
         val body = text.trim()
-        if (body.isEmpty() && d.command == null && d.skills.isEmpty()) return
+        if (body.isEmpty() && d.command == null && d.skills.isEmpty() && d.files.isEmpty()) return
         sending = true
         store.act("发送") {
             try {
@@ -104,7 +104,8 @@ fun ComposeScreen(args: ComposeArgs) {
                     )
                     else -> {
                         for ((skillId, _) in d.skills) store.api.post("/api/experimental/session/$id/skill", jsonOf("id" to skillId))
-                        if (body.isNotEmpty()) store.prompt(id, body, delivery, files, d.agents.toList())
+                        // A picture (or file) alone is a message too: sent with empty text.
+                        if (body.isNotEmpty() || files.isNotEmpty()) store.prompt(id, body, delivery, files, d.agents.toList())
                     }
                 }
                 Haptics.click(ctx)
@@ -118,7 +119,7 @@ fun ComposeScreen(args: ComposeArgs) {
         }
     }
 
-    val canSend = !sending && (d.text.isNotBlank() || d.command != null || d.skills.isNotEmpty())
+    val canSend = !sending && (d.text.isNotBlank() || d.command != null || d.skills.isNotEmpty() || (!d.shell && d.files.isNotEmpty()))
     val prompt = if (d.shell) "命令" else "对 OpenCode 说"
     // One fixed screen: the draft, three actions and Send are all reachable without scrolling.
     Box(Modifier.fillMaxSize().background(T.c.bg)) {

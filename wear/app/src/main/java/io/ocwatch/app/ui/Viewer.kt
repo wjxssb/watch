@@ -173,17 +173,20 @@ fun PagesScreen(a: PagesArgs) {
     }
     Box(Modifier.fillMaxSize()) {
         ZoomableImage(bmp, page, onPage = { turn(it) }, onZoomChanged = { zoomed = it })
-        // Page controls: slim, at the bottom edge, and out of the way while zoomed in.
-        if (!zoomed && a.pages > 1) Row(
+        // Page controls: slim, at the bottom edge, and out of the way while zoomed in. The ✎ is there for every
+        // document, one page or many.
+        if (!zoomed) Row(
             Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xE6151518)),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
         ) {
-            Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = page > 1) { turn(-1) }, contentAlignment = Alignment.Center) {
-                Icon(Ic.Back, "上一页", Modifier.size(14.dp), tint = if (page > 1) T.c.text else T.c.faint)
-            }
-            Text("$page / ${a.pages}", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 4.dp))
-            Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = page < a.pages) { turn(1) }, contentAlignment = Alignment.Center) {
-                Icon(Ic.Forward, "下一页", Modifier.size(14.dp), tint = if (page < a.pages) T.c.text else T.c.faint)
+            if (a.pages > 1) {
+                Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = page > 1) { turn(-1) }, contentAlignment = Alignment.Center) {
+                    Icon(Ic.Back, "上一页", Modifier.size(14.dp), tint = if (page > 1) T.c.text else T.c.faint)
+                }
+                Text("$page / ${a.pages}", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 4.dp))
+                Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = page < a.pages) { turn(1) }, contentAlignment = Alignment.Center) {
+                    Icon(Ic.Forward, "下一页", Modifier.size(14.dp), tint = if (page < a.pages) T.c.text else T.c.faint)
+                }
             }
             Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = bmp != null) {
                 bmp?.let { b -> nav.go("mark", MarkArgs(b, "《${a.path.substringAfterLast('/')}》第 $page 页", app.store.lastSessionId)) }

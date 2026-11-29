@@ -150,34 +150,48 @@ fun FormSheet(form: JsonObject) {
             else -> answers[editing] = text
         }
     }
-    fun visible(f: JsonObject): Boolean {
-        if (f["hidden"].bool) return false
-        // Same rules as the server: an unanswered field satisfies no condition (eq or neq); a multiselect
-        // matches when it contains the value; numbers compare as numbers.
-        fun same(a: Any?, b: Any?): Boolean = when {
-            a is Number && b is Number -> a.toDouble() == b.toDouble()
-            a is Number && b is String -> b.toDoubleOrNull()?.let { a.toDouble() == it } ?: false
-            a is String && b is Number -> a.toDoubleOrNull()?.let { it == b.toDouble() } ?: false
-            else -> a?.toString() == b?.toString()
-        }
-        return f["when"].arr.all { w ->
-            val current = answers[w["key"].text]
-            val unanswered = current == null || (current is String && current.isEmpty()) || (current is List<*> && current.isEmpty())
-            if (unanswered) return@all false
-            val want = w["value"].plain()
-            val eq = if (current is List<*>) current.any { same(it, want) } else same(current, want)
-            if (w["op"].text == "neq") !eq else eq
-        }
+    // The server's rules (core/src/form.ts): a condition on an unanswered field is false for eq and neq alike;
+    // values compare strictly (a multiselect by membership); a field is active when all its conditions hold
+    // against the answers that are actually sent, which only include active fields, so hiding cascades.
+    fun same(a: Any?, b: Any?): Boolean = when {
+        a is Number && b is Number -> a.toDouble() == b.toDouble()
+        a is Boolean || b is Boolean -> a == b
+        a is String && b is String -> a == b
+        else -> false
     }
-    val shown = fields.filter { visible(it) }
-    val missing = shown.filter { it["required"].bool && it["type"].text != "external" }.any { f ->
-        val v = answers[f["key"].text]
+    fun matches(w: JsonObject, value: Any?): Boolean {
+        if (value == null) return false
+        val want = w["value"].plain()
+        val hit = if (value is List<*>) value.any { same(it, want) } else same(value, want)
+        return if (w["op"].text == "neq") !hit else hit
+    }
+    /** What will be sent: active fields only, in order; a hidden field contributes its default. */
+    val reply: Map<String, Any?> = run {
+        val out = LinkedHashMap<String, Any?>()
+        for (f in fields) {
+            val key = f["key"].text
+            if (f["type"].text == "external") { if (answers[key] == true) out[key] = true; continue }
+            val active = f["when"].arr.mapNotNull { it.obj }.all { w -> matches(w, out[w["key"].text]) }
+            if (!active) continue
+            val v = answers[key] ?: if (f["hidden"].bool) f["default"].plain() else null
+            if (v != null) out[key] = v
+        }
+        out
+    }
+    fun active(f: JsonObject): Boolean = f["type"].text == "external" ||
+        f["when"].arr.mapNotNull { it.obj }.all { w -> matches(w, reply[w["key"].text]) }
+    val shown = fields.filter { !it["hidden"].bool && active(it) }
+    val missing = fields.filter { active(it) }.any { f ->
+        val key = f["key"].text
+        if (f["type"].text == "external") return@any reply[key] != true // must be acknowledged
+        if (!f["required"].bool) return@any false
+        val v = reply[key]
         v == null || (v is String && v.isEmpty()) || (v is List<*> && v.isEmpty())
     }
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ListScreen(
             edgeLabel = "提交", edgeIcon = Ic.Send, edgeEnabled = !missing,
-            onEdge = { store.act("提交") { store.replyForm(form, shown.mapNotNull { f -> answers[f["key"].text]?.let { f["key"].text to it } }.toMap()) } },
+            onEdge = { store.act("提交") { store.replyForm(form, reply) } },
             overlay = { Bezel(attention = true) },
         ) { ctx ->
             item {
@@ -198,8 +212,17 @@ fun FormSheet(form: JsonObject) {
                     }
                 }
                 when {
-                    type == "external" -> item(key = "x$key") {
-                        Text(f["url"].text, style = T.t.monoSmall, color = T.c.blue, modifier = morph(ctx.spec).clip(RoundedCornerShape(8.dp)).background(T.c.surface).padding(8.dp))
+                    type == "external" -> {
+                        item(key = "x$key") {
+                            Text(f["url"].text, style = T.t.monoSmall, color = T.c.blue, modifier = morph(ctx.spec).clip(RoundedCornerShape(8.dp)).background(T.c.surface).padding(8.dp))
+                        }
+                        // Done elsewhere (a sign-in page…): the wearer confirms it here, which is what the form needs.
+                        item(key = "xa$key") {
+                            val ok = answers[key] == true
+                            Item(if (ok) "已完成" else "完成后点这里确认", icon = Ic.Check, tint = if (ok) T.c.green else T.c.muted, selected = ok, modifier = morph(ctx.spec)) {
+                                answers[key] = if (ok) null else true
+                            }
+                        }
                     }
                     type == "boolean" -> item(key = "b$key") {
                         Toggle(if (answers[key] == true) "是" else "否", answers[key] == true, morph(ctx.spec)) { answers[key] = it }
