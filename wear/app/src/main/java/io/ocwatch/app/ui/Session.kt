@@ -402,8 +402,9 @@ fun attachmentsOf(j: JsonObject): List<Attachment> = j["files"].arr.mapNotNull {
         mime = mime,
         size = f["size"].long,
         image = image,
-        thumb = if (!image) null else path ?: ref?.let { "gw:/watch/attachment?$it&size=420" } ?: inline,
-        zoom = if (!image) null else path ?: ref?.let { "gw:/watch/attachment?$it&size=1200" } ?: inline,
+        // The bytes kept in the message are what was sent; the original file may have changed since.
+        thumb = if (!image) null else ref?.let { "gw:/watch/attachment?$it&size=420" } ?: path ?: inline,
+        zoom = if (!image) null else ref?.let { "gw:/watch/attachment?$it&size=1200" } ?: path ?: inline,
         path = path,
         ref = ref,
     )
@@ -414,7 +415,10 @@ fun toolFile(e: JsonElement): Attachment {
     val o = e as? JsonObject ?: JsonObject(emptyMap())
     val uri = o["uri"].text
     val mime = o["mime"].text
-    val ref = o["ocw"].obj?.let { "session=${it["session"].text}&message=${it["message"].text}&part=${it["part"].long}&item=${it["item"].long}" }
+    val ref = o["ocw"].obj?.let { r ->
+        val call = r["call"].text
+        "session=${r["session"].text}&message=${r["message"].text}&" + (if (call.isNotEmpty()) "call=${android.net.Uri.encode(call)}" else "part=${r["part"].long}") + "&item=${r["item"].long}"
+    }
     val path = when {
         uri.startsWith("file://") -> android.net.Uri.decode(uri.removePrefix("file://"))
         uri.startsWith("/") -> uri
@@ -438,13 +442,13 @@ fun toolFile(e: JsonElement): Attachment {
 fun openAttachment(app: App, nav: Nav, a: Attachment) {
     when {
         a.image && a.zoom != null -> nav.go("image", a.zoom)
-        a.path != null -> nav.go("open", OpenArgs(a.path))
         a.ref != null -> app.store.act("打开附件") {
-            val q = a.ref.split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
+            val q = a.ref.split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }
             val r = app.api.get("/watch/attachment", q + ("save" to "1"))
             val p = r["path"].text
             if (p.isEmpty()) app.store.toast("打不开这个附件") else nav.go("open", OpenArgs(p))
         }
+        a.path != null -> nav.go("open", OpenArgs(a.path))
         else -> app.store.toast("这个附件没有可打开的内容")
     }
 }

@@ -77,7 +77,9 @@ class Nav(private val controller: NavHostController, private val saved: HashMap<
  */
 internal object NavCodec {
     fun encode(arg: Any?): String? = when (arg) {
-        is String -> "s$arg"
+        // Bounded: saved state travels through a binder transaction; a picture as a data: URI must not ride along.
+        is String -> if (arg.length <= 4096) "s$arg" else null
+        is CodeArgs -> if (arg.code.length <= 16_000) "c" + io.ocwatch.app.net.jsonOf("t" to arg.code, "l" to arg.lang) else null
         is OpenArgs -> "o" + io.ocwatch.app.net.jsonOf("t" to arg.target, "b" to arg.baseDir)
         is TermArgs -> "t" + io.ocwatch.app.net.jsonOf("p" to arg.ptyId, "n" to arg.title, "c" to arg.cols)
         is DocFind -> "f" + io.ocwatch.app.net.jsonOf("p" to arg.path, "d" to arg.digest, "q" to arg.query)
@@ -99,6 +101,7 @@ internal object NavCodec {
             'f' -> DocFind(str("p") ?: return null, str("d") ?: "", str("q") ?: "")
             'd' -> DiffArgs(str("s"), str("r"), str("m") ?: "working")
             'b' -> BrowseArgs(str("p") ?: return null, str("k") == "true")
+            'c' -> CodeArgs(str("t") ?: return null, str("l") ?: "")
             'x' -> TextArgs(str("n") ?: "", str("t") ?: "", str("m") == "true")
             else -> null
         }

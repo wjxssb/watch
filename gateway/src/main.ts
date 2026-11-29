@@ -365,7 +365,8 @@ async function proxyHttp(req: Request, url: URL, server: Server, deviceId: strin
       return new Response(null, { status: res.status, statusText: res.statusText, headers: out })
     }
     // Released however the stream ends: completed, failed, or cancelled by the client.
-    const reader = res.body.getReader()
+    const source = url.pathname === "/api/event" && (res.headers.get("content-type") ?? "").includes("event-stream") ? slimEventStream(res.body) : res.body
+    const reader = source.getReader()
     const body = new ReadableStream<Uint8Array>({
       async pull(c) {
         try {
@@ -495,6 +496,25 @@ function ptyLastUse(pty: any): number | undefined {
   }
 }
 
+/**
+ * Whether the shell is sitting at its own prompt: line editing (readline, zle) puts the terminal in
+ * non-canonical mode and reads every key at once, so typing there always shows in the timestamps. In any
+ * other state (a builtin `read`, hidden password entry, input waiting for a newline) typed text can sit
+ * unread and unrecorded, so such a terminal is never taken as idle. Unknown counts as not at the prompt.
+ */
+async function atPrompt(pty: any): Promise<boolean> {
+  if (!Number.isInteger(pty.pid) || pty.pid <= 1) return false
+  let dev: string
+  try {
+    dev = readlinkSync(`/proc/${pty.pid}/fd/0`)
+  } catch {
+    return false
+  }
+  if (!/^\/dev\/pts\/\d+$/.test(dev)) return false
+  const res = await run(["python3", "-I", "-c", "import os,sys,termios\nfd=os.open(sys.argv[1],os.O_RDONLY|os.O_NOCTTY|os.O_NONBLOCK)\ntry:\n a=termios.tcgetattr(fd)\n print(int(a[3]&termios.ICANON!=0), termios.tcgetattr(fd)[3])\nfinally:\n os.close(fd)", dev], 2000)
+  return res.ok && res.out.trim().startsWith("0")
+}
+
 /** Terminals being closed right now: a connection to one of them is refused until it is gone. */
 const reaping = new Set<string>()
 
@@ -533,8 +553,9 @@ async function reapPtys() {
         log("terminal removed (exited)", { id: p.id, title: p.title })
         continue
       }
-      if (!s.created || limit <= 0 || Date.now() - s.lastActive <= limit || !idle()) continue
+      if (limit <= 0 || Date.now() - s.lastActive <= limit || !idle()) continue
       if ((await ptyBusy(p)) !== false) continue
+      if (!(await atPrompt(p))) continue
       // Decide again with nothing awaited in between, and hold off new connections while it closes.
       if (Date.now() - s.lastActive <= limit || !idle()) continue
       reaping.add(p.id)
@@ -796,6 +817,52 @@ const INLINE_KEEP = 24 * 1024 // base64 characters left in place (small previews
 const MESSAGE_LIST = /^\/api\/session\/(ses_[A-Za-z0-9]+)\/message(?:\/(msg_[A-Za-z0-9]+))?$/
 const ATTACH_DIR = join(process.env.XDG_CACHE_HOME || join(HOME, ".cache"), "opencode-watch", "attachments")
 
+/** Tool result files: each gets a reference (so it can be opened as a file); large ones lose their bytes. */
+function slimToolContent(items: any[], sessionId: string, messageId: string, callId: unknown, part?: number) {
+  items.forEach((c: any, item: number) => {
+    if (c?.type !== "file" || typeof c.uri !== "string" || !c.uri.startsWith("data:")) return
+    c.ocw = typeof callId === "string" && callId ? { session: sessionId, message: messageId, call: callId, item } : { session: sessionId, message: messageId, part, item }
+    c.size = Math.floor(((c.uri.length - c.uri.indexOf(",") - 1) * 3) / 4)
+    if (c.uri.length > INLINE_KEEP) c.uri = ""
+  })
+}
+
+/**
+ * The live event stream gets the same treatment: a tool that just produced a screenshot or a document
+ * sends a reference to the watch, not megabytes of base64. Lines are passed on as soon as they are whole.
+ */
+function slimEventStream(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  let carry = ""
+  const slimLine = (line: string) => {
+    if (line.length <= INLINE_KEEP || !line.startsWith("data:")) return line
+    try {
+      const ev = JSON.parse(line.slice(line[5] === " " ? 6 : 5))
+      const d = ev?.data
+      if (typeof ev?.type === "string" && ev.type.startsWith("session.tool.") && Array.isArray(d?.content)) {
+        slimToolContent(d.content, String(d.sessionID ?? ""), String(d.assistantMessageID ?? ""), d.id)
+        return "data: " + JSON.stringify(ev)
+      }
+    } catch {}
+    return line
+  }
+  return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      carry += decoder.decode(chunk, { stream: true })
+      const cut = carry.lastIndexOf("\n")
+      if (cut < 0) return
+      const whole = carry.slice(0, cut + 1)
+      carry = carry.slice(cut + 1)
+      controller.enqueue(encoder.encode(whole.split("\n").map(slimLine).join("\n")))
+    },
+    flush(controller) {
+      carry += decoder.decode()
+      if (carry) controller.enqueue(encoder.encode(slimLine(carry)))
+    },
+  }))
+}
+
 function slimMessages(body: any, sessionId: string) {
   const list = Array.isArray(body?.data) ? body.data : body?.data && typeof body.data === "object" ? [body.data] : []
   for (const msg of list) {
@@ -804,12 +871,7 @@ function slimMessages(body: any, sessionId: string) {
       msg.content.forEach((p: any, part: number) => {
         const items = p?.type === "tool" ? p.state?.content : undefined
         if (!Array.isArray(items)) return
-        items.forEach((c: any, item: number) => {
-          if (c?.type !== "file" || typeof c.uri !== "string" || !c.uri.startsWith("data:") || c.uri.length <= INLINE_KEEP) return
-          c.size = Math.floor(((c.uri.length - c.uri.indexOf(",") - 1) * 3) / 4)
-          c.uri = ""
-          c.ocw = { session: sessionId, message: msg.id, part, item }
-        })
+        slimToolContent(items, sessionId, msg.id, p.id, part)
       })
       continue
     }
@@ -853,9 +915,11 @@ async function attachment(url: URL): Promise<Response> {
   const index = Number(url.searchParams.get("index") ?? "-1")
   const part = Number(url.searchParams.get("part") ?? "-1")
   const item = Number(url.searchParams.get("item") ?? "-1")
-  const tool = url.searchParams.has("part")
+  const call = url.searchParams.get("call") ?? ""
+  const tool = url.searchParams.has("part") || url.searchParams.has("call")
   if (!/^ses_[A-Za-z0-9]+$/.test(session) || !/^msg_[A-Za-z0-9]+$/.test(message)) return json({ error: "invalid_request" }, 400)
-  if (tool ? !(Number.isInteger(part) && part >= 0 && Number.isInteger(item) && item >= 0) : !(Number.isInteger(index) && index >= 0)) return json({ error: "invalid_request" }, 400)
+  if (call && !/^[A-Za-z0-9_.:-]{1,128}$/.test(call)) return json({ error: "invalid_request" }, 400)
+  if (tool ? !((call || (Number.isInteger(part) && part >= 0)) && Number.isInteger(item) && item >= 0) : !(Number.isInteger(index) && index >= 0)) return json({ error: "invalid_request" }, 400)
   const u = getUpstream()
   const res = await fetch(`http://127.0.0.1:${u.port}/api/session/${session}/message/${message}`, { headers: { authorization: upstreamAuth(u) }, signal: AbortSignal.timeout(20_000) })
   if (!res.ok) return json({ error: "not_found" }, res.status === 404 ? 404 : 502)
@@ -863,7 +927,8 @@ async function attachment(url: URL): Promise<Response> {
   let f: any
   if (tool) {
     // A tool result's file: the same fields as a pasted one, with the bytes in a data: URI.
-    const c = msg?.content?.[part]?.state?.content?.[item]
+    const owner = call && Array.isArray(msg?.content) ? msg.content.find((p: any) => p?.type === "tool" && p.id === call) : msg?.content?.[part]
+    const c = owner?.state?.content?.[item]
     if (c?.type === "file" && typeof c.uri === "string") {
       const m = c.uri.match(/^data:([^;,]*)(;base64)?,/)
       f = m ? { name: c.name, mime: c.mime || m[1], data: m[2] ? c.uri.slice(m[0].length) : Buffer.from(decodeURIComponent(c.uri.slice(m[0].length))).toString("base64") }
@@ -877,14 +942,17 @@ async function attachment(url: URL): Promise<Response> {
   const size = Number(url.searchParams.get("size") ?? "0")
   if (size > 0 && mime.startsWith("image/")) {
     const px = Math.min(1600, Math.max(64, size))
-    if (sourcePath && existsSync(sourcePath)) return thumbnail({ path: sourcePath }, px)
+    // The bytes kept in the message are what was sent; the original file may have changed or gone since.
     if (bytes) return thumbnail({ bytes }, px)
+    if (sourcePath && existsSync(sourcePath)) return thumbnail({ path: sourcePath }, px)
     return json({ error: "not_found" }, 404)
   }
   if (url.searchParams.get("save") === "1") {
     // A document is opened by path on the watch (pages rendered by the workbench), so give it one.
-    if (sourcePath && existsSync(sourcePath)) return json({ path: sourcePath, name: f.name, mime })
-    if (!bytes) return json({ error: "not_found" }, 404)
+    if (!bytes) {
+      if (sourcePath && existsSync(sourcePath)) return json({ path: sourcePath, name: f.name, mime })
+      return json({ error: "not_found" }, 404)
+    }
     const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 24)
     const base = String(f.name ?? "").replace(/[^\p{L}\p{N}._-]+/gu, "_").replace(/^\.+/, "").slice(0, 60)
     const ext = extname(base) || EXT_BY_MIME[mime] || ""
