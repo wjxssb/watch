@@ -1071,7 +1071,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     val step = 46f
                     var lastTapAt = 0L
                     var lastTapPos = Offset.Zero
+                    // At most one click waits (to tell it from a double-tap); a new tap elsewhere sends it at once.
                     var pendingClick: kotlinx.coroutines.Job? = null
+                    var pendingSend: (() -> Unit)? = null
                     val edge = 24.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -1097,7 +1099,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                             if (pressed.size > 1 && !held) {
                                 // Moving the view: a click still waiting (from a tap just before) is dropped, not sent to
                                 // whatever ends up under that spot.
-                                if (!multi) { pendingClick?.cancel(); pendingClick = null; lastTapAt = 0L }
+                                if (!multi) { pendingClick?.cancel(); pendingClick = null; pendingSend = null; lastTapAt = 0L }
                                 multi = true
                                 val z = event.calculateZoom()
                                 val c = event.calculateCentroid(useCurrent = true)
@@ -1108,7 +1110,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                 val ch = pressed[0]
                                 val d = ch.position - ch.previousPosition
                                 travel += d
-                                if (!moved && travel.getDistance() > slop) { moved = true; if (!held) { pendingClick?.cancel(); pendingClick = null; lastTapAt = 0L } }
+                                if (!moved && travel.getDistance() > slop) { moved = true; if (!held) { pendingClick?.cancel(); pendingClick = null; pendingSend = null; lastTapAt = 0L } }
                                 if (held) {
                                     // Drawing the drag's way, a point every few pixels (the program gets all of them at the end).
                                     if (path.isEmpty() || (ch.position - path.last()).getDistance() > 6f) { path.add(ch.position); if (path.size <= 400) dragPath = path.toList() }
@@ -1152,7 +1154,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                         // A tap: wait a moment for a second one (double-tap zooms), else it is a click.
                         val now = android.os.SystemClock.uptimeMillis()
                         if (now - lastTapAt < 300 && (down.position - lastTapPos).getDistance() < slop * 4) {
-                            pendingClick?.cancel(); lastTapAt = 0L
+                            pendingClick?.cancel(); pendingClick = null; pendingSend = null; lastTapAt = 0L
                             Haptics.tick(ctx)
                             if (zoom > 1.01f) { zoom = 1f; pan = Offset.Zero } else zoomAt(down.position, 2.5f)
                         } else {
@@ -1160,10 +1162,15 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                             val p = down.position
                             // Where on the window was tapped is decided now, at the tap (the view may move meanwhile).
                             val f = startF
+                            // A click still waiting from a tap elsewhere was a click: it goes now, so none is ever
+                            // left where a pan or pinch could not cancel it.
+                            pendingClick?.cancel(); pendingSend?.invoke()
+                            val send = { Haptics.tick(ctx); lastTap = p; pointer("click", f, mapOf("button" to 1, "clicks" to 1, "take" to true)); Unit }
+                            pendingSend = send
                             pendingClick = scope.launch {
                                 delay(300)
-                                Haptics.tick(ctx); lastTap = p
-                                pointer("click", f, mapOf("button" to 1, "clicks" to 1, "take" to true))
+                                pendingSend = null
+                                send()
                             }
                         }
                     }
