@@ -250,7 +250,9 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             video.reset()
             main.post {
                 if (closed || !alive) return@post
-                connected = true; everOpen = true; failures = 0
+                // The count of failures goes back to zero only once a picture came through again (below): a connection
+                // that opens and fails again and again still ends in still pictures.
+                connected = true; everOpen = true
                 if (linkDown) { linkDown = false; if (videoError == LINK_DOWN) videoError = null }
                 if (!dark && hasSurface) videoRequest?.let { webSocket.send(it) }
                 if (audioOn) webSocket.send("""{"audio":true}""")
@@ -387,7 +389,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                         runCatching { mc.releaseOutputBuffer(index, info.size > 0) }
                         if (!firstOut && info.size > 0) {
                             firstOut = true
-                            main.post { if (!closed) shown = meta }
+                            main.post { if (!closed) { shown = meta; failures = 0 } }
                         }
                     }
                     override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {

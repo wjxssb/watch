@@ -358,8 +358,8 @@ export class Live {
       try {
         const { reply } = await feedCall({ op: "cards", ...(since !== undefined ? { since, wait: 20 } : {}) }, 30_000)
         if (this.ended) return
-        failures = 0
         if (reply?.ok === false) throw new Error(String(reply.error ?? "feed"))
+        failures = 0
         since = Number(reply.stamp) || since
         if (Array.isArray(reply.screen)) this.screen = [Number(reply.screen[0]) || 0, Number(reply.screen[1]) || 0]
         if (!Array.isArray(reply.cards)) continue // unchanged
