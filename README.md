@@ -66,6 +66,12 @@ source ~/opencode-watch/env.sh
 cd ~/opencode-watch/tsnode && gomobile bind -target=android/arm,android/arm64,android/amd64 -androidapi 30 -ldflags="-s -w" -o ../wear/app/libs/tsnode.aar .
 ```
 
+游戏串流用的 Moonlight 核心（moonlight-common-c 与预编译的 Opus/OpenSSL，GPL-3.0）不放进仓库，首次编译前取一次：
+
+```bash
+~/opencode-watch/scripts/fetch-moonlight.sh
+```
+
 编手表应用（发布版，每种 CPU 一个约 22 MB 的安装包）：
 
 ```bash
@@ -134,6 +140,24 @@ cd ~/opencode-watch/wear && ./gradlew :app:assembleRelease
 X 显示）截取并编码，声音取自代理 Chrome 播放进去的私有音频图（没有任何设备，电脑上听不到）。代理 Chrome
 需要知道往哪个静音输出播放：OpenCode 配置里 `web` 的 `BROWSER_AGENT_CHROME_ENV` 要含 `"PULSE_SINK": "auto_null"`
 （该私有音频图没有“默认输出”，不指定时 Chrome 的声音无处可去）；改后代理 Chrome 下次启动生效。
+
+## 游戏与整个桌面（Sunshine + Moonlight）
+
+工作台 → 应用里，游戏（GTA V、Forza Horizon 6）和「桌面」以海报显示在最前面，点开就玩。电脑上跑 Sunshine
+（`~/.config/sunshine`：用核显 AMD VCN 截屏并硬件编码，N 卡不参与；网页界面只在本机），手表内置 Moonlight 协议
+（`com.limelight.*`，来自 moonlight-android）。画面在电脑的 GPU 上缩到手表要的大小（游戏 640×360 或 960×540、
+桌面 1920×1080），电脑本身的 4K 不变。全部流量走应用内的 Tailscale 中转（`tsnode/forward.go`，Sunshine 的端口映射到
+手表的 127.0.0.1）：在家直连局域网，外面也能玩。配对自动完成：网关在 Sunshine 里替手表输入 PIN（`gateway/src/game.ts`）。
+
+- 要 N 卡的游戏（经 `scripts/game-launch.sh` 和 `gpu-mode`）：显卡在跑本地模型时，第一次点只提示，再点一次才切换；
+  电脑上的启动脚本只认手表 60 秒内针对这个游戏的确认，用一次就作废。
+- 手柄、键盘、鼠标配对到手表后原样传给电脑（Sunshine 建虚拟 Xbox 手柄）；手柄只用于游戏。按住 Start+Select、
+  按两次返回键或点屏幕上的「退出」离开。
+- 桌面：一指点击 / 长按右键 / 拖动；双指、Ctrl+滚轮、Ctrl+拖动、表圈在手表上缩放和移动画面；手表键盘输入文字。
+- 手表自身的界面也能用手柄（摇杆、十字键移动，A 确定，B 返回）和键盘操作。
+- 应用列表只显示保留的应用（默认：游戏、Claude、Chrome、微信、QQ 音乐），+ 里添加，长按移除。
+
+本仓库因内含 moonlight-android 的代码而以 GPL-3.0 发布（`LICENSE`）。
 
 ## 已知边界
 
