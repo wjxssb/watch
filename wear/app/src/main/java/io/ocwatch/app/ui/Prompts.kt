@@ -88,7 +88,7 @@ fun PermissionSheet(req: JsonObject) {
                 item { Item("允许一次", icon = Ic.Check, tint = T.c.green, modifier = morph(lc.spec)) { store.act("允许") { store.replyPermission(req, "once") } } }
                 item { Item("始终允许", sub = req["save"].arr.joinToString(", ") { it.text }.ifEmpty { "同类操作以后不再询问" }, icon = Ic.Check, tint = T.c.green, modifier = morph(lc.spec)) { store.act("允许") { store.replyPermission(req, "always") } } }
                 item { Item("拒绝", icon = Ic.Close, tint = T.c.red, modifier = morph(lc.spec)) { store.act("拒绝") { store.replyPermission(req, "reject") } } }
-                item { Item("拒绝并说明原因", sub = "告诉它该怎么做", icon = Ic.Mic, tint = T.c.red, modifier = morph(lc.spec)) { reject("告诉它该怎么做", null) } }
+                item { Item("拒绝并说明原因", sub = "告诉它该怎么做", icon = Ic.Keyboard, tint = T.c.red, modifier = morph(lc.spec)) { reject("告诉它该怎么做", null) } }
                 item { Item("返回", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { more = false } }
             }
         }
@@ -208,7 +208,7 @@ fun FormSheet(form: JsonObject) {
                             Item(custom[i], selected = true, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) { answers[key] = picked - custom[i] }
                         }
                         if (f["custom"].bool || options.isEmpty()) item(key = "ma$key") {
-                            Item("添加其他…", icon = Ic.Mic, tint = T.c.muted, modifier = morph(ctx.spec)) { editing = key; input(f["title"].text.ifEmpty { "输入" }, null) }
+                            Item("添加其他…", icon = Ic.Keyboard, tint = T.c.muted, modifier = morph(ctx.spec)) { editing = key; input(f["title"].text.ifEmpty { "输入" }, null) }
                         }
                     }
                     options.isNotEmpty() -> {
@@ -220,13 +220,13 @@ fun FormSheet(form: JsonObject) {
                         if (f["custom"].bool) item(key = "c$key") {
                             val cur = answers[key]?.toString().orEmpty()
                             val isCustom = cur.isNotEmpty() && options.none { it["value"].text == cur }
-                            Item(if (isCustom) cur else "其他…", icon = Ic.Mic, tint = T.c.muted, selected = isCustom, modifier = morph(ctx.spec)) { editing = key; input(f["title"].text.ifEmpty { "输入" }, null) }
+                            Item(if (isCustom) cur else "其他…", icon = Ic.Keyboard, tint = T.c.muted, selected = isCustom, modifier = morph(ctx.spec)) { editing = key; input(f["title"].text.ifEmpty { "输入" }, null) }
                         }
                     }
                     else -> item(key = "i$key") {
                         val cur = answers[key]?.toString().orEmpty()
                         Item(
-                            cur.ifEmpty { f["placeholder"].text.ifEmpty { "点按输入" } }, icon = if (type == "string") Ic.Mic else Ic.Keyboard,
+                            cur.ifEmpty { f["placeholder"].text.ifEmpty { "点按输入" } }, icon = Ic.Keyboard,
                             titleColor = if (cur.isEmpty()) T.c.muted else T.c.text, maxTitleLines = 6, modifier = morph(ctx.spec),
                         ) { editing = key; input(f["title"].text.ifEmpty { "输入" }, cur) }
                     }

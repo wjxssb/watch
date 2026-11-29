@@ -122,7 +122,10 @@ fun ComposeScreen(args: ComposeArgs) {
     val prompt = if (d.shell) "命令" else "对 OpenCode 说"
     // One fixed screen: the draft, three actions and Send are all reachable without scrolling.
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
-        Column(Modifier.fillMaxSize().padding(top = 27.dp, start = 20.dp, end = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            Modifier.fillMaxSize().padding(top = 26.dp, bottom = 44.dp, start = 20.dp, end = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+        ) {
             // The draft itself is the input control: tapping it opens voice/keyboard, so there is no separate button for that.
             Box(
                 Modifier.fillMaxWidth().height(62.dp).clip(RoundedCornerShape(20.dp)).background(T.c.surfaceHi)
@@ -131,10 +134,10 @@ fun ComposeScreen(args: ComposeArgs) {
                 Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 30.dp, top = 7.dp, bottom = 7.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
                     val tags = listOfNotNull(d.command?.let { "/$it" }) + d.files.map { "@" + it.substringAfterLast('/') } + d.agents.map { "@$it" } + d.skills.map { it.second }
                     if (tags.isNotEmpty()) Text(tags.joinToString("  "), style = T.t.tiny, color = T.c.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (d.text.isEmpty()) Text(if (d.shell) "点按输入命令" else "点按说话或输入", style = T.t.body, color = T.c.muted)
+                    if (d.text.isEmpty()) Text(if (d.shell) "点按输入命令" else "点按输入", style = T.t.body, color = T.c.muted)
                     else Text((if (d.shell) "$ " else "") + d.text, style = if (d.shell) T.t.mono else T.t.body, color = T.c.text)
                 }
-                Icon(if (d.shell) Ic.Prompt else Ic.Mic, null, Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 9.dp).size(16.dp), tint = T.c.accent)
+                Icon(if (d.shell) Ic.Prompt else Ic.Keyboard, null, Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 9.dp).size(16.dp), tint = T.c.accent)
             }
             Spacer(Modifier.height(7.dp))
             // Labelled chips rather than discs with captions: the same meaning in half the height, so nothing
@@ -152,19 +155,11 @@ fun ComposeScreen(args: ComposeArgs) {
             }
             if (hint.isNotEmpty()) Text(hint, style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
         }
-        // Disabled (nothing to send) reads as a clear grey button with light text, never dark text on a dark fill.
-        val fg = if (canSend) T.c.onAccent else T.c.muted
-        EdgeButton(
-            onClick = { send(d.text) }, enabled = canSend, buttonSize = EdgeButtonSize.Small, modifier = Modifier.align(Alignment.BottomCenter),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = T.c.accent, contentColor = T.c.onAccent,
-                disabledContainerColor = T.c.surfaceHi, disabledContentColor = T.c.muted,
-            ),
-        ) {
-            Icon(if (d.shell) Ic.Prompt else Ic.Send, null, Modifier.size(18.dp), tint = fg)
-            Spacer(Modifier.width(4.dp))
-            Text(if (sending) "发送中" else if (d.shell) "运行" else if (busy && d.delivery == "queue") "排队" else "发送", style = T.t.small.copy(fontWeight = FontWeight.Bold), color = fg)
-        }
+        // Always there on this screen; grey (and inert) until there is something to send.
+        FloatingAction(
+            if (sending) "发送中" else if (d.shell) "运行" else if (busy && d.delivery == "queue") "排队" else "发送",
+            if (d.shell) Ic.Prompt else Ic.Send, enabled = canSend,
+        ) { send(d.text) }
     }
 }
 

@@ -75,8 +75,13 @@ class App : Application() {
     }
 
     /** Nothing running, nothing waiting for an answer, nothing just sent, and the last refresh was complete. */
-    fun quiet() = store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty() && !store.stateUnknown() &&
-        System.currentTimeMillis() - store.lastActionAt > 120_000
+    fun quiet(): Boolean {
+        if (System.currentTimeMillis() - store.lastActionAt <= 120_000) return false
+        // Not read completely: busy for up to ten minutes; after that what is held is stale (the PC cannot be
+        // reached) and must not keep the watch connected for ever.
+        if (store.refreshIncomplete) return !store.stateUnknown()
+        return store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty()
+    }
 
     /** Idle and away: close the event stream, stop the Tailscale node and give back the Wi-Fi request. */
     private fun pauseLink() {

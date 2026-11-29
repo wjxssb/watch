@@ -207,7 +207,7 @@ fun ToolScreen(p: Part) {
                 sub = listOf(p.name, when (p.status) { "completed" -> "完成"; "error" -> "失败"; "running" -> "运行中"; else -> "准备中" }, if (secs > 0) String.format("%.1f 秒", secs) else "").filter { it.isNotEmpty() }.joinToString(" · "),
             )
         }
-        if (p.status == "error" && p.error.isNotEmpty()) item { ErrorCard(p.error) }
+        if (p.status == "error" && p.error.isNotEmpty()) item { ErrorCard(p.error, full = true) }
         // Input: the fields that matter get their own blocks; the rest is listed compactly.
         val command = input["command"].text
         if (command.isNotEmpty()) item { CodeBlock("$ $command") }

@@ -1,6 +1,9 @@
 package io.ocwatch.app.ui
 
-import android.app.RemoteInput
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.toArgb
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -80,8 +83,6 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
-import androidx.wear.input.RemoteInputIntentHelper
-import androidx.wear.input.wearableExtender
 import kotlinx.coroutines.delay
 
 // ------------------------------------------------------------------- haptics
@@ -207,26 +208,20 @@ fun ListScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) { content(ctx) }
         }
-        if (onEdge != null) {
-            ScreenScaffold(
-                scrollState = state,
-                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 26.dp),
-                edgeButton = {
-                    EdgeButton(
-                        onClick = onEdge, enabled = edgeEnabled, buttonSize = EdgeButtonSize.Small,
-                        colors = ButtonDefaults.buttonColors(containerColor = T.c.accent, contentColor = T.c.onAccent),
-                    ) {
-                        if (edgeIcon != null) Icon(edgeIcon, null, Modifier.size(18.dp), tint = T.c.onAccent)
-                        if (edgeIcon != null && edgeLabel != null) Spacer(Modifier.width(4.dp))
-                        if (edgeLabel != null) Text(edgeLabel, style = T.t.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = T.c.onAccent, maxLines = 1)
-                    }
-                },
-            ) { padding -> body(padding) }
-        } else {
-            ScreenScaffold(scrollState = state, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 26.dp)) { padding -> body(padding) }
-        }
+        // The main action floats as a capsule over the end of the list (room is left for it below the last row).
+        ScreenScaffold(
+            scrollState = state,
+            contentPadding = PaddingValues(start = 11.dp, end = 11.dp, top = 26.dp, bottom = if (onEdge != null) 46.dp else 26.dp),
+        ) { padding -> body(padding) }
         TopFade()
-        if (onEdge == null) BottomFade()
+        BottomFade()
+        if (onEdge != null) {
+            // "At the end" = the last row is on screen (the curved list can report room to scroll even then).
+            val atEnd by remember(state) {
+                derivedStateOf { state.layoutInfo.visibleItems.lastOrNull()?.index?.let { it >= state.layoutInfo.totalItemsCount - 1 } ?: true }
+            }
+            FloatingAction(edgeLabel ?: "", edgeIcon, visible = atEnd, enabled = edgeEnabled, onClick = onEdge)
+        }
         overlay()
     }
 }
@@ -393,6 +388,47 @@ fun Tag(text: String, color: Color = T.c.muted, modifier: Modifier = Modifier) {
     )
 }
 
+/**
+ * A screen's main action: a capsule floating just above the bottom of the dial, sliding in from below when
+ * it is wanted (at the end of a list) and away when it is not. Replaces the half-moon edge button.
+ */
+@Composable
+fun BoxScope.FloatingAction(
+    label: String,
+    icon: ImageVector?,
+    visible: Boolean = true,
+    enabled: Boolean = true,
+    container: Color = T.c.accent,
+    content: Color = T.c.onAccent,
+    onClick: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        // Close to the edge and slim, so the screen does not look bottom-heavy; narrow enough for the curve there.
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+        enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
+        exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut(),
+    ) {
+        val fg = if (enabled) content else T.c.muted
+        Row(
+            Modifier.height(30.dp).widthIn(min = 70.dp, max = 96.dp)
+                .shadow(6.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                .clip(CircleShape).background(if (enabled) container else T.c.surfaceHi)
+                .clickable(enabled = enabled) { Haptics.click(ctx); onClick() }
+                .padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            if (icon != null) {
+                Icon(icon, null, Modifier.size(14.dp), tint = fg)
+                if (label.isNotEmpty()) Spacer(Modifier.width(5.dp))
+            }
+            if (label.isNotEmpty()) Text(label, style = T.t.tiny.copy(fontSize = T.t.small.fontSize, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = fg, maxLines = 1)
+        }
+    }
+}
+
 @Composable
 fun RoundAction(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 40.dp, container: Color = T.c.surfaceHi, tint: Color = T.c.text, label: String? = null, onClick: () -> Unit) {
     val ctx = LocalContext.current
@@ -491,18 +527,17 @@ fun rememberTextInput(onText: (String) -> Unit): (label: String, initial: String
     var pending by remember { mutableStateOf(onText) }
     pending = onText
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val text = result.data?.let { RemoteInput.getResultsFromIntent(it)?.getCharSequence("text")?.toString() }
+        val text = result.data?.getStringExtra(io.ocwatch.app.TextEntryActivity.EXTRA_TEXT)
         if (!text.isNullOrBlank()) pending(text.trim())
     }
-    return { label, _ ->
-        val input = RemoteInput.Builder("text").setLabel(label)
-            .wearableExtender {
-                // Only voice and keyboard: emoji are already reachable from the keyboard itself.
-                setEmojisAllowed(false)
-                setInputActionType(EditorInfo.IME_ACTION_SEND)
-            }.build()
-        val intent: Intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
-        RemoteInputIntentHelper.putRemoteInputsExtra(intent, listOf(input))
+    val context = LocalContext.current
+    val accent = T.c.accent.toArgb()
+    // Straight to the keyboard (which has its own voice key); no separate microphone that may not work.
+    return { label, initial ->
+        val intent = Intent(context, io.ocwatch.app.TextEntryActivity::class.java)
+            .putExtra(io.ocwatch.app.TextEntryActivity.EXTRA_LABEL, label)
+            .putExtra(io.ocwatch.app.TextEntryActivity.EXTRA_INITIAL, initial ?: "")
+            .putExtra(io.ocwatch.app.TextEntryActivity.EXTRA_ACCENT, accent)
         runCatching { launcher.launch(intent) }
     }
 }

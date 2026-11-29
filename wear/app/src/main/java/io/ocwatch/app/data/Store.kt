@@ -181,6 +181,9 @@ class Store(val api: Api, val link: Link) {
                 }
                 conn = if (conn == Conn.Online) Conn.Online else Conn.Connecting
                 refreshIncomplete = true
+                // A new connection: whatever the previous one was still reading must not commit.
+                generation++
+                stateRetry?.cancel()
                 try {
                     val status = api.get("/watch/status")
                     hostName = status["host"].text
@@ -263,6 +266,9 @@ class Store(val api: Api, val link: Link) {
     /** Counts live events that change what is running or waiting; a snapshot read across one is stale. */
     @Volatile private var stateEvents = 0L
 
+    /** One number per stream connection; a snapshot or retry of an earlier one never commits. */
+    @Volatile private var generation = 0L
+
     suspend fun refreshAll() {
         refreshSessions()
         refreshState()
@@ -277,23 +283,33 @@ class Store(val api: Api, val link: Link) {
      */
     suspend fun refreshState() {
         val seenEvents = stateEvents
+        val gen = generation
         var failed = false
         val active = runCatching { api.get("/api/session/active")["data"] as? JsonObject ?: throw IllegalStateException("bad active list") }
             .onFailure { failed = true }.getOrNull()
+        // A request the watch cannot show or answer is not a request: the read is treated as failed.
+        fun usable(o: JsonObject) = o["id"].text.isNotEmpty() && o["sessionID"].text.isNotEmpty()
         // Lists must really be lists: a reply of another shape is a failed read, not "nothing waiting".
         suspend fun list(path: String, dir: String?): List<JsonObject> {
             val data = api.data(path, api.loc(dir)) as? kotlinx.serialization.json.JsonArray ?: throw IllegalStateException("bad list: $path")
-            return data.map { it as? JsonObject ?: throw IllegalStateException("bad item: $path") }
+            return data.map { (it as? JsonObject)?.takeIf { o -> usable(o) } ?: throw IllegalStateException("bad item: $path") }
         }
         // Something changed live while the snapshot was read: the stream already has it right, the snapshot
         // may not. Leave the collections to the events and read again shortly.
-        fun overtaken() = stateEvents != seenEvents
+        fun overtaken() = stateEvents != seenEvents || generation != gen
         if (active != null && !overtaken()) {
             busy.clear()
             active.forEach { (id, v) -> busy[id] = v["type"].text.ifEmpty { v["status"].text.ifEmpty { "busy" } } }
         }
-        // Pending requests are listed per project directory: ask for every directory in use.
-        val dirs = (listOf<String?>(null) + sessions.map { it.directory }.filter { it.isNotEmpty() }.distinct().take(10))
+        // Pending requests are listed per project location. A request needs a running session, so it can only be
+        // in a location the server has loaded: that list is the complete inventory. Without it (or past the
+        // bound), fall back to the sessions' directories and count the read as incomplete.
+        val loaded = runCatching {
+            (api.get("/api/debug/location") as? kotlinx.serialization.json.JsonArray ?: throw IllegalStateException("bad locations"))
+                .mapNotNull { (it as? JsonObject)?.get("directory").text.ifEmpty { null } }
+        }.getOrNull()
+        if (loaded == null || loaded.size > 24) failed = true
+        val dirs: List<String?> = listOf<String?>(null) + (loaded?.take(24) ?: sessions.map { it.directory }.filter { it.isNotEmpty() }).distinct()
         val perms = ArrayList<JsonObject>()
         val fms = ArrayList<JsonObject>()
         val failedDirs = HashSet<String?>()
@@ -328,10 +344,11 @@ class Store(val api: Api, val link: Link) {
     private fun scheduleStateRetry() {
         if (stateRetry?.isActive == true) return
         val connection = eventJob
+        val gen = generation
         stateRetry = scope.launch {
             var wait = 5_000L
             // Fenced to this connection: a reconnect takes its own snapshot and this loop ends.
-            while (refreshIncomplete && eventJob === connection && connection?.isActive == true) {
+            while (refreshIncomplete && generation == gen && eventJob === connection && connection?.isActive == true) {
                 delay(wait)
                 runCatching { refreshState() }
                 wait = (wait * 2).coerceAtMost(60_000L)
@@ -525,8 +542,9 @@ class Store(val api: Api, val link: Link) {
         val type = ev["type"].text
         val d = ev["data"].obj ?: return
         val sid = d["sessionID"].text
+        // Everything below that changes `busy`, `permissions` or `forms` (keep in step with the handlers).
         if (type.startsWith("permission.") || type.startsWith("form.") || type.startsWith("session.execution.") ||
-            type == "session.status" || type == "session.idle"
+            type.startsWith("session.step.") || type == "session.status" || type == "session.idle"
         ) stateEvents++
         when {
             type.startsWith("session.text.") || type.startsWith("session.reasoning.") -> {

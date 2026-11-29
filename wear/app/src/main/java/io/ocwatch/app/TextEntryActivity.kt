@@ -1,0 +1,154 @@
+package io.ocwatch.app
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/**
+ * Text entry that goes straight to the watch's keyboard. The system input sheet offers its own microphone
+ * first, which does not work on every watch; the keyboard has its own voice key, so nothing is lost.
+ *
+ * Shows the label, the text being written and a confirm button; the keyboard opens at once, and its
+ * "done"/"send" key confirms. Result: extra "text".
+ */
+class TextEntryActivity : Activity() {
+    private lateinit var field: EditText
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        val dp = { v: Float -> TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics).toInt() }
+        val accent = intent.getIntExtra(EXTRA_ACCENT, 0xFFFAB283.toInt())
+
+        val title = TextView(this).apply {
+            text = intent.getStringExtra(EXTRA_LABEL) ?: ""
+            setTextColor(0xFF9A9AA3.toInt())
+            textSize = 12f
+            gravity = Gravity.CENTER
+        }
+        field = EditText(this).apply {
+            setText(intent.getStringExtra(EXTRA_INITIAL) ?: "")
+            setSelection(text.length)
+            hint = "输入文字"
+            setHintTextColor(0xFF63636C.toInt())
+            setTextColor(0xFFEDEDED.toInt())
+            textSize = 15f
+            // One logical line that wraps: the keyboard's action key confirms instead of inserting a newline.
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+            setHorizontallyScrolling(false)
+            maxLines = 5
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            background = GradientDrawable().apply { setColor(0xFF1E1E23.toInt()); cornerRadius = dp(18f).toFloat() }
+            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
+            setOnEditorActionListener { _, action, event ->
+                if (action == EditorInfo.IME_ACTION_DONE || action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_ACTION_GO ||
+                    (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+                ) {
+                    // The watch keyboard sends "done" first and commits its text right after: let it land.
+                    postDelayed({ finishWithText() }, 150); true
+                } else false
+            }
+        }
+        val ok = TextView(this).apply {
+            text = "完成"
+            setTextColor(0xFF2A1607.toInt())
+            textSize = 14f
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply { setColor(accent); cornerRadius = dp(20f).toFloat() }
+            setPadding(dp(22f), dp(8f), dp(22f), dp(8f))
+            setOnClickListener { finishWithText() }
+        }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(26f), dp(30f), dp(26f), dp(20f))
+            addView(title, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6f) })
+            addView(field, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(ok, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10f) })
+        }
+        setContentView(FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        })
+        field.requestFocus()
+        // On a watch, the keyboard's ✓ (and closing it) reaches this screen as "back". Back while the keyboard
+        // was just showing means "done": the text goes back. Back with no keyboard up leaves without it.
+        window.decorView.setOnApplyWindowInsetsListener { v, insets ->
+            if (insets.isVisible(android.view.WindowInsets.Type.ime())) imeSeenAt = System.currentTimeMillis()
+            v.onApplyWindowInsets(insets)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { onBack() }
+        }
+    }
+
+    private var imeSeenAt = 0L
+    private var lostFocus = false
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) lostFocus = true
+        else if (lostFocus) { lostFocus = false; imeSeenAt = System.currentTimeMillis() }
+    }
+
+    private fun onBack() {
+        // Same as "done": the text may still be on its way from the keyboard.
+        field.postDelayed({ onBackNow() }, 150)
+    }
+
+    private fun onBackNow() {
+        // The watch keyboard is a full-screen window over this one: while it is up this screen has no focus, and
+        // a back that arrives just as focus returns is the keyboard closing with ✓.
+        val keyboardJustClosed = !hasWindowFocus() || System.currentTimeMillis() - imeSeenAt < 1500 || isKeyboardUp()
+        if (done) return
+        if (keyboardJustClosed && field.text.isNotBlank()) finishWithText() else { done = true; setResult(RESULT_CANCELED); finish() }
+    }
+
+    private fun isKeyboardUp(): Boolean = window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
+
+    @Deprecated("Back on older systems")
+    override fun onBackPressed() = onBack()
+
+    override fun onResume() {
+        super.onResume()
+        // Open the keyboard at once; tapping the field reopens it if it was put away.
+        field.post { showKeyboard(field) }
+    }
+
+    private fun showKeyboard(v: View) {
+        v.requestFocus()
+        getSystemService(InputMethodManager::class.java)?.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+
+    private var done = false
+
+    private fun finishWithText() {
+        if (done) return
+        done = true
+        val text = field.text.toString().trim()
+        setResult(if (text.isEmpty()) RESULT_CANCELED else RESULT_OK, Intent().putExtra(EXTRA_TEXT, text))
+        finish()
+    }
+
+    companion object {
+        const val EXTRA_LABEL = "label"
+        const val EXTRA_INITIAL = "initial"
+        const val EXTRA_ACCENT = "accent"
+        const val EXTRA_TEXT = "text"
+    }
+}

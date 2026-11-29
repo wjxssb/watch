@@ -303,7 +303,7 @@ fun DocScreen(d: JsonObject) {
                 RoundAction(Ic.Search, size = 34.dp, label = "查找") { find("在文档里找", null) }
                 RoundAction(Ic.Forward, size = 34.dp, label = if (slides) "跳到" else "跳页") { jump("页码 1–$pages", null) }
                 RoundAction(Ic.Text, size = 34.dp, label = "文字") { nav.go("docText", DocFind(path, digest, pages.toString())) }
-                RoundAction(Ic.Mic, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) {
+                RoundAction(Ic.Chat, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) {
                     val a = ComposeArgs(null)
                     a.draft.files.add(path)
                     a.draft.directory = path.substringBeforeLast('/')
@@ -434,7 +434,7 @@ private fun WbTextScreen(d: JsonObject) {
     val blocks = remember(text, markdown) { if (markdown) markdownBlocks(text) else emptyList() }
     val chunks = remember(text, markdown) { if (markdown) emptyList() else text.lines().chunked(12).map { it.joinToString("\n") } }
     androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { t -> openLink(app, nav, t, dir) }) {
-        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Mic, onEdge = {
+        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = {
             val a = ComposeArgs(null)
             a.draft.files.add(path); a.draft.directory = dir
             nav.go("compose", a)
@@ -819,7 +819,7 @@ fun WebReaderScreen(url: String) {
                 item {
                     Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         RoundAction(Ic.Globe, size = 34.dp, label = "实时页面") { nav.go("web", url) }
-                        RoundAction(Ic.Mic, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", ComposeArgs(null, initial = "看一下这个网页：$url\n")) }
+                        RoundAction(Ic.Chat, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", ComposeArgs(null, initial = "看一下这个网页：$url\n")) }
                     }
                 }
                 markdownItems("w", blocks, ctx)

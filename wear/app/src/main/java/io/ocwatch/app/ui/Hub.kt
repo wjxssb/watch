@@ -578,7 +578,7 @@ fun FileScreen(path: String) {
     Loaded("file$path", path.substringAfterLast('/'), load = { store.api.get("/api/fs/preview", mapOf("path" to path)).obj ?: JsonObject(emptyMap()) }) { f, _ ->
         val content = f["content"].text
         val md = path.endsWith(".md", true)
-        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Mic, onEdge = {
+        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = {
             val args = ComposeArgs(null)
             args.draft.files.add(path)
             args.draft.directory = path.substringBeforeLast('/')

@@ -254,23 +254,9 @@ fun SessionScreen(sessionId: String) {
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ScreenScaffold(
             scrollState = state,
-            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 30.dp),
+            // Room below the footer for the floating Reply/Stop capsule.
+            contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = 30.dp, bottom = 46.dp),
             timeText = {},
-            edgeButton = {
-                EdgeButton(
-                    onClick = {
-                        Haptics.click(ctx)
-                        if (busy) store.act("停止") { store.interrupt(sessionId) } else nav.go("compose", ComposeArgs(sessionId))
-                    },
-                    buttonSize = EdgeButtonSize.Small,
-                    colors = if (busy) ButtonDefaults.buttonColors(containerColor = T.c.red, contentColor = Color(0xFF2A0B0E))
-                    else ButtonDefaults.buttonColors(containerColor = T.c.accent, contentColor = T.c.onAccent),
-                ) {
-                    Icon(if (busy) Ic.Stop else Ic.Mic, null, Modifier.size(18.dp), tint = if (busy) Color(0xFF2A0B0E) else T.c.onAccent)
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (busy) "停止" else "回复", style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = if (busy) Color(0xFF2A0B0E) else T.c.onAccent)
-                }
-            },
         ) { padding ->
             TransformingLazyColumn(
                 state = state, contentPadding = padding, modifier = Modifier.fillMaxSize(),
@@ -319,6 +305,12 @@ fun SessionScreen(sessionId: String) {
         // is; the title heads the transcript itself.
         TopFade()
         Bezel(progress = usage, busy = busy, attention = permission != null || form != null)
+        BottomFade()
+        // Reply (or Stop while it works) appears when the wearer reaches the end, like the edge button did.
+        FloatingAction(
+            if (busy) "停止" else "回复", if (busy) Ic.Stop else Ic.Reply, visible = atEnd() && permission == null && form == null,
+            container = if (busy) T.c.red else T.c.accent, content = if (busy) Color(0xFF2A0B0E) else T.c.onAccent,
+        ) { if (busy) store.act("停止") { store.interrupt(sessionId) } else nav.go("compose", ComposeArgs(sessionId)) }
         // Reading further up while new content arrives: one tap back to the latest.
         if (!follow && restored && !atEnd() && permission == null && form == null) Box(
             Modifier.align(Alignment.BottomCenter).offset(x = 56.dp).padding(bottom = 26.dp).size(30.dp).clip(CircleShape).background(T.c.surfaceHi)
@@ -624,7 +616,11 @@ private fun ToolLine(p: Part, onClick: () -> Unit) {
         for (img in images.take(2)) {
             RemoteImage(img.thumb!!, Modifier.padding(top = 5.dp).fillMaxWidth().heightIn(max = 120.dp).clip(RoundedCornerShape(8.dp)), zoomUri = img.zoom)
         }
-        if (p.status == "error" && p.error.isNotEmpty()) Text(p.error, style = T.t.tiny, color = T.c.red, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+        // A failed tool says so in one short line; the tool page has the whole message.
+        if (p.status == "error" && p.error.isNotEmpty()) Text(
+            errorLine(p.error), style = T.t.tiny, color = T.c.red.copy(alpha = 0.8f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 18.dp, top = 1.dp),
+        )
     }
 }
 
@@ -726,12 +722,39 @@ private fun NoteRow(msg: Msg, onClick: () -> Unit) {
     }
 }
 
+/** The readable first line of an error; a JSON error gives its message (or reason, or code) instead of braces. */
+fun errorLine(text: String): String {
+    val t = text.trim()
+    if (t.startsWith("{")) runCatching {
+        val o = io.ocwatch.app.net.LenientJson.parseToJsonElement(t) as JsonObject
+        for (k in listOf("message", "error", "reason", "detail", "refused", "code")) {
+            val v = o[k]
+            val s = (v as? JsonPrimitive)?.content ?: (v as? JsonObject)?.let { it["message"].text }
+            if (!s.isNullOrBlank()) return s.lineSequence().first().take(160)
+        }
+    }
+    return t.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(160)
+}
+
+/**
+ * An error in the conversation, kept quiet: one line with a small mark, the first line of the message only.
+ * Tap to read it whole (and tap again to fold it). Full details stay available on the message or tool page.
+ */
 @Composable
-fun ErrorCard(text: String) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF2A1215)).border(1.dp, T.c.red.copy(alpha = 0.4f), RoundedCornerShape(12.dp)).padding(8.dp)) {
-        Icon(Ic.Warn, null, Modifier.size(14.dp), tint = T.c.red)
-        Spacer(Modifier.width(6.dp))
-        Text(text, style = T.t.small, color = T.c.text, maxLines = 6, overflow = TextOverflow.Ellipsis)
+fun ErrorCard(text: String, full: Boolean = false) {
+    var open by remember(text) { mutableStateOf(full) }
+    val first = remember(text) { errorLine(text) }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(T.c.red.copy(alpha = 0.08f))
+            .clickable { open = !open }.padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = if (open) Alignment.Top else Alignment.CenterVertically,
+    ) {
+        Icon(Ic.Warn, null, Modifier.padding(top = if (open) 2.dp else 0.dp).size(11.dp), tint = T.c.red.copy(alpha = 0.85f))
+        Spacer(Modifier.width(5.dp))
+        Text(
+            if (open) text.trim() else first, style = T.t.tiny, color = T.c.red.copy(alpha = 0.85f),
+            maxLines = if (open) 12 else 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
