@@ -337,6 +337,11 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "docFind" to { k -> LocalNav.current.arg<DocFind>(k)?.let { DocFindScreen(it) } },
     "apps" to { k -> AppsScreen(LocalNav.current.arg<String>(k) ?: "") },
     "appsEdit" to { k -> AppsEditScreen(LocalNav.current.arg<String>(k) ?: "") },
+    // Debug builds only (tests): the key pad of a window by itself; a release build has no such way in from outside.
+    "keypad" to { k ->
+        val nav = LocalNav.current
+        if (io.ocwatch.app.BuildConfig.DEBUG) nav.arg<String>(k)?.let { KeyPad(cardId = it, program = "", title = "", window = 0L, onClose = { nav.back() }, act = { }) }
+    },
     "card" to { k -> LocalNav.current.arg<String>(k)?.let { CardScreen(it) } },
     "cardClose" to { k -> LocalNav.current.arg<CardClose>(k)?.let { CardCloseScreen(it) } },
     "web" to { k -> LocalNav.current.arg<String>(k)?.let { WebScreen(it, k) } },

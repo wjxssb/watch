@@ -1740,7 +1740,7 @@ private val TERMINALS = listOf("terminal", "终端", "kitty", "alacritty", "kons
  * in a terminal, an editor or a page), also into another window than the one it came from.
  */
 @Composable
-private fun KeyPad(cardId: String, program: String, title: String, window: Long, onClose: () -> Unit, act: (JsonObject) -> Unit) {
+internal fun KeyPad(cardId: String, program: String, title: String, window: Long, onClose: () -> Unit, act: (JsonObject) -> Unit) {
     val app = LocalApp.current
     val store = app.store
     // A terminal is known by its program (what the PC says runs it), never by a page or document title that happens to
@@ -1909,34 +1909,36 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
         ClipboardPage(onPaste = { e -> WindowClipboard.use(e); paste(e.text); page = "keys" }, onBack = { page = "keys" })
         return
     }
-    ListScreen { lc ->
-        item {
-            val clipped = WindowClipboard.text
-            Column(morph(lc.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("按键", style = T.t.title, color = T.c.text)
-                Spacer(Modifier.height(4.dp))
-                // What happened last (or is happening); else the clipboard, one tap away: what was copied, to paste
-                // again or edit.
-                Box(Modifier.height(24.dp), contentAlignment = Alignment.Center) {
-                    when {
-                        busy -> Dots(modifier = Modifier.size(28.dp, 6.dp))
-                        note.isNotEmpty() -> Text(note, style = T.t.tiny, color = T.c.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        else -> Row(
-                            Modifier.clip(CircleShape).background(T.c.surface).clickable { Haptics.tick(ctx); page = "clips" }
-                                .padding(start = 8.dp, end = 6.dp, top = 3.dp, bottom = 3.dp).widthIn(max = 140.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Ic.Paste, null, Modifier.size(11.dp), tint = T.c.accent)
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                if (clipped.isEmpty()) "剪贴板" else clipped.replace('\n', ' ').trim(),
-                                style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Icon(Ic.Forward, null, Modifier.size(10.dp), tint = T.c.muted)
-                        }
-                    }
+    // What happened last (or is happening); else the clipboard, one tap away. Pinned at the bottom of the dial, above a
+    // soft fade: the keys scroll under it, it never scrolls away (2026-11-29, the user: the copied text must stay in view).
+    val status: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {
+        val clipped = WindowClipboard.text
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(64.dp)
+            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(androidx.compose.ui.graphics.Color.Transparent, T.c.bg.copy(alpha = 0.92f), T.c.bg))))
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp).widthIn(max = 124.dp), contentAlignment = Alignment.Center) {
+            when {
+                busy -> Dots(modifier = Modifier.size(28.dp, 6.dp))
+                note.isNotEmpty() -> Text(note, style = T.t.tiny, color = T.c.accent, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center, modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(T.c.surface).padding(horizontal = 10.dp, vertical = 4.dp))
+                else -> Row(
+                    Modifier.clip(CircleShape).background(T.c.surface).focusRing(CircleShape).clickable { Haptics.tick(ctx); page = "clips" }
+                        .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Ic.Paste, "剪贴板", Modifier.size(11.dp), tint = T.c.accent)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (clipped.isEmpty()) "剪贴板" else clipped.replace('\n', ' ').trim(),
+                        style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(Ic.Forward, null, Modifier.size(10.dp), tint = T.c.muted)
                 }
             }
+        }
+    }
+    ListScreen(overlay = status) { lc ->
+        item {
+            Text("按键", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, modifier = morph(lc.spec).fillMaxWidth())
         }
         // Three to a row (the round edge cuts a fourth), the arrows as a cross; every key the same round cap.
         item {
@@ -1989,6 +1991,7 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
             }
         }
         item { Item("返回窗口", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { onClose() } }
+        item { Spacer(Modifier.height(44.dp)) }     // room under the pinned line: the last row is never hidden by it
     }
 }
 
