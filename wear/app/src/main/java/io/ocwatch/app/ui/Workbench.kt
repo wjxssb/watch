@@ -101,9 +101,16 @@ fun openLink(app: App, nav: Nav, raw: String, baseDir: String? = null) {
             nav.go("image", "gw:/watch/web/image?size=1400&url=" + enc(target))
         // A page is opened reflowed for the dial first; the live browser window is one tap from there.
         target.startsWith("http://") || target.startsWith("https://") -> nav.go("reader", target)
+        // A step-by-step explainer opens as one, wherever the link to it appears.
+        isExplainerPath(target) && !target.contains("://") || target.startsWith("file://") && isExplainerPath(target) ->
+            pcPath(target, baseDir, app.ui.directory)?.let { nav.go("explainer", it) } ?: nav.go("open", OpenArgs(target, baseDir))
         target.startsWith("opencode://file") -> {
-            val q = target.substringAfter('?', "").split('&').mapNotNull { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") } }.toMap()
-            nav.go("open", OpenArgs(q["path"].orEmpty(), baseDir))
+            // The path is a literal file name: decoded as a URI component ('+' stays), and carried on as a file URL
+            // so nothing in it is later taken for a ":line" or "#anchor".
+            val q = target.substringAfter('?', "").split('&').mapNotNull { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to pctDecode(it[1]) } }.toMap()
+            val named = q["path"].orEmpty()
+            val abs = pcPath(named, baseDir, app.ui.directory, literal = true)
+            nav.go("open", OpenArgs(abs?.let { fileUri(it) } ?: named, baseDir))
         }
         target.startsWith("opencode://attachment") -> app.store.toast("这张图片就在上面的工具输出里，点图片可放大")
         target.startsWith("ssh://") || target.startsWith("opencode://ssh") -> app.store.toast("SSH 链接请在 终端 里打开")
@@ -113,13 +120,16 @@ fun openLink(app: App, nav: Nav, raw: String, baseDir: String? = null) {
     }
 }
 
-class OpenArgs(val target: String, val baseDir: String? = null)
+/** [copyOf]: the file is a copy the watch had saved from a message attachment, which named this original. */
+class OpenArgs(val target: String, val baseDir: String? = null, val copyOf: String? = null)
 
+/** The attachment original of the document open on this screen (see [OpenArgs.copyOf]). */
+val LocalOpenCopyOf = androidx.compose.runtime.staticCompositionLocalOf<String?> { null }
+
+/** The file a link names, by the same rules as quoting it ([pcPath]): suffixes off before decoding a file URL. */
 private fun cleanPath(target: String): String {
-    var p = target
-    if (p.startsWith("file://")) p = java.net.URLDecoder.decode(p.removePrefix("file://"), "UTF-8")
-    p = p.substringBefore('#').replace(Regex(":\\d+(:\\d+)?$"), "")
-    return p
+    return if (target.trim().startsWith("file://")) pcPath(target, null, null) ?: target
+    else target.trim().replace(Regex("#[^/#]*$"), "").replace(Regex(":\\d+(:\\d+)?$"), "")
 }
 
 /** Finds the file a link means, asks the workbench what it is, and shows it the right way. */
@@ -275,6 +285,7 @@ private fun PageImage(uri: String, ratio: Float, number: Int, modifier: Modifier
  */
 @Composable
 fun DocScreen(d: JsonObject) {
+    val copyOf = LocalOpenCopyOf.current
     val app = LocalApp.current
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
@@ -303,7 +314,7 @@ fun DocScreen(d: JsonObject) {
                 RoundAction(Ic.Search, size = 34.dp, label = "查找") { find("在文档里找", null) }
                 RoundAction(Ic.Forward, size = 34.dp, label = if (slides) "跳到" else "跳页") { jump("页码 1–$pages", null) }
                 RoundAction(Ic.Text, size = 34.dp, label = "文字") { nav.go("docText", DocFind(path, digest, pages.toString())) }
-                RoundAction(Ic.Chat, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) { askAbout(nav, path) }
+                RoundAction(Ic.Chat, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) { askAbout(nav, path, copyOf) }
             }
         }
         items(pages, key = { "p$it" }) { i ->
@@ -324,14 +335,15 @@ fun displayName(path: String): String = path.substringAfterLast('/').replace(Reg
  * "问它" on a file: the file goes into the unsent new-conversation draft (kept like any other draft). That
  * draft's folder becomes the file's only while it holds nothing else, so a draft already in progress keeps its own.
  */
-fun askAbout(nav: Nav, path: String) {
+fun askAbout(nav: Nav, path: String, copyOf: String? = null) {
     val a = Drafts.forSession(null)
-    // A copy saved from a message lives in a cache, which is no place to work in: its original's folder is,
-    // when the message named one; otherwise the draft follows where the wearer is.
-    val home = if (SavedCopies.isCopy(path)) SavedCopies.originOf(path)?.substringBeforeLast('/') else path.substringBeforeLast('/')
+    // A copy saved from a message lives in a cache, which is no place to work in: its original's folder is
+    // (the one this copy was opened for, else the registry's when unambiguous); otherwise the draft follows the wearer.
+    val copy = copyOf != null || SavedCopies.isCopy(path)
+    val home = if (copy) (copyOf ?: SavedCopies.originOf(path))?.substringBeforeLast('/') else path.substringBeforeLast('/')
     if (a.isEmpty() && !home.isNullOrEmpty()) { a.draft.directory = home; a.draft.directoryChosen = true }
     else a.followFolder(App.instance.ui.directory)
-    a.draft.addFile(path)
+    a.draft.addFile(path, origin = copyOf)
     nav.go("compose", a)
 }
 
@@ -417,6 +429,7 @@ fun DocFindScreen(args: DocFind) {
 
 @Composable
 private fun WbTextScreen(d: JsonObject) {
+    val copyOf = LocalOpenCopyOf.current
     val app = LocalApp.current
     val store = app.store
     val nav = LocalNav.current
@@ -451,7 +464,7 @@ private fun WbTextScreen(d: JsonObject) {
     val blocks = remember(text, markdown) { if (markdown) markdownBlocks(text) else emptyList() }
     val chunks = remember(text, markdown) { if (markdown) emptyList() else text.lines().chunked(12).map { it.joinToString("\n") } }
     LinksIn(dir) {
-        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = { askAbout(nav, path) }) { ctx ->
+        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = { askAbout(nav, path, copyOf) }) { ctx ->
             item { Heading(d["name"].text, sub = shortPath(dir) + " · " + humanBytes(d["bytes"].long), modifier = morph(ctx.spec)) }
             if (markdown) markdownItems("f", blocks, ctx)
             else items(chunks.size, key = { "c$it" }) { i -> CodeBlock(chunks[i], if (i == 0) lang else lang, reading(ctx), piece = if (chunks.size == 1) 0 else if (i == 0) 1 else if (i == chunks.lastIndex) 3 else 2) }

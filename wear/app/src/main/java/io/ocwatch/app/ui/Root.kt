@@ -101,7 +101,7 @@ internal object NavCodec {
         is String -> "s$arg"
         is kotlinx.serialization.json.JsonObject -> "J$arg"
         is CodeArgs -> if (arg.code.length <= 16_000) "c" + io.ocwatch.app.net.jsonOf("t" to arg.code, "l" to arg.lang, "b" to arg.base) else null
-        is OpenArgs -> "o" + io.ocwatch.app.net.jsonOf("t" to arg.target, "b" to arg.baseDir)
+        is OpenArgs -> "o" + io.ocwatch.app.net.jsonOf("t" to arg.target, "b" to arg.baseDir, "g" to arg.copyOf)
         is TermArgs -> "t" + io.ocwatch.app.net.jsonOf("p" to arg.ptyId, "n" to arg.title, "c" to arg.cols, "d" to arg.directory)
         is PagesArgs -> "p" + io.ocwatch.app.net.jsonOf("p" to arg.path, "d" to arg.digest, "n" to arg.pages, "s" to arg.start, "t" to arg.trim)
         is DocFind -> "f" + io.ocwatch.app.net.jsonOf("p" to arg.path, "d" to arg.digest, "q" to arg.query)
@@ -122,7 +122,7 @@ internal object NavCodec {
         val o = runCatching { io.ocwatch.app.net.LenientJson.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject }.getOrNull() ?: return null
         fun str(k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content
         return when (s[0]) {
-            'o' -> OpenArgs(str("t") ?: return null, str("b"))
+            'o' -> OpenArgs(str("t") ?: return null, str("b"), str("g"))
             't' -> TermArgs(str("p") ?: return null, str("n") ?: "", str("c")?.toIntOrNull() ?: 0, str("d"))
             'p' -> PagesArgs(str("p") ?: return null, str("d") ?: "", str("n")?.toIntOrNull() ?: 1, str("s")?.toIntOrNull() ?: 1, str("t") == "true")
             'f' -> DocFind(str("p") ?: return null, str("d") ?: "", str("q") ?: "")
@@ -274,7 +274,9 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "wbFiles" to { k -> WbFilesScreen(LocalNav.current.arg<String>(k) ?: "") },
     "open" to { k ->
         val nav = LocalNav.current
-        (nav.arg<OpenArgs>(k) ?: nav.arg<String>(k)?.let { OpenArgs(it) })?.let { OpenScreen(it) }
+        (nav.arg<OpenArgs>(k) ?: nav.arg<String>(k)?.let { OpenArgs(it) })?.let {
+            androidx.compose.runtime.CompositionLocalProvider(LocalOpenCopyOf provides it.copyOf) { OpenScreen(it) }
+        }
     },
     "docText" to { k -> LocalNav.current.arg<DocFind>(k)?.let { DocTextScreen(it) } },
     "docFind" to { k -> LocalNav.current.arg<DocFind>(k)?.let { DocFindScreen(it) } },
@@ -283,6 +285,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "cardClose" to { k -> LocalNav.current.arg<CardClose>(k)?.let { CardCloseScreen(it) } },
     "web" to { k -> LocalNav.current.arg<String>(k)?.let { WebScreen(it) } },
     "reader" to { k -> LocalNav.current.arg<String>(k)?.let { WebReaderScreen(it) } },
+    "explainer" to { k -> LocalNav.current.arg<String>(k)?.let { ExplainerScreen(it) } },
     "code" to { k -> LocalNav.current.arg<CodeArgs>(k)?.let { CodeScreen(it) } },
     "table" to { k ->
         when (val a = LocalNav.current.arg<Any>(k)) {

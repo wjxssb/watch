@@ -1,0 +1,331 @@
+package io.ocwatch.app.ui
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.Text
+import io.ocwatch.app.App
+import io.ocwatch.app.net.LenientJson
+import io.ocwatch.app.net.jsonOf
+import io.ocwatch.app.net.text
+import io.ocwatch.app.net.obj
+import io.ocwatch.app.net.long
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/*
+ * OpenCode's step-by-step explainers ("opencode.explainer/v1"): a figure drawn frame by frame, each frame with a
+ * caption, sometimes in variants chosen by switches (e.g. 残差 开/关). The TUI shows them as a stepper; the watch
+ * shows the same thing natively: the frame, the switches, ‹ • • › and the caption, and the frame full screen
+ * (zoom, pan, swipe to step) on a tap. Only the frame being looked at (and the next) is fetched, downscaled by the PC.
+ */
+
+class ExplainerDoc(
+    val title: String,
+    val badge: String,
+    val controls: List<ExplainerControl>,
+    val variants: List<ExplainerVariant>,
+)
+
+class ExplainerControl(val id: String, val label: String, val options: List<Pair<String, String>>) // value, label
+
+class ExplainerVariant(val values: Map<String, String>, val steps: List<ExplainerStep>)
+
+class ExplainerStep(val frame: String, val caption: String) // frame: absolute PC path
+
+fun isExplainerPath(p: String): Boolean = p.substringBefore('?').substringBefore('#').endsWith(".explainer.json", ignoreCase = true)
+
+/** Reads and parses an explainer file on the PC (through the workbench's text reader), kept while in use. */
+suspend fun loadExplainer(app: App, path: String): ExplainerDoc {
+    ScreenCache.get<ExplainerDoc>("explainer:$path")?.let { return it }
+    val text = StringBuilder()
+    var first = 1
+    while (true) {
+        val r = app.store.api.rpc("opencode.workbench", "text", jsonOf("path" to path, "first" to first, "lines" to 2000)).obj
+            ?: throw IllegalStateException("读不到这个讲解")
+        val part = r["text"].text
+        text.append(if (text.isEmpty()) "" else "\n").append(part)
+        val total = r["total"].long.toInt()
+        val got = part.count { it == '\n' } + 1
+        first += got
+        if (first > total || part.isEmpty() || first > 20_000) break
+    }
+    val doc = parseExplainer(text.toString(), path.substringBeforeLast('/'))
+    ScreenCache.put("explainer:$path", doc)
+    return doc
+}
+
+fun parseExplainer(json: String, dir: String): ExplainerDoc {
+    val o = LenientJson.parseToJsonElement(json) as? JsonObject ?: throw IllegalStateException("讲解文件格式不对")
+    fun abs(p: String) = if (p.startsWith("/")) p else normPath("$dir/$p")
+    val controls = (o["controls"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { c ->
+        ExplainerControl(
+            c["id"].text, c["label"].text,
+            (c["options"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { it["value"].text to it["label"].text.ifEmpty { it["value"].text } },
+        )
+    }
+    fun steps(a: JsonArray?) = a.orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { s ->
+        s["frame"].text.takeIf { it.isNotEmpty() }?.let { ExplainerStep(abs(it), s["caption"].text) }
+    }
+    val variants = (o["variants"] as? JsonArray)?.mapNotNull { it as? JsonObject }?.map { v ->
+        ExplainerVariant((v["values"] as? JsonObject).orEmpty().mapValues { (it.value as? JsonPrimitive)?.content ?: "" }, steps(v["steps"] as? JsonArray))
+    }?.filter { it.steps.isNotEmpty() }
+        ?: listOf(ExplainerVariant(emptyMap(), steps(o["steps"] as? JsonArray))) // a single sequence without switches
+    if (variants.isEmpty() || variants.all { it.steps.isEmpty() }) throw IllegalStateException("这个讲解没有画面")
+    return ExplainerDoc(o["title"].text, o["badge"].text, controls.filter { it.options.size > 1 }, variants)
+}
+
+/** Where the wearer is in an explainer (switches and step), shared by the inline card and the full-screen view. */
+class ExplainerPlace {
+    val values = mutableStateMapOf<String, String>()
+    var step by mutableIntStateOf(0)
+
+    fun variant(doc: ExplainerDoc): ExplainerVariant =
+        doc.variants.firstOrNull { v -> v.values.all { (k, x) -> (values[k] ?: doc.variants.first().values[k]) == x } } ?: doc.variants.first()
+
+    fun choose(doc: ExplainerDoc, id: String, value: String) {
+        values[id] = value
+        // The same step in the other variant: comparing the two is the point of the switch.
+        step = step.coerceIn(0, variant(doc).steps.lastIndex)
+    }
+
+    companion object {
+        private val places = object : LinkedHashMap<String, ExplainerPlace>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ExplainerPlace>?) = size > 24
+        }
+        fun of(path: String): ExplainerPlace = synchronized(places) { places.getOrPut(path) { ExplainerPlace() } }
+    }
+}
+
+private fun shortOption(label: String) = label.substringBefore('（').substringBefore('(').trim().ifEmpty { label }.take(6)
+
+/** The explainer inside a message: frame, switches, stepper and caption, all within the width of the dial. */
+@Composable
+fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    var error by remember(path) { mutableStateOf<String?>(null) }
+    val doc by produceState<ExplainerDoc?>(ScreenCache.get("explainer:$path"), path) {
+        if (value == null) value = runCatching { loadExplainer(app, path) }.onFailure { error = app.store.describe(it as? Exception ?: Exception(it)) }.getOrNull()
+    }
+    val d = doc
+    Column(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(T.c.surface).padding(6.dp).animateContentSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (d == null) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 8f).clip(RoundedCornerShape(11.dp)).background(T.c.bg), contentAlignment = Alignment.Center) {
+                if (error == null) Dots() else Text(error!!, style = T.t.tiny, color = T.c.muted, textAlign = TextAlign.Center, modifier = Modifier.padding(8.dp))
+            }
+            if (alt.isNotBlank()) Text(alt, style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+            return@Column
+        }
+        val place = remember(path) { ExplainerPlace.of(path) }
+        val v = place.variant(d)
+        val steps = v.steps
+        val step = place.step.coerceIn(0, steps.lastIndex)
+        val frame = steps[step]
+        val bmp = rememberFrame(frame.frame, 520)
+        // The next frame waits in the cache, so stepping is instant.
+        LaunchedEffect(frame.frame) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.frame, 520) } } }
+        fun go(to: Int) { val n = to.coerceIn(0, steps.lastIndex); if (n != place.step) { Haptics.tick(ctx); place.step = n } }
+
+        // The frame: tap for full screen, long-press to quote this frame into the message being gathered.
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(bmp?.let { it.width.toFloat() / it.height } ?: (16f / 8f)).clip(RoundedCornerShape(11.dp)).background(Color(0xFF0E0E10))
+                .combinedClickable(
+                    onClick = { nav.go("explainer", path) },
+                    onLongClick = { bmp?.let { Haptics.click(ctx); quoteImage(app, frame.frame, it, origin = frame.frame) } },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (bmp != null) Image(bmp, alt.ifEmpty { d.title }, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) else Dots()
+            // A quiet sign that the frame opens full screen (to zoom into the numbers).
+            Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).size(18.dp).clip(CircleShape).background(Color(0xB0151518)), contentAlignment = Alignment.Center) {
+                Icon(Ic.Expand, "全屏", Modifier.size(10.dp), tint = T.c.muted)
+            }
+        }
+        for (c in d.controls) ExplainerSwitch(c, place.values[c.id] ?: v.values[c.id] ?: c.options.first().first, Modifier.padding(top = 6.dp)) {
+            Haptics.tick(ctx); place.choose(d, c.id, it)
+        }
+        Stepper(step, steps.size, Modifier.padding(top = 5.dp), onStep = { go(it) })
+        Caption(frame.caption, Modifier.padding(start = 6.dp, end = 6.dp, top = 3.dp, bottom = 4.dp))
+    }
+}
+
+/** A frame decoded at [size], keeping the previous one on screen until the new one is ready (no flash). */
+@Composable
+private fun rememberFrame(path: String, size: Int): ImageBitmap? {
+    val app = LocalApp.current
+    var shown by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(path, size) { loadImage(app, path, size)?.let { shown = it } }
+    return shown
+}
+
+/** A switch between an explainer's variants, as a small segmented capsule: its label, then each option. */
+@Composable
+private fun ExplainerSwitch(c: ExplainerControl, selected: String, modifier: Modifier = Modifier, onChoose: (String) -> Unit) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(c.label, style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 70.dp))
+        Spacer(Modifier.width(6.dp))
+        Row(Modifier.height(24.dp).clip(CircleShape).background(T.c.bg).padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            for ((value, label) in c.options) {
+                val on = value == selected
+                Box(
+                    Modifier.height(20.dp).clip(CircleShape).background(if (on) T.c.accentDim else Color.Transparent)
+                        .clickable(enabled = !on) { onChoose(value) }.padding(horizontal = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(shortOption(label), style = T.t.tiny.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal), color = if (on) T.c.accent else T.c.muted, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/** ‹ • ━ • • › : where in the sequence, and the way through it. Many steps show "n / N" instead of dots. */
+@Composable
+private fun Stepper(step: Int, count: Int, modifier: Modifier = Modifier, onStep: (Int) -> Unit) {
+    Row(modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+        StepArrow(Ic.Back, "上一步", step > 0) { onStep(step - 1) }
+        if (count <= 9) Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            for (i in 0 until count) {
+                val w by animateDpAsState(if (i == step) 14.dp else 5.dp, label = "dot")
+                Box(Modifier.size(width = w, height = 5.dp).clip(CircleShape).background(if (i == step) T.c.accent else T.c.faint).clickable { onStep(i) })
+            }
+        } else Text("${step + 1} / $count", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 8.dp))
+        StepArrow(Ic.Forward, "下一步", step < count - 1) { onStep(step + 1) }
+    }
+}
+
+@Composable
+private fun StepArrow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(Modifier.size(28.dp).clip(CircleShape).background(if (enabled) T.c.surfaceHi else Color.Transparent).clickable(enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, label, Modifier.size(13.dp), tint = if (enabled) T.c.text else T.c.faint)
+    }
+}
+
+/** The caption: its first line is the step's name, the rest explains it. */
+@Composable
+private fun Caption(caption: String, modifier: Modifier = Modifier) {
+    val head = caption.substringBefore('\n').trim()
+    val rest = caption.substringAfter('\n', "").trim()
+    Column(modifier.fillMaxWidth()) {
+        if (head.isNotEmpty()) Text(head, style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text)
+        if (rest.isNotEmpty()) Text(rest, style = T.t.small, color = T.c.muted, modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
+/** An explainer full screen: the frame to zoom and pan, swipe sideways (or ‹ ›) to step, the caption one tap away. */
+@Composable
+fun ExplainerScreen(path: String) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    Loaded("explainer:$path", "讲解", load = { loadExplainer(app, path) }) { d, _ ->
+        val place = remember(path) { ExplainerPlace.of(path) }
+        val v = place.variant(d)
+        val steps = v.steps
+        val step = place.step.coerceIn(0, steps.lastIndex)
+        val frame = steps[step]
+        var zoomed by remember { mutableStateOf(false) }
+        var captionOpen by remember { mutableStateOf(false) }
+        val bmp = rememberFrame(frame.frame, 1400)
+        LaunchedEffect(frame.frame) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.frame, 1400) } } }
+        fun go(to: Int) { val n = to.coerceIn(0, steps.lastIndex); if (n != place.step) { Haptics.tick(ctx); place.step = n } }
+        Box(Modifier.fillMaxSize().background(T.c.bg)) {
+            ZoomableImage(bmp, frame.frame, onPage = { go(step + it) }, onZoomChanged = { zoomed = it })
+            if (!zoomed) {
+                // The step's name at the top; a tap opens the whole caption over the frame (and closes it again).
+                val head = frame.caption.substringBefore('\n').trim()
+                if (head.isNotEmpty() || captionOpen) Column(
+                    Modifier.align(Alignment.TopCenter).padding(top = 30.dp, start = 28.dp, end = 28.dp).clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xE6151518)).clickable { captionOpen = !captionOpen }.padding(horizontal = 10.dp, vertical = 5.dp).animateContentSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(head, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = if (captionOpen) 3 else 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                    if (captionOpen) {
+                        val rest = frame.caption.substringAfter('\n', "").trim()
+                        if (rest.isNotEmpty()) Text(rest, style = T.t.tiny, color = T.c.muted, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+                // Controls: slim, at the bottom edge, like the page viewer: ‹ n/N ›, a variant switch, ✎.
+                Row(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xE6151518)),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = step > 0) { go(step - 1) }, contentAlignment = Alignment.Center) {
+                        Icon(Ic.Back, "上一步", Modifier.size(14.dp), tint = if (step > 0) T.c.text else T.c.faint)
+                    }
+                    Text("${step + 1} / ${steps.size}", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 4.dp))
+                    Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = step < steps.lastIndex) { go(step + 1) }, contentAlignment = Alignment.Center) {
+                        Icon(Ic.Forward, "下一步", Modifier.size(14.dp), tint = if (step < steps.lastIndex) T.c.text else T.c.faint)
+                    }
+                    // Each switch cycles through its options: one tap shows the other variant at the same step.
+                    for (c in d.controls) {
+                        val cur = place.values[c.id] ?: v.values[c.id] ?: c.options.first().first
+                        val label = c.options.firstOrNull { it.first == cur }?.second ?: cur
+                        Text(
+                            shortOption(label), style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent, maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 2.dp).clip(CircleShape).background(T.c.accentDim).clickable {
+                                val i = c.options.indexOfFirst { it.first == cur }
+                                Haptics.tick(ctx); place.choose(d, c.id, c.options[(i + 1) % c.options.size].first)
+                            }.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                    Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = bmp != null) {
+                        bmp?.let { b -> nav.go("mark", MarkArgs(b, "《${d.title.ifEmpty { "讲解" }}》第 ${step + 1} 步", app.store.lastSessionId)) }
+                    }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "标记这一步", Modifier.size(13.dp), tint = T.c.text) }
+                }
+            }
+        }
+    }
+}
+
+/** The explainer an `explainer_render` tool call saved ("Saved: <path> (n frames)"), if any. */
+fun explainerOfTool(p: io.ocwatch.app.data.Part): String? {
+    if (!p.name.contains("explainer")) return null
+    val text = p.content.joinToString("\n") { (it as? JsonObject)?.get("text").text }
+    return Regex("(/[^\\s]+\\.explainer\\.json)").find(text)?.groupValues?.get(1)
+}

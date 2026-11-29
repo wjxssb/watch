@@ -440,7 +440,7 @@ fun openAttachment(app: App, nav: Nav, a: Attachment) {
             val q = a.ref.split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }
             val r = app.api.get("/watch/attachment", q + ("save" to "1"))
             val p = r["path"].text
-            if (p.isEmpty()) app.store.toast("打不开这个附件") else { SavedCopies.put(p, a.path); nav.go("open", OpenArgs(p)) }
+            if (p.isEmpty()) app.store.toast("打不开这个附件") else { SavedCopies.put(p, a.path); nav.go("open", OpenArgs(p, copyOf = a.path)) }
         }
         a.path != null -> nav.go("open", OpenArgs(a.path))
         else -> app.store.toast("这个附件没有可打开的内容")
@@ -620,6 +620,7 @@ private fun ToolGroup(row: TRow.Tools, open: Boolean, onToggle: () -> Unit, onOp
 
 @Composable
 private fun ToolLine(p: Part, onClick: () -> Unit) {
+    val nav = LocalNav.current
     val look = toolLook(p)
     val color = when (p.status) { "error" -> T.c.red; "completed" -> T.c.muted; else -> T.c.accent }
     // A tool that worked on a file or a page: long-press quotes that file or page itself.
@@ -628,7 +629,8 @@ private fun ToolLine(p: Part, onClick: () -> Unit) {
     val ctx = LocalContext.current
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).combinedClickable(
-            onClick = onClick,
+            // An explainer the tool drew opens as the explainer itself, not as the tool's raw output.
+            onClick = { explainerOfTool(p)?.let { nav.go("explainer", it) } ?: onClick() },
             onLongClick = if (quote != null && target != null) ({ Haptics.click(ctx); quote(target) }) else null,
         ).padding(horizontal = 10.dp, vertical = 5.dp),
     ) {
@@ -893,15 +895,16 @@ fun quoteLink(app: App, raw: String, baseDir: String?) {
  */
 fun pcPath(raw: String, base: String?, here: String?, literal: Boolean = false): String? {
     val lineSuffix = Regex(":\\d+(:\\d+)?$")
+    // Spaces around a link in text are presentation; spaces inside a decoded or literal name are part of it.
     val p = when {
         // Already a decoded file name (an opencode://file path): every character is part of it.
         literal -> raw
         // A file URL: query, fragment and a ":line" come off while still encoded, then %XX is decoded, so a '%23'
         // or '%3A' in the name stays in the name and a '+' stays a '+'.
-        raw.startsWith("file://") -> pctDecode(raw.removePrefix("file://").substringBefore('?').substringBefore('#').replace(lineSuffix, ""))
+        raw.trim().startsWith("file://") -> pctDecode(raw.trim().removePrefix("file://").substringBefore('?').substringBefore('#').replace(lineSuffix, ""))
         // A plain path in text: a heading anchor or ":line" after it is not part of the name.
-        else -> raw.replace(Regex("#[^/#]*$"), "").replace(lineSuffix, "")
-    }.trim()
+        else -> raw.trim().replace(Regex("#[^/#]*$"), "").replace(lineSuffix, "")
+    }
     if (p.isEmpty()) return null
     val homeRe = Regex("^/(home/[^/]+|root)(?=/|$)")
     return when {

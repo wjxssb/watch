@@ -496,7 +496,12 @@ fun MarkdownBlock(b: MdBlock, modifier: Modifier = Modifier, color: Color = T.c.
                 )
             }
             is MdBlock.Code -> CodeBlock(b.text, b.lang, piece = b.piece)
-            is MdBlock.Image -> {
+            // OpenCode's step-by-step explainer: shown as one (stepper, switches, captions), not as a broken picture.
+            is MdBlock.Image -> if (isExplainerPath(b.url)) {
+                val base = LocalLinkBase.current
+                val p = pcPath(b.url, base, LocalApp.current.ui.directory) ?: b.url
+                ExplainerCard(p, b.alt)
+            } else {
                 val uri = if (b.url.startsWith("http")) "gw:/watch/web/image?size=660&url=" + java.net.URLEncoder.encode(b.url, "UTF-8") else b.url
                 Column {
                     RemoteImage(uri, Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)), size = 900, scale = androidx.compose.ui.layout.ContentScale.FillWidth)

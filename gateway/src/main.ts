@@ -957,7 +957,9 @@ async function attachment(url: URL): Promise<Response> {
       if (sourcePath && existsSync(sourcePath)) return json({ path: sourcePath, name: f.name, mime })
       return json({ error: "not_found" }, 404)
     }
-    const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 24)
+    // The exact original name is part of the identity: equal bytes under different names (which may sanitize
+    // to the same file name) are different attachments, each with its own saved copy.
+    const digest = createHash("sha256").update(bytes).update("\0").update(String(f.name ?? "")).digest("hex").slice(0, 24)
     const base = String(f.name ?? "").replace(/[^\p{L}\p{N}._-]+/gu, "_").replace(/^\.+/, "").slice(0, 60)
     const ext = extname(base) || EXT_BY_MIME[mime] || ""
     mkdirSync(ATTACH_DIR, { recursive: true, mode: 0o700 })
