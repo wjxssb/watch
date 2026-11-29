@@ -1790,6 +1790,9 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
 
     /** Pressed in a pad that is gone, or for a window that is no longer behind the card: not done (its keys were for that one). */
     fun stale() = WindowClipboard.session != session
+    /** Checked before each request that puts something into the window: a window changed half-way stops it there. */
+    class Changed : Exception()
+    fun still() { if (stale()) throw Changed() }
     fun key(k: String) = KeyQueue.send(store.scope) {
         if (stale()) { note = "窗口已经变了，按键没有发出"; return@send }
         runCatching { app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to k)) }.onFailure { note = store.describe(it) }
@@ -1810,6 +1813,7 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                 // The program's own copy (its key: a terminal's is Ctrl+Shift+C), seen by its clipboard changing. The
                 // clipboard is only read, never written: nothing of the PC's clipboard is ever overwritten here.
                 val before = clip().first
+                still()
                 app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+c" else "ctrl+c"))
                 var text = before
                 var cut = false
@@ -1835,6 +1839,9 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: Changed) {
+                KeyQueue.abandon()
+                note = "窗口已经变了，没有复制"
             } catch (e: Exception) {
                 KeyQueue.abandon()
                 note = store.describe(e)
@@ -1874,6 +1881,7 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                     }
                     if (own.isEmpty() && !terminal) {
                         // Nothing copied on the watch: the program's own paste (what was copied on the PC).
+                        still()
                         app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to "ctrl+v"))
                         note = "已粘贴电脑剪贴板"
                         return@runCatching
@@ -1884,7 +1892,9 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                         // Typed in, a control character is a key (a line break Enter, a tab Tab, a backspace Backspace,
                         // Esc...): it would change the text or send it. The program's own paste instead (its clipboard,
                         // then its paste key): the text goes in as text, as it is.
+                        still()
                         app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "set", "text" to text))
+                        still()
                         app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+v" else "ctrl+v"))
                         note = "已粘贴 ${text.length} 字"
                         return@runCatching
@@ -1894,6 +1904,7 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                     while (at < text.length) {
                         var end = minOf(text.length, at + 4000)
                         if (end < text.length && Character.isHighSurrogate(text[end - 1])) end-- // never half a character
+                        still()
                         app.api.feed(jsonOf("op" to "text", "card" to cardId, "text" to text.substring(at, end)))
                         at = end
                     }
@@ -1901,7 +1912,7 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                 }.onFailure {
                     // Part of the text may be in: nothing pressed after it runs (an Enter would run half a command).
                     KeyQueue.abandon()
-                    note = "粘贴中断，之后的按键已取消：请看窗口里的内容"
+                    note = if (it is Changed) "窗口变了，粘贴停在半路，之后的按键已取消" else "粘贴中断，之后的按键已取消：请看窗口里的内容"
                 }
             } finally { WindowClipboard.pending-- }
         }
