@@ -1689,6 +1689,8 @@ object WindowClipboard {
     /** Copies and pastes waiting or under way (in any window; they run one after another, in order). */
     var pending by androidx.compose.runtime.mutableIntStateOf(0)
     val busy: Boolean get() = pending > 0
+    /** A paste of several lines into a terminal waiting for its second tap: when it was asked, and of exactly what. */
+    var armed: Pair<Long, String>? = null
     private var store: android.content.SharedPreferences? = null
     private const val MOST = 30
     private const val LONGEST = 100_000
@@ -1822,27 +1824,28 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
             } finally { WindowClipboard.pending-- }
         }
     }
-    /** A paste of several lines into a terminal waiting for its second tap (when it was asked, and of what). */
-    var armed by remember { mutableStateOf<Pair<Long, String>?>(null) }
     /** Pastes [picked] (a clipboard entry), else what 粘贴 types when its turn comes (a copy just before it counts). */
     fun paste(picked: String? = null) {
-        // Several lines into a terminal may run as they arrive (a shell without bracketed paste): only on a second tap.
-        val now = picked ?: WindowClipboard.text
-        if (terminal && now.any { it == '\n' || it == '\r' }) {
-            val a = armed
-            if (a == null || a.second != now || android.os.SystemClock.uptimeMillis() - a.first > 3000) {
-                armed = android.os.SystemClock.uptimeMillis() to now
-                note = "多行内容：终端可能逐行执行，再点一次粘贴"
-                return
-            }
-            armed = null
-        }
         WindowClipboard.pending++
         KeyQueue.send(work, dropped = { WindowClipboard.pending-- }) {
-            val text = picked ?: WindowClipboard.text
+            val own = picked ?: WindowClipboard.text
             try {
                 runCatching {
-                    if (text.isEmpty()) {
+                    // Decided when its turn comes, with the very text that would go in (nothing copied on the watch:
+                    // what is on the PC's clipboard, read for this): several lines into a terminal may run as they
+                    // arrive (a shell without bracketed paste), so that text goes only on a second tap within 3 s.
+                    val text = if (own.isEmpty() && terminal) clip().first else own
+                    if (terminal && text.any { it == '\n' || it == '\r' }) {
+                        val a = WindowClipboard.armed
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (a == null || a.second != text || now - a.first > 3000) {
+                            WindowClipboard.armed = now to text
+                            note = "多行内容：终端可能逐行执行，再点一次粘贴"
+                            return@runCatching
+                        }
+                        WindowClipboard.armed = null
+                    }
+                    if (own.isEmpty()) {
                         // Nothing copied on the watch: the program's own paste (what was copied on the PC).
                         app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+v" else "ctrl+v"))
                         note = "已粘贴电脑剪贴板"
