@@ -149,7 +149,8 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
     val nav = LocalNav.current
     val ctx = LocalContext.current
     var error by remember(path) { mutableStateOf<String?>(null) }
-    val doc by produceState<ExplainerDoc?>(ScreenCache.get("explainer:$path"), path) {
+    var reloads by remember(path) { mutableIntStateOf(0) }
+    val doc by produceState<ExplainerDoc?>(ScreenCache.get("explainer:$path"), path, reloads) {
         // What was kept shows at once; the PC is asked again, so a regenerated explainer replaces it.
         runCatching { loadExplainer(app, path, fresh = true) }
             .onSuccess { value = it }
@@ -174,6 +175,9 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
         val frame = steps[step]
         val fv = rememberFrame(frame.uri(520), 520)
         val bmp = fv.shown
+        // A frame that cannot be had at its version was most likely regenerated: read the explainer again (once).
+        val retried = remember(path) { HashSet<String>() }
+        LaunchedEffect(fv.failed, frame.uri(520)) { if (fv.failed && retried.add(frame.uri(520))) reloads++ }
         // The next frame waits in the cache, so stepping is instant.
         LaunchedEffect(frame.uri(520)) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.uri(520), 520) } } }
         fun go(to: Int) { val n = to.coerceIn(0, steps.lastIndex); if (n != place.step) { Haptics.tick(ctx); place.step = n } }
@@ -287,7 +291,7 @@ fun ExplainerScreen(path: String) {
     val app = LocalApp.current
     val nav = LocalNav.current
     val ctx = LocalContext.current
-    Loaded("explainer:$path", "讲解", load = { loadExplainer(app, path, fresh = true) }) { d, _ ->
+    Loaded("explainer:$path", "讲解", load = { loadExplainer(app, path, fresh = true) }) { d, reload ->
         val place = remember(path) { ExplainerPlace.of(path) }
         val v = place.variant(d)
         val steps = v.steps
@@ -297,6 +301,8 @@ fun ExplainerScreen(path: String) {
         var captionOpen by remember { mutableStateOf(false) }
         val fv = rememberFrame(frame.uri(1400), 1400)
         val bmp = fv.shown?.takeIf { fv.current } // full screen shows only the selected step's pixels
+        val retried = remember(path) { HashSet<String>() }
+        LaunchedEffect(fv.failed, frame.uri(1400)) { if (fv.failed && retried.add(frame.uri(1400))) reload() }
         LaunchedEffect(frame.uri(1400)) { steps.getOrNull(step + 1)?.let { runCatching { loadImage(app, it.uri(1400), 1400) } } }
         fun go(to: Int) { val n = to.coerceIn(0, steps.lastIndex); if (n != place.step) { Haptics.tick(ctx); place.step = n } }
         Box(Modifier.fillMaxSize().background(T.c.bg)) {
@@ -353,9 +359,16 @@ fun ExplainerScreen(path: String) {
     }
 }
 
-/** The explainer an `explainer_render` tool call saved ("Saved: <path> (n frames)"), if any. */
+/**
+ * The explainer an `explainer_render` tool call saved: from its structured result (metadata.figures), else from
+ * its text, "Saved: <path> (n frames)", where the path runs to ".explainer.json" (spaces in it included).
+ */
 fun explainerOfTool(p: io.ocwatch.app.data.Part): String? {
     if (!p.name.contains("explainer")) return null
+    (p.metadata?.get("figures") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }?.firstOrNull { isExplainerFile(it) }?.let { return it }
     val text = p.content.joinToString("\n") { (it as? JsonObject)?.get("text").text }
-    return Regex("(/[^\\s]+\\.explainer\\.json)").find(text)?.groupValues?.get(1)
+    return explainerSavedPath(text)
 }
+
+fun explainerSavedPath(text: String): String? =
+    Regex("""Saved: (/.*?\.explainer\.json)(?=\s*\(\d+ frames?\)|\s*$)""", RegexOption.MULTILINE).find(text)?.groupValues?.get(1)

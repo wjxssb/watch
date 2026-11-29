@@ -140,6 +140,8 @@ class QuoteTest {
         eq("/home/u/project/report.pdf", pcPath("../project/report.pdf", "/home/u/project", null))
         eq("/home/u/a.md", pcPath("a.md#heading", "/home/u", null))
         eq("100%", pctDecode("100%"))
+        eq("/work/My Project/demo.explainer.json", explainerSavedPath("Saved: /work/My Project/demo.explainer.json (12 frames)\n残差 +x 开"))
+        eq("/a/b.explainer.json", explainerSavedPath("Saved: /a/b.explainer.json"))
         eq("/", parentOf("/report.pdf"))
         eq("/home/u", parentOf("/home/u/r.pdf"))
         eq("/home/u/report ", pcPath("file:///home/u/report%20", null, null))

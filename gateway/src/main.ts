@@ -974,8 +974,15 @@ async function attachment(url: URL): Promise<Response> {
 
 const EXPLAINER_MAX_BYTES = 4 * 1024 * 1024
 
-function fileVersion(st: { mtimeMs: number; size: number }): string {
-  return `${Math.floor(st.mtimeMs)}-${st.size}`
+/** A file's identity by content: changes whenever its bytes do (a timestamp-preserving copy included). */
+function contentVersion(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex").slice(0, 20)
+}
+
+function fileContentVersion(file: string, maxBytes: number): string {
+  const st = statSync(file)
+  if (!st.isFile() || st.size > maxBytes) return "unsupported"
+  return contentVersion(readFileSync(file))
 }
 
 function explainer(file: string): Response {
@@ -988,8 +995,10 @@ function explainer(file: string): Response {
   }
   if (!st.isFile() || st.size > EXPLAINER_MAX_BYTES) return json({ error: "unsupported" }, 400)
   let manifest: any
+  let raw: Buffer
   try {
-    manifest = JSON.parse(readFileSync(file, "utf8"))
+    raw = readFileSync(file)
+    manifest = JSON.parse(raw.toString("utf8"))
   } catch {
     return json({ error: "invalid" }, 422)
   }
@@ -1006,14 +1015,14 @@ function explainer(file: string): Response {
     const abs = isAbsolute(f) ? f : resolve(dir, f)
     if (abs in frames) continue
     try {
-      frames[abs] = fileVersion(statSync(abs))
+      frames[abs] = fileContentVersion(abs, config.thumbMaxBytes)
     } catch {
       frames[abs] = "missing"
     }
   }
   // Only what the watch draws: the page's own HTML stays on the PC.
   const { html: _html, ...rest } = manifest
-  return json({ path: file, version: fileVersion(st), manifest: rest, frames })
+  return json({ path: file, version: contentVersion(raw), manifest: rest, frames })
 }
 
 // --------------------------------------------------------------------- routes
@@ -1219,6 +1228,14 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
       if (!st.isFile() || st.size > config.thumbMaxBytes) return json({ error: "unsupported" }, 400)
     } catch {
       return json({ error: "not_found" }, 404)
+    }
+    // Asked for a particular version (an explainer frame): the bytes served are exactly that version, or the
+    // watch is told it changed (and fetches the explainer again), so old and new pixels never share a version.
+    const want = url.searchParams.get("v")
+    if (want) {
+      const bytes = readFileSync(file)
+      if (contentVersion(bytes) !== want) return json({ error: "changed" }, 409)
+      return thumbnail({ bytes }, size)
     }
     return thumbnail({ path: file }, size)
   }
