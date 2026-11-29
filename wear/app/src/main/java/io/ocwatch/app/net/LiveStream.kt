@@ -508,8 +508,10 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                 .setBufferSizeInBytes(maxOf(min, rate * 2 * 3 / 10)) // 300 ms
                 .setTransferMode(AudioTrack.MODE_STREAM)
-                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 .build()
+            // The track starts playing only once this much is queued (Android's rule for a streaming track): 120 ms,
+            // below the cap on what may queue (else it would wait for ever: measured on the watch, 0 frames played).
+            track.bufferSizeInFrames = rate * 120 / 1000
             codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
             codec.setCallback(object : MediaCodec.Callback() {
                 override fun onInputBufferAvailable(mc: MediaCodec, index: Int) { if (!released) { inputs.addLast(index); pump() } }
@@ -517,7 +519,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                     if (released) return
                     try {
                         val out = mc.getOutputBuffer(index)
-                        // Never more than a quarter second behind the PC: what would queue beyond that is dropped.
+                        // Never far behind the PC: what would queue beyond the start mark and 125 ms is dropped.
                         val queued = written - (track.playbackHeadPosition.toLong() and 0xffffffffL)
                         // Only what can be heard counts as sound (asks for the focus, keeps the screen on): near-silence
                         // is decoded but neither asks nor plays.
@@ -526,16 +528,15 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                             focused = am.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
                             if (focused) held = false
                         }
-                        if (out != null && info.size > 0 && focused && !yielded && !held && queued < rate / 4) {
+                        if (out != null && info.size > 0 && focused && !yielded && !held && queued < track.bufferSizeInFrames + rate / 8) {
                             out.position(info.offset); out.limit(info.offset + info.size)
                             val n = track.write(out, info.size, AudioTrack.WRITE_NON_BLOCKING)
                             if (n > 0) written += n / 2
-                            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                                // Start once a little is there (so the first words do not stutter), or at the latest
-                                // 60 ms after the first of it (a short sound alone is not held back).
-                                if (queued + n / 2 > rate / 16) track.play()
-                                else if (!h.hasMessages(0, START)) h.postDelayed({ if (!released && !held) runCatching { track.play() } }, START, 60)
-                            }
+                            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) runCatching { track.play() }
+                            // Android starts the track once [bufferSizeInFrames] are queued; more sound normally fills
+                            // that within a few packets. A short sound alone would wait for the next one: 60 ms on,
+                            // what is missing up to the mark is filled with silence, so it plays now.
+                            if (!h.hasMessages(0, START)) h.postDelayed({ prime() }, START, 60)
                             if (audible) {
                                 lastSound = SystemClock.uptimeMillis()
                                 // Quiet for a while (the video paused or ended): the focus goes back to whoever wants it.
@@ -551,6 +552,19 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             }, h)
             codec.configure(f, null, null, 0)
             codec.start()
+        }
+
+        private val zeros = ByteArray(48000 * 2 * 120 / 1000)
+
+        /** A track still waiting for its start mark with nothing more coming: silence up to the mark. */
+        private fun prime() {
+            if (released || held) return
+            val head = track.playbackHeadPosition.toLong() and 0xffffffffL
+            if (head > 0) return // playing already
+            val missing = (track.bufferSizeInFrames - (written - head)).toInt()
+            if (missing <= 0) return
+            val n = runCatching { track.write(zeros, 0, minOf(missing * 2, zeros.size), AudioTrack.WRITE_NON_BLOCKING) }.getOrDefault(0)
+            if (n > 0) written += n / 2
         }
 
         /** The loudest sample of 16-bit PCM (little-endian) in [buf] from [offset], [size] bytes. */
