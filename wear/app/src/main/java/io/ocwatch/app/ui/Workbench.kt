@@ -1858,14 +1858,14 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
     }
     /** Pastes [picked] (a clipboard entry), else what 粘贴 types when its turn comes (a copy just before it counts). */
     fun paste(picked: String? = null) {
+        // When it was pressed: a confirmation counts only if pressed after the warning was shown.
+        val pressedAt = android.os.SystemClock.uptimeMillis()
         WindowClipboard.pending++
         KeyQueue.send(work, dropped = { WindowClipboard.pending-- }, paste = true) {
             val own = picked ?: WindowClipboard.text
             // A paste that does not paste (refused, or waiting for its second tap) takes with it what was pressed after
-            // it: an Enter must never run what happened to be in the line instead. Only another paste press is kept
-            // while it waits (that is the second tap).
+            // it: an Enter must never run what happened to be in the line instead.
             var sent = false
-            var waiting = false
             try {
                 runCatching {
                     if (stale()) { note = "窗口已经变了，没有粘贴"; return@runCatching }
@@ -1885,10 +1885,9 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                         if (window == 0L) { note = "实时连接断了，多行内容暂不粘贴"; return@runCatching }
                         val a = WindowClipboard.armed
                         val now = android.os.SystemClock.uptimeMillis()
-                        if (a == null || a.text != text || a.session != session || now - a.at > 3000) {
+                        if (a == null || a.text != text || a.session != session || now - a.at > 3000 || pressedAt <= a.at) {
                             WindowClipboard.armed = WindowClipboard.Armed(now, text, session)
                             note = "多行内容：终端可能逐行执行，再点一次粘贴"
-                            waiting = true
                             return@runCatching
                         }
                         WindowClipboard.armed = null
@@ -1928,7 +1927,8 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                     KeyQueue.abandon()
                     note = if (it is Changed) "窗口变了，粘贴停在半路，之后的按键已取消" else "粘贴中断，之后的按键已取消：请看窗口里的内容"
                 }
-                if (!sent) KeyQueue.abandon(keepPastes = waiting)
+                // Everything pressed before the warning showed goes, pastes too: only a tap made after it confirms.
+                if (!sent) KeyQueue.abandon()
             } finally { WindowClipboard.pending-- }
         }
     }
