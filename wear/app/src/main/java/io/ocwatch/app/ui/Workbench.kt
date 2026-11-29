@@ -1081,10 +1081,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         val margin = dial * 0.146f
         /** [pan] is measured from the centred position; a side that fits on the dial stays centred. */
         fun clampPan(p: Offset, z: Float = zoom): Offset {
+            // Whole (zoom 1): centred. Zoomed in: each side may go [margin] past the dial on both axes, so any corner
+            // of the window can be brought inside the round screen (even along an axis that fits).
             fun axis(v: Float, size: Float, screen: Float): Float {
-                val excess = size - screen
-                if (excess <= 0f) return 0f
-                val lim = excess / 2f + margin
+                if (z <= 1.01f) return 0f
+                val lim = kotlin.math.max(0f, size - screen) / 2f + margin
                 return v.coerceIn(-lim, lim)
             }
             return Offset(axis(p.x, imgW(z), w), axis(p.y, imgH(z), h))
