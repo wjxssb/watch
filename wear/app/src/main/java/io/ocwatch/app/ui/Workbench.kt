@@ -377,7 +377,7 @@ fun DocTextScreen(args: DocFind) {
                 val t = text
                 if (t == null) Dots(modifier = Modifier.padding(8.dp))
                 else if (t.isBlank()) Text("（这一页没有可提取的文字）", style = T.t.small, color = T.c.faint)
-                else Text(t, style = T.t.body, color = T.c.text)
+                else androidx.compose.foundation.text.selection.SelectionContainer { Text(t, style = T.t.body, color = T.c.text) }
             }
         }
     }

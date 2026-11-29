@@ -48,7 +48,12 @@ val LocalAskToolbar = staticCompositionLocalOf<AskToolbar?> { null }
 @Composable
 fun QuoteSource(name: String) {
     val t = LocalAskToolbar.current
-    androidx.compose.runtime.SideEffect { t?.source = name }
+    // Only while this screen is shown: leaving it clears the name, so another screen's text is never labelled
+    // with it (screens that name nothing quote without a source).
+    androidx.compose.runtime.DisposableEffect(t, name) {
+        t?.source = name
+        onDispose { if (t?.source == name) t.source = "" }
+    }
 }
 
 /**
@@ -105,27 +110,27 @@ fun BoxScope.AskCapsule(toolbar: AskToolbar, onAsk: (Quote) -> Unit) {
         val rect = runCatching { menu.contentBounds(c) }.getOrNull() ?: return@BoxWithConstraints
         val w = with(density) { maxWidth.toPx() }
         val h = with(density) { maxHeight.toPx() }
-        val pillW = with(density) { 76.dp.toPx() }
-        val pillH = with(density) { 28.dp.toPx() }
-        val gap = with(density) { 10.dp.toPx() }
-        // Below the selection when there is room (above the bottom curve), otherwise above it.
-        val below = rect.bottom + gap + pillH < h * 0.86f
-        val y = if (below) rect.bottom + gap else (rect.top - gap - pillH).coerceAtLeast(h * 0.12f)
+        val pillW = with(density) { 58.dp.toPx() }
+        val pillH = with(density) { 24.dp.toPx() }
+        val gap = with(density) { 4.dp.toPx() }
+        // Above the selection (the handles hang below it), unless that would run into the top of the dial.
+        val above = rect.top - gap - pillH > h * 0.12f
+        val y = if (above) rect.top - gap - pillH else (rect.bottom + with(density) { 22.dp.toPx() }).coerceAtMost(h * 0.86f - pillH)
         val x = (rect.center.x - pillW / 2).coerceIn(w * 0.12f, w * 0.88f - pillW)
         Row(
             Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }
-                .height(28.dp).widthIn(min = 68.dp)
-                .shadow(8.dp, CircleShape).clip(CircleShape).background(Color(0xFF26262C))
+                .height(24.dp).widthIn(min = 52.dp)
+                .clip(CircleShape).background(Color(0xF02A2A31))
                 .clickable {
                     Haptics.click(ctx)
                     toolbar.take(ctx)?.let { onAsk(Quote(it, toolbar.source)) }
                 }
-                .padding(horizontal = 11.dp),
+                .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Ic.Reply, null, Modifier.size(13.dp), tint = T.c.accent)
-            Spacer(Modifier.width(5.dp))
-            Text("问问", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1)
+            Icon(Ic.Reply, null, Modifier.size(11.dp), tint = T.c.accent)
+            Spacer(Modifier.width(4.dp))
+            Text("问问", style = T.t.tiny.copy(fontSize = T.t.tiny.fontSize * 0.95f, fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1)
         }
     }
 }
@@ -146,6 +151,34 @@ fun QuoteCard(q: Quote, modifier: Modifier = Modifier, onRemove: (() -> Unit)? =
         )
         if (onRemove != null) Box(Modifier.size(22.dp).clip(CircleShape).clickable(onClick = onRemove), contentAlignment = Alignment.Center) {
             Icon(Ic.Close, "移除", Modifier.size(11.dp), tint = T.c.muted)
+        }
+    }
+}
+
+/** Several quotes as one chip: the first, and how many more. Tapping opens the list (when [onOpen] is given). */
+@Composable
+fun QuotesChip(quotes: List<Quote>, modifier: Modifier = Modifier, onOpen: (() -> Unit)? = null, onRemove: (() -> Unit)? = null) {
+    if (quotes.isEmpty()) return
+    Row(modifier.then(if (onOpen != null) Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onOpen) else Modifier), verticalAlignment = Alignment.CenterVertically) {
+        QuoteCard(quotes.first(), Modifier.weight(1f, fill = false), onRemove = if (quotes.size == 1) onRemove else null)
+        if (quotes.size > 1) Text(
+            "+${quotes.size - 1}", style = T.t.tiny, color = T.c.muted,
+            modifier = Modifier.padding(start = 4.dp).clip(CircleShape).background(Color(0xFF2A2A31)).padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+/** The quotes of a draft, one row each, removable. */
+@Composable
+fun QuotesScreen(quotes: androidx.compose.runtime.snapshots.SnapshotStateList<Quote>) {
+    val nav = LocalNav.current
+    ListScreen { ctx ->
+        item { Heading("引用", sub = "${quotes.size} 段", modifier = morph(ctx.spec)) }
+        for (q in quotes.toList()) item {
+            Item(q.text.replace(Regex("\\s+"), " "), sub = q.source.ifEmpty { null }, icon = Ic.Reply, trailingIcon = Ic.Close, maxTitleLines = 2, modifier = morph(ctx.spec)) {
+                quotes.remove(q)
+                if (quotes.isEmpty()) nav.back()
+            }
         }
     }
 }

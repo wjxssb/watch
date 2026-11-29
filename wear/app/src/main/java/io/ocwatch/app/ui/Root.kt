@@ -204,6 +204,10 @@ private fun Main(app: App) {
     CompositionLocalProvider(
         LocalNav provides nav, LocalLinks provides { target -> openLink(app, nav, target, app.ui.directory.ifEmpty { null }) },
         androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider provides askToolbar, LocalAskToolbar provides askToolbar,
+        // Selection kept quiet: neutral grey handles, a soft highlight (the handles' size is fixed by Compose).
+        androidx.compose.foundation.text.selection.LocalTextSelectionColors provides androidx.compose.foundation.text.selection.TextSelectionColors(
+            handleColor = androidx.compose.ui.graphics.Color(0x808A8A93), backgroundColor = T.c.accent.copy(alpha = 0.28f),
+        ),
     ) {
       Box(Modifier.fillMaxSize()) {
         SwipeDismissableNavHost(navController = controller, startDestination = "home/root") {
@@ -221,9 +225,12 @@ private fun Main(app: App) {
                 }
             }
         }
+        // Quotes gather in the unsent message for the same conversation, so several can be asked about at once.
+        var askDraft by remember { mutableStateOf<ComposeArgs?>(null) }
         AskCapsule(askToolbar) { q ->
-            val draft = ComposeArgs(store.lastSessionId)
-            draft.draft.quotes.add(q)
+            val draft = askDraft?.takeIf { !it.sent && it.sessionId == store.lastSessionId } ?: ComposeArgs(store.lastSessionId).also { askDraft = it }
+            if (draft.draft.quotes.none { it.text == q.text }) draft.draft.quotes.add(q)
+            draft.prompted = draft.draft.quotes.size > 1 || draft.draft.text.isNotEmpty() // keyboard only for the first quote
             nav.go("compose", draft)
         }
       }
@@ -251,6 +258,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "image" to { k -> ImageScreen(LocalNav.current.arg<String>(k) ?: "") },
     "pages" to { k -> LocalNav.current.arg<PagesArgs>(k)?.let { PagesScreen(it) } },
     "mark" to { k -> LocalNav.current.arg<MarkArgs>(k)?.let { MarkScreen(it) } },
+    "quotes" to { k -> LocalNav.current.arg<androidx.compose.runtime.snapshots.SnapshotStateList<Quote>>(k)?.let { QuotesScreen(it) } },
     "workbench" to { k -> WorkbenchScreen(LocalNav.current.arg<String>(k)) },
     "wbFiles" to { k -> WbFilesScreen(LocalNav.current.arg<String>(k) ?: "") },
     "open" to { k ->

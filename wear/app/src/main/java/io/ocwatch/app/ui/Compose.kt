@@ -59,6 +59,8 @@ class Draft {
 class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: Boolean = false) {
     val draft = Draft().also { it.text = initial; it.shell = shell }
     var prompted = false
+    /** Set once it went out: a later "问问" then starts a new message instead of adding to this one. */
+    var sent = false
 }
 
 private val QUICK = listOf("继续", "好的，按你的方案做", "先停一下，说明你现在在做什么", "总结当前进度")
@@ -113,6 +115,7 @@ fun ComposeScreen(args: ComposeArgs) {
                         if (body.isNotEmpty() || files.isNotEmpty()) store.prompt(id, body, delivery, files, d.agents.toList())
                     }
                 }
+                args.sent = true
                 Haptics.click(ctx)
                 // Having just sent something, the wearer wants to see it and the reply: return to the end.
                 SessionViews.put(ctx, id, SessionViews.get(ctx, id).copy(follow = true))
@@ -139,7 +142,7 @@ fun ComposeScreen(args: ComposeArgs) {
             ) {
                 Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 30.dp, top = 7.dp, bottom = 7.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
                     // Quotes as small cards, attached pictures as pictures, other files as named chips: never a wall of text.
-                    for (q in d.quotes.toList()) QuoteCard(q, Modifier.padding(bottom = 3.dp)) { d.quotes.remove(q) }
+                    QuotesChip(d.quotes, Modifier.padding(bottom = 3.dp), onOpen = if (d.quotes.size > 1) ({ nav.go("quotes", d.quotes) }) else null) { d.quotes.clear() }
                     val pictures = d.files.filter { isImageUri(it) }
                     if (pictures.isNotEmpty()) Row(Modifier.padding(bottom = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         for (pic in pictures.take(3)) RemoteImage(pic, Modifier.size(width = 44.dp, height = 32.dp).clip(RoundedCornerShape(7.dp)), size = 160, scale = androidx.compose.ui.layout.ContentScale.Crop)

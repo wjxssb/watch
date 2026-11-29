@@ -499,7 +499,7 @@ private fun UserBubble(msg: Msg, onClick: () -> Unit) {
             // Links and file paths in it open like links in the answer.
             // Quoted passages show as small cards above the wearer's own words.
             val (quotes, text) = remember(j) { splitQuotes(j["text"].text) }
-            for (q in quotes.take(3)) QuoteCard(q, Modifier.padding(bottom = 4.dp))
+            QuotesChip(quotes, Modifier.padding(bottom = 4.dp))
             if (text.isNotBlank()) {
                 val styled = remember(text, colors) { linkifiedText(text, colors) { links(it) } }
                 Text(styled, style = T.t.body, color = T.c.text, maxLines = 7, overflow = TextOverflow.Ellipsis)
