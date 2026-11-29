@@ -238,4 +238,16 @@ class DragPathTest {
         org.junit.Assert.assertEquals(androidx.compose.ui.geometry.Offset(600f, 1400f), path.last())
         org.junit.Assert.assertTrue(path.any { (it - androidx.compose.ui.geometry.Offset(600f, 0f)).getDistance() < 2f })
     }
+
+    @Test
+    fun overshootAndReturnSurvives() {
+        // Right to 900, back to 300 along the same line: the far end (the reversal) must be kept.
+        fun O(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(x, y)
+        val path = ArrayList<androidx.compose.ui.geometry.Offset>()
+        for (i in 0..900) { path.add(O(i.toFloat(), 0f)); thinPath(path) }
+        for (i in 899 downTo 300) { path.add(O(i.toFloat(), 0f)); thinPath(path) }
+        org.junit.Assert.assertTrue(path.size <= 400)
+        org.junit.Assert.assertEquals(O(300f, 0f), path.last())
+        org.junit.Assert.assertTrue(path.any { (it - O(900f, 0f)).getDistance() < 2f })
+    }
 }

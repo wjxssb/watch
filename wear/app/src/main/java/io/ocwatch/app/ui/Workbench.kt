@@ -904,11 +904,13 @@ private fun simplify(points: List<Offset>, tolerance: Float): List<Offset> {
         if (b - a < 2) continue
         val pa = points[a]; val pb = points[b]
         val dx = pb.x - pa.x; val dy = pb.y - pa.y
-        val len = kotlin.math.sqrt(dx * dx + dy * dy)
+        val len2 = dx * dx + dy * dy
         var far = -1; var dist = -1f
         for (i in a + 1 until b) {
             val p = points[i]
-            val d = if (len == 0f) (p - pa).getDistance() else kotlin.math.abs(dy * p.x - dx * p.y + pb.x * pa.y - pb.y * pa.x) / len
+            // Distance to the segment itself (not the infinite line), so going past an end and back is kept.
+            val t = if (len2 == 0f) 0f else (((p.x - pa.x) * dx + (p.y - pa.y) * dy) / len2).coerceIn(0f, 1f)
+            val d = (p - Offset(pa.x + t * dx, pa.y + t * dy)).getDistance()
             if (d > dist) { dist = d; far = i }
         }
         if (dist > tolerance) { keep[far] = true; stack.addLast(a to far); stack.addLast(far to b) }
