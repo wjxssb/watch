@@ -1703,14 +1703,23 @@ object WindowClipboard {
         store?.edit()?.putString("history", all.toString())?.putString("current", text)?.apply()
     }
 
-    /** Copied just now: on top (once: the same text again moves up), and what 粘贴 types. */
-    fun copied(new: String) {
-        val t = new.take(LONGEST)
+    /** Copied just now: on top (once: the same text again moves up), and what 粘贴 types. Returns what was kept. */
+    fun copied(new: String): String {
+        val t = keep(new)
         history.removeAll { it.text == t }
         history.add(0, Entry(t, System.currentTimeMillis()))
         while (history.size > MOST) history.removeAt(history.lastIndex)
         text = t
         save()
+        return t
+    }
+
+    /** At most [LONGEST] characters, never half a character. */
+    private fun keep(t: String): String {
+        if (t.length <= LONGEST) return t
+        var end = LONGEST
+        if (Character.isHighSurrogate(t[end - 1])) end--
+        return t.substring(0, end)
     }
 
     fun use(e: Entry) { text = e.text; save() }
@@ -1718,8 +1727,8 @@ object WindowClipboard {
     fun edit(e: Entry, new: String) {
         val i = history.indexOf(e)
         if (i < 0 || new.isEmpty()) return
-        history[i] = e.copy(text = new.take(LONGEST))
-        if (text == e.text) text = new.take(LONGEST)
+        history[i] = e.copy(text = keep(new))
+        if (text == e.text) text = keep(new)
         save()
     }
 
@@ -1781,7 +1790,11 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                     if (text != before) break
                 }
                 when {
-                    text != before && text.isNotEmpty() -> { WindowClipboard.copied(text); note = "已复制 ${text.length} 字" }
+                    text != before && text.isNotEmpty() -> {
+                        val kept = WindowClipboard.copied(text)
+                        // Longer than the watch keeps: said, with how much was kept.
+                        note = if (kept.length < text.length) "太长，只留了前 ${kept.length} 字（共 ${text.length}）" else "已复制 ${text.length} 字"
+                    }
                     // The same text copied again: it is what the watch holds already.
                     text.isNotEmpty() && text == WindowClipboard.text -> note = "已复制 ${text.length} 字"
                     else -> note = "没有选中的文字：长按后拖动来选"
@@ -1954,7 +1967,7 @@ private fun KeyCapBase(label: String?, accent: Boolean, enabled: Boolean, onClic
 private fun ClipboardPage(onPaste: (WindowClipboard.Entry) -> Unit, onBack: () -> Unit) {
     val ctx = LocalContext.current
     var editing by remember { mutableStateOf<WindowClipboard.Entry?>(null) }
-    val edit = rememberTextInput { new -> editing?.let { WindowClipboard.edit(it, new) }; editing = null }
+    val edit = rememberTextInput(raw = true) { new -> editing?.let { WindowClipboard.edit(it, new) }; editing = null }
     var confirm by remember { mutableStateOf(false) }
     LaunchedEffect(confirm) { if (confirm) { delay(2500); confirm = false } }
     val items = WindowClipboard.history

@@ -578,6 +578,8 @@ export class Live {
           if (this.audio?.enc === enc && !this.ended) {
             this.stopAudio()
             this.text({ type: "error", what: "audio", error: why })
+            // Tried again in a while, whose the sound is found anew (one bad moment does not silence the window for good).
+            setTimeout(() => { if (this.wantAudio && !this.audio && !this.ended) this.startAudio() }, 5000)
           }
         },
       )

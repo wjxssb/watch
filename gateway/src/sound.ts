@@ -200,11 +200,14 @@ export class Tap {
     {
       const env = graphEnv(this.source.graph)
       let graph: any[]
-      const dump = await run(["pw-dump"], env)
+      // Whose a stream is cannot be told without the graph: then nothing is heard (the session ends, said to the watch),
+      // never what was linked before.
+      const dump = await exec(["pw-dump"], env)
+      if (!dump.ok) throw new Error("pw-dump 失败")
       try {
-        graph = JSON.parse(dump)
+        graph = JSON.parse(dump.out)
       } catch {
-        return // a graph that changed while it was written out: next second
+        throw new Error("音频图读不出来")
       }
       const props = (o: any) => o?.info?.props ?? {}
       const me = graph.find((o) => String(o.type).endsWith(":Node") && props(o)["node.name"] === this.name)
@@ -228,11 +231,14 @@ export class Tap {
         const out = o.info?.["output-port-id"] ?? props(o)["link.output.port"]
         if (inputs.includes(i)) have.set(Number(out), o.id)
       }
-      // A link that would not be made or undone is tried again next second (a stream may just have gone); three seconds
-      // in a row of that and this sound ends, said to the watch.
+      // Undone first, and at once: a stream no longer this window's must never stay heard (a failure ends the session).
+      for (const [out, link] of have) if (!want.has(out) && !(await exec(["pw-link", "-d", String(link)], env)).ok) {
+        throw new Error("撤不掉不属于这个窗口的声音")
+      }
+      // A link that would not be made is tried again next second (a stream may just have gone); three seconds in a row
+      // of that and this sound ends, said to the watch.
       let failed = false
       for (const out of want) if (!have.has(out)) failed = !(await exec(["pw-link", String(out), String(inputs[0])], env)).ok || failed
-      for (const [out, link] of have) if (!want.has(out)) failed = !(await exec(["pw-link", "-d", String(link)], env)).ok || failed
       this.failures = failed ? this.failures + 1 : 0
       if (this.failures >= 3) throw new Error("pw-link 一直失败")
     }

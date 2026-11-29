@@ -40,6 +40,8 @@ class TextEntryActivity : Activity() {
             textSize = 12f
             gravity = Gravity.CENTER
         }
+        // Raw: the text exactly as it is (a clipboard entry: its spaces, line breaks and letters stay as they are).
+        raw = intent.getBooleanExtra(EXTRA_RAW, false)
         field = EditText(this).apply {
             setText(intent.getStringExtra(EXTRA_INITIAL) ?: "")
             setSelection(text.length)
@@ -48,15 +50,16 @@ class TextEntryActivity : Activity() {
             setTextColor(0xFFEDEDED.toInt())
             textSize = 15f
             // One logical line that wraps: the keyboard's action key confirms instead of inserting a newline.
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+            inputType = if (raw) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
             setHorizontallyScrolling(false)
-            maxLines = 5
+            maxLines = if (raw) 7 else 5
             imeOptions = EditorInfo.IME_ACTION_DONE
             background = GradientDrawable().apply { setColor(0xFF1E1E23.toInt()); cornerRadius = dp(18f).toFloat() }
             setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
             setOnEditorActionListener { _, action, event ->
                 if (action == EditorInfo.IME_ACTION_DONE || action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_ACTION_GO ||
-                    (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+                    (!raw && event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
                 ) {
                     // The watch keyboard sends "done" first and commits its text right after: let it land.
                     postDelayed({ finishWithText() }, 150); true
@@ -112,7 +115,7 @@ class TextEntryActivity : Activity() {
         // The text itself is read a moment later: the keyboard commits it after its action.
         field.postDelayed({
             if (done) return@postDelayed
-            if (keyboardJustClosed && field.text.isNotBlank()) finishWithText() else { done = true; setResult(RESULT_CANCELED); finish() }
+            if (keyboardJustClosed && (if (raw) field.text.isNotEmpty() else field.text.isNotBlank())) finishWithText() else { done = true; setResult(RESULT_CANCELED); finish() }
         }, 150)
     }
 
@@ -134,11 +137,12 @@ class TextEntryActivity : Activity() {
 
 
     private var done = false
+    private var raw = false
 
     private fun finishWithText() {
         if (done) return
         done = true
-        val text = field.text.toString().trim()
+        val text = if (raw) field.text.toString() else field.text.toString().trim()
         setResult(if (text.isEmpty()) RESULT_CANCELED else RESULT_OK, Intent().putExtra(EXTRA_TEXT, text))
         finish()
     }
@@ -148,5 +152,6 @@ class TextEntryActivity : Activity() {
         const val EXTRA_INITIAL = "initial"
         const val EXTRA_ACCENT = "accent"
         const val EXTRA_TEXT = "text"
+        const val EXTRA_RAW = "raw"
     }
 }

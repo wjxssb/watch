@@ -524,12 +524,13 @@ fun ToastHost(message: String?, onDone: () -> Unit) {
  * and returns the text. A watch has no room for an inline keyboard.
  */
 @Composable
-fun rememberTextInput(onText: (String) -> Unit): (label: String, initial: String?) -> Unit {
+fun rememberTextInput(raw: Boolean = false, onText: (String) -> Unit): (label: String, initial: String?) -> Unit {
     var pending by remember { mutableStateOf(onText) }
     pending = onText
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val text = result.data?.getStringExtra(io.ocwatch.app.TextEntryActivity.EXTRA_TEXT)
-        if (!text.isNullOrBlank()) pending(text.trim())
+        // Raw: exactly what was entered (spaces and line breaks too); otherwise trimmed, and blank is nothing.
+        if (raw) { if (!text.isNullOrEmpty()) pending(text) } else if (!text.isNullOrBlank()) pending(text.trim())
     }
     val context = LocalContext.current
     val accent = T.c.accent.toArgb()
@@ -539,6 +540,7 @@ fun rememberTextInput(onText: (String) -> Unit): (label: String, initial: String
             .putExtra(io.ocwatch.app.TextEntryActivity.EXTRA_LABEL, label)
             .putExtra(io.ocwatch.app.TextEntryActivity.EXTRA_INITIAL, initial ?: "")
             .putExtra(io.ocwatch.app.TextEntryActivity.EXTRA_ACCENT, accent)
+            .putExtra(io.ocwatch.app.TextEntryActivity.EXTRA_RAW, raw)
         runCatching { launcher.launch(intent) }
     }
 }
