@@ -17,6 +17,8 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -831,23 +833,70 @@ private const val WEB_WIDTH = 1280
 private const val WEB_HEIGHT = 1000
 private const val WEB_PAGE_ZOOM = 80
 
+/** The window a WebScreen opened, and whether the wearer has already gone back past that screen. */
+private class OpenedPage {
+    @Volatile var id: String? = null
+    @Volatile var left = false
+    @Volatile var opening = false
+}
+
+/**
+ * Closes a page the watch opened for itself. The PC waits 2.5 s for the window and answers closed:false if it is
+ * still there (a slow page, a resize at that moment): ask again, then close it outright, so nothing the watch opened
+ * is left running. An error (the window is already gone) ends it.
+ */
+private fun closeOpenedPage(app: io.ocwatch.app.App, id: String) {
+    app.store.scope.launch {
+        runCatching {
+            for (attempt in 0..2) {
+                if (closeCard(app, id, force = attempt == 2)) break
+                delay(1000)
+            }
+        }
+    }
+}
+
 /** Opens a web page as a live browser window on the PC and shows it. */
 @Composable
-fun WebScreen(url: String) {
+fun WebScreen(url: String, navKey: String? = null) {
     val app = LocalApp.current
     val nav = LocalNav.current
-    var cardId by remember(url) { mutableStateOf("") }
     var error by remember(url) { mutableStateOf("") }
+    // The page belongs to this screen's place in the navigation: kept while that place exists (another screen opened
+    // on top, such as marking or reading mode, comes back to the same window), and closed when the wearer goes back
+    // past it, including a page whose window was still opening then.
+    val activity = LocalContext.current as? android.app.Activity
+    val page = remember(url, navKey) {
+        if (navKey == null) OpenedPage()
+        else nav.hold(navKey, { OpenedPage() }) { p ->
+            if (activity?.isChangingConfigurations != true) {
+                p.left = true
+                p.id?.let { closeOpenedPage(app, it) }
+            }
+        }
+    }
+    var cardId by remember(url) { mutableStateOf(page.id ?: "") }
     LaunchedEffect(url) {
+        if (page.id != null || page.opening) return@LaunchedEffect // already open (back from a screen on top)
+        page.opening = true
         try {
             // Opened at desktop size with the page at 80 %: the whole site fits its window (a narrow window made
             // wide sites cut themselves off and scroll sideways). The watch shows the window whole and the wearer
-            // zooms into the part to read or work on.
-            val id = app.api.feed(jsonOf("op" to "open_web", "url" to url, "width" to WEB_WIDTH, "height" to WEB_HEIGHT)).first.path("card", "id").text
-            if (id.isNotEmpty()) runCatching { app.api.feed(jsonOf("op" to "zoom", "card" to id, "to" to WEB_PAGE_ZOOM)) }
+            // zooms into the part to read or work on. The answer is awaited even if the wearer leaves meanwhile, so
+            // a window opened on the PC is always known, and closed.
+            val id = withContext(NonCancellable) {
+                val opened = app.api.feed(jsonOf("op" to "open_web", "url" to url, "width" to WEB_WIDTH, "height" to WEB_HEIGHT)).first.path("card", "id").text
+                page.id = opened.ifEmpty { null }
+                if (opened.isNotEmpty() && !page.left) runCatching { app.api.feed(jsonOf("op" to "zoom", "card" to opened, "to" to WEB_PAGE_ZOOM)) }
+                opened
+            }
+            if (id.isNotEmpty() && page.left) { closeOpenedPage(app, id); return@LaunchedEffect }
             cardId = id
-            if (cardId.isEmpty()) error = "窗口没有打开"
+            if (id.isEmpty()) { page.opening = false; error = "窗口没有打开" }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
+            page.opening = false // not opened: coming back tries again
             error = app.store.describe(e)
         }
     }
@@ -1020,21 +1069,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         }
     }
     DisposableEffect(cardId) {
-        // A page the watch opened for itself is closed when the wearer leaves it. The PC waits 2.5 s for the window
-        // and answers closed:false if it is still there (a slow page, a resize at that moment): ask again, then
-        // close it outright, so nothing the watch opened is left running.
-        onDispose {
-            if (closeOnLeave) store.scope.launch {
-                runCatching {
-                    for (attempt in 0..2) {
-                        val body = if (attempt < 2) jsonOf("op" to "close", "card" to cardId) else jsonOf("op" to "close", "card" to cardId, "force" to true)
-                        val r = app.api.feed(body).first
-                        if (r["closed"].bool || r["ok"].text == "false") break
-                        delay(1000)
-                    }
-                }
-            }
-        }
+        // A page the watch opened for itself is closed by the screen that opened it (WebScreen), when the wearer
+        // goes back past it; nothing to do here.
+        onDispose { }
     }
 
     if (menu) {
@@ -1069,7 +1106,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             item { Item("退格", icon = Ic.Undo, tint = T.c.muted, modifier = morph(lc.spec)) { act(jsonOf("op" to "key", "card" to cardId, "key" to "BackSpace")) } }
             item {
                 Item("关闭这个窗口", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
-                    store.act("关闭") {
+                    // A page the watch opened for itself: leaving closes it (see WebScreen), so this is just "back".
+                    if (closeOnLeave) nav.back()
+                    else store.act("关闭") {
                         if (closeCard(app, cardId)) nav.back()
                         else { menu = false; nav.go("cardClose", CardClose(cardId, title.ifEmpty { "这个程序" }, fromCard = true)) }
                     }

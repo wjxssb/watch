@@ -75,8 +75,23 @@ class Nav(private val controller: NavHostController, private val saved: LinkedHa
         if (key != null) {
             args.remove(key)
             saved.remove(key)
+            held.remove(key)
+            cleanups.remove(key)?.forEach { runCatching { it() } }
         }
     }
+
+    // Things a screen keeps for as long as its place in the navigation exists (not just while it is drawn: a screen
+    // opened on top takes it out of composition), with what to do when that place is finally gone.
+    private val held = HashMap<String, Any>()
+    private val cleanups = HashMap<String, MutableList<() -> Unit>>()
+
+    /** The object kept for the screen at [key], made by [create] the first time (and [onGone] run when it is released). */
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> hold(key: String, create: () -> T, onGone: (T) -> Unit = {}): T =
+        held[key] as? T ?: create().also { v ->
+            held[key] = v
+            cleanups.getOrPut(key) { ArrayList() }.add { onGone(v) }
+        }
 
     /** The argument for a screen, or null when it is missing or of another type. */
     inline fun <reified A> arg(key: String?): A? = raw(key) as? A
@@ -306,7 +321,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "apps" to { k -> AppsScreen(LocalNav.current.arg<String>(k) ?: "") },
     "card" to { k -> LocalNav.current.arg<String>(k)?.let { CardScreen(it) } },
     "cardClose" to { k -> LocalNav.current.arg<CardClose>(k)?.let { CardCloseScreen(it) } },
-    "web" to { k -> LocalNav.current.arg<String>(k)?.let { WebScreen(it) } },
+    "web" to { k -> LocalNav.current.arg<String>(k)?.let { WebScreen(it, k) } },
     "reader" to { k -> LocalNav.current.arg<String>(k)?.let { WebReaderScreen(it) } },
     "explainer" to { k -> LocalNav.current.arg<String>(k)?.let { ExplainerScreen(it) } },
     "code" to { k -> LocalNav.current.arg<CodeArgs>(k)?.let { CodeScreen(it) } },
