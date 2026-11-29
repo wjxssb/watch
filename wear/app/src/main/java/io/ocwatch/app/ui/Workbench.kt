@@ -882,6 +882,12 @@ fun WebReaderScreen(url: String) {
     }
 }
 
+/** The one click waiting to be told from a double-tap (see CardScreen), outliving restarts of the touch handler. */
+private class ClickWait {
+    var job: kotlinx.coroutines.Job? = null
+    var send: (() -> Unit)? = null
+}
+
 /**
  * One application or web window, live. Tap to click; pinch (or double-tap) to zoom into a part of it and drag to
  * move around; locked, drags scroll the program right where the finger is. Long-press then move for a precise
@@ -1048,6 +1054,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         }
         fun pointer(action: String, f: Offset, extra: Map<String, Any?> = emptyMap()) =
             act(jsonOf("op" to "pointer", "card" to cardId, "action" to action, "x" to f.x, "y" to f.y, "unit" to "fraction", *extra.toList().toTypedArray()))
+        val wait = remember(cardId) { ClickWait() }
         // A precise press-and-drag in progress (long-press, then move): drawn on the dial, sent when the finger lifts.
         var dragPath by remember { mutableStateOf<List<Offset>>(emptyList()) }
         Box(
@@ -1072,8 +1079,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     var lastTapAt = 0L
                     var lastTapPos = Offset.Zero
                     // At most one click waits (to tell it from a double-tap); a new tap elsewhere sends it at once.
-                    var pendingClick: kotlinx.coroutines.Job? = null
-                    var pendingSend: (() -> Unit)? = null
+                    // Kept outside this handler (in [wait]) so a restart of the handler can still cancel it.
+                    var pendingClick: kotlinx.coroutines.Job? by wait::job
+                    var pendingSend: (() -> Unit)? by wait::send
                     val edge = 24.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
