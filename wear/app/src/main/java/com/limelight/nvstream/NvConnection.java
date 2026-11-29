@@ -90,12 +90,17 @@ public class NvConnection {
     // start then gives up before it touches the native side, and only a connection that holds the slot is stopped
     // (and the slot given back once).
     private volatile boolean cancelled;
-    private boolean holdsSlot; // guarded by MoonBridge.class
+    private volatile boolean holdsSlot; // written under MoonBridge.class
+    private volatile NvHTTP http;       // the startup's requests, aborted by stop()
 
     public void stop() {
         cancelled = true;
-        // Interrupt any pending connection. This is thread-safe.
-        MoonBridge.interruptConnection();
+        NvHTTP h = http;
+        if (h != null) h.cancel();
+        // Interrupt a pending native connection, only this one's: a connection that never reached the native side
+        // must not cut off another one that did (cancelled is set before holdsSlot is read, and start() sets
+        // holdsSlot before it reads cancelled, so one of the two always sees the other).
+        if (holdsSlot) MoonBridge.interruptConnection();
 
         // Moonlight-core is not thread-safe with respect to connection start and stop, so
         // we must not invoke that functionality in parallel.
@@ -231,6 +236,8 @@ public class NvConnection {
     private boolean startApp() throws XmlPullParserException, IOException
     {
         NvHTTP h = new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider);
+        http = h;
+        if (cancelled) h.cancel();
 
         String serverInfo = h.getServerInfo(true);
         
@@ -434,11 +441,12 @@ public class NvConnection {
                 // Moonlight-core is not thread-safe with respect to connection start and stop, so
                 // we must not invoke that functionality in parallel.
                 synchronized (MoonBridge.class) {
+                    holdsSlot = true;
                     if (cancelled) {
+                        holdsSlot = false;
                         connectionAllowed.release();
                         return;
                     }
-                    holdsSlot = true;
                     MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, connectionListener);
                     int ret = MoonBridge.startConnection(context.serverAddress.address,
                             context.serverAppVersion, context.serverGfeVersion, context.rtspSessionUrl,

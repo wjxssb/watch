@@ -91,6 +91,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var deviceListener: InputManager.InputDeviceListener? = null
     private var boundBefore: android.net.Network? = null
     private var bound = false
+    private var holder: SurfaceHolder? = null    // the surface, once it has a size
+    private var netReady = false                // the process uses Wi-Fi
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -162,7 +164,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 val cm = getSystemService(ConnectivityManager::class.java)
                 boundBefore = cm.boundNetworkForProcess
                 bound = cm.bindProcessToNetwork(net)
-            } else status = "没有 Wi-Fi：手表要和电脑在同一个网络"
+            }
+            // Nothing goes to the PC before every socket of this process is on Wi-Fi.
+            if (bound) { netReady = true; startIfReady() } else status = "没有 Wi-Fi：手表要和电脑在同一个网络"
             while (true) { pads.tick(); delay(100) }
         }
     }
@@ -217,12 +221,19 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     // ---- surface ---------------------------------------------------------------------------------------------------
     override fun surfaceCreated(holder: SurfaceHolder) {}
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        if (started || stopped || isFinishing) return
+        this.holder = holder
+        startIfReady()
+    }
+
+    /** The stream starts once both are there: a surface to show it on, and the process on Wi-Fi. */
+    private fun startIfReady() {
+        val h = holder ?: return
+        if (!netReady || started || stopped || isFinishing) return
         started = true
-        decoder.setRenderTarget(holder)
+        decoder.setRenderTarget(h)
         conn.start(AndroidAudioRenderer(this, false), decoder, this)
     }
-    override fun surfaceDestroyed(holder: SurfaceHolder) { stopStream() }
+    override fun surfaceDestroyed(holder: SurfaceHolder) { this.holder = null; stopStream() }
 
     /**
      * The one way a stream ends (left, failed, cut off): every key and button let go of, the decoder told, and the

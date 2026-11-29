@@ -77,6 +77,15 @@ public class NvHTTP {
 
     private int httpsPort;
     
+    private volatile boolean cancelled;
+    private final java.util.Set<okhttp3.Call> inflight = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** OpenCode Watch: ends every request of this instance, the ones under way and any later one. */
+    public void cancel() {
+        cancelled = true;
+        for (okhttp3.Call c : inflight) c.cancel();
+    }
+
     /** Sockets for the PC (OpenCode Watch: the Wi-Fi network's); null = the default network. */
     public static volatile javax.net.SocketFactory socketFactory;
 
@@ -440,7 +449,18 @@ public class NvHTTP {
     private ResponseBody openHttpConnection(OkHttpClient client, HttpUrl baseUrl, String path, String query) throws IOException {
         HttpUrl completeUrl = getCompleteUrl(baseUrl, path, query);
         Request request = new Request.Builder().url(completeUrl).get().build();
-        Response response = performAndroidTlsHack(client).newCall(request).execute();
+        // OpenCode Watch: a stream or pairing the wearer left stops here (no further request goes to the PC: no
+        // quit, resume or launch after leaving), and a request under way is aborted.
+        if (cancelled) throw new IOException("cancelled");
+        okhttp3.Call call = performAndroidTlsHack(client).newCall(request);
+        inflight.add(call);
+        if (cancelled) call.cancel();
+        Response response;
+        try {
+            response = call.execute();
+        } finally {
+            inflight.remove(call);
+        }
 
         ResponseBody body = response.body();
         

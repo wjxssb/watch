@@ -2,7 +2,7 @@
 // does what the watch cannot do alone: says whether Sunshine is there and where to reach it on the local network,
 // starts it, enters the pairing PIN the watch made up (so the wearer never types one), and switches the NVIDIA cards
 // between the local models and games (gpu-mode), which the wearer confirms on the watch first.
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { randomBytes } from "node:crypto"
 
@@ -107,15 +107,23 @@ async function sunshineApi(c: { user: string; pass: string }, path: string, body
   return { status: res.status, body: parsed }
 }
 
-/** Sunshine's apps that take the NVIDIA cards (their command runs gpu-mode game): the watch confirms those first. */
-function gpuApps(): string[] {
+/**
+ * Sunshine's apps that take the NVIDIA cards (their command goes through scripts/game-launch.sh or gpu-mode game): the
+ * watch asks before those. null when the app list cannot be read: the watch then asks before every app.
+ */
+function gpuApps(): string[] | null {
   try {
     const conf = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/apps.json"), "utf8"))
-    return (conf.apps ?? []).filter((a: Json) => /gpu-mode["']?\s+game/.test(JSON.stringify([a.cmd, a.detached, a["prep-cmd"]]))).map((a: Json) => String(a.name))
+    if (!Array.isArray(conf.apps)) return null
+    return conf.apps.filter((a: Json) => /game-launch\.sh|gpu-mode["']?\s+game/.test(JSON.stringify([a.cmd, a.detached, a["prep-cmd"]]))).map((a: Json) => String(a.name))
   } catch {
-    return []
+    return null
   }
 }
+
+// The wearer's confirmation for game mode, used once by scripts/game-launch.sh within 60 s.
+const ALLOW_DIR = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`, "opencode-watch")
+const ALLOW_PATH = join(ALLOW_DIR, "game-allow")
 
 let switching: Promise<unknown> | null = null
 
@@ -149,6 +157,12 @@ export async function gameRoute(path: string, req: Request, stateDir: string): P
       await Bun.sleep(500)
     }
     return json({ error: "pin_not_taken" }, 504)
+  }
+  // The wearer confirmed game mode for the app about to start (scripts/game-launch.sh uses it once, within 60 s).
+  if (path === "/watch/game/allow" && req.method === "POST") {
+    mkdirSync(ALLOW_DIR, { recursive: true, mode: 0o700 })
+    writeFileSync(ALLOW_PATH, String(Date.now()), { mode: 0o600 })
+    return json({ ok: true })
   }
   // Game mode (the NVIDIA cards to games: the local models stop) or back to the models. Confirmed on the watch.
   if (path === "/watch/game/mode" && req.method === "POST") {

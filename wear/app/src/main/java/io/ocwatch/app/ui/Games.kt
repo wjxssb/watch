@@ -77,7 +77,8 @@ fun GamesScreen() {
     var httpsPort by remember { mutableStateOf(47984) }
     var apps by remember { mutableStateOf<List<NvApp>>(emptyList()) }
     var gpu by remember { mutableStateOf("") }
-    var gpuApps by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Apps that take the NVIDIA cards; null when the PC could not say: then every app asks first.
+    var gpuApps by remember { mutableStateOf<Set<String>?>(null) }
     var armed by remember { mutableStateOf<Int?>(null) }
     var armedModel by remember { mutableStateOf(false) }
     val posters = remember { mutableStateMapOf<Int, Bitmap?>() }
@@ -97,7 +98,7 @@ fun GamesScreen() {
                 s = store.api.get("/watch/game").obj
             }
             gpu = s["gpu"].text
-            gpuApps = s["gpuApps"].arr.map { it.text }.toSet()
+            gpuApps = (s["gpuApps"] as? kotlinx.serialization.json.JsonArray)?.map { it.text }?.toSet()
             httpsPort = s["httpsPort"].long.toInt().takeIf { it > 0 } ?: 47984
             if (GameNet.await() == null) { state = "没有 Wi-Fi：手表要和电脑在同一个网络"; busy = false; return@LaunchedEffect }
             val h = client.findHost(s["hosts"].arr.map { it.text })
@@ -146,9 +147,11 @@ fun GamesScreen() {
             Row(morph(ctx2.spec).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                 for (a in rows[r]) {
                     Poster(a, posters[a.appId], armed = armed == a.appId) {
+                        val takesGpu = gpuApps?.contains(a.appName) ?: true
                         // An app that takes the NVIDIA cards starts without asking only when the PC says, right now,
-                        // that they are already given to games; otherwise (models, switching, unknown) a second tap.
-                        if (a.appName in gpuApps && armed != a.appId) {
+                        // that they are already given to games; otherwise (models, switching, unknown) a second tap,
+                        // which tells the PC (the launch script there refuses without it: nothing stops unasked).
+                        if (takesGpu && armed != a.appId) {
                             scope.launch {
                                 val now = runCatching { store.api.get("/watch/game").obj["gpu"].text }.getOrDefault("")
                                 gpu = now.ifEmpty { gpu }
@@ -158,7 +161,11 @@ fun GamesScreen() {
                             return@Poster
                         }
                         armed = null
-                        GameActivity.start(ctx, h, httpsPort, a, quality.width, quality.height, quality.kbps)
+                        if (!takesGpu) { GameActivity.start(ctx, h, httpsPort, a, quality.width, quality.height, quality.kbps); return@Poster }
+                        store.act("游戏模式") {
+                            store.api.post("/watch/game/allow")
+                            GameActivity.start(ctx, h, httpsPort, a, quality.width, quality.height, quality.kbps)
+                        }
                     }
                 }
             }

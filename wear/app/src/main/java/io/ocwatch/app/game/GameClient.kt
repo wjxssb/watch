@@ -20,6 +20,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import kotlin.coroutines.resume
@@ -137,18 +138,36 @@ class GameClient(private val ctx: Context) {
      * while the exchange waits for it), so nothing has to be typed anywhere. When the gateway cannot enter it (the
      * user's own Sunshine login), [manual] shows the PIN to type in Sunshine's web page; the wait is bounded (NvHTTP).
      */
-    suspend fun pair(host: String, enterPin: suspend (String) -> Unit, manual: (String) -> Unit): PairingManager.PairState = coroutineScope {
-        val pin = PairingManager.generatePinString()
-        val entering = async { runCatching { enterPin(pin) }.onFailure { if (it !is kotlinx.coroutines.CancellationException) manual(pin) } }
-        val state = withContext(Dispatchers.IO) {
+    suspend fun pair(host: String, enterPin: suspend (String) -> Unit, manual: (String) -> Unit): PairingManager.PairState = pairing.withLock {
+        coroutineScope {
+            val pin = PairingManager.generatePinString()
+            val entering = async { runCatching { enterPin(pin) }.onFailure { if (it !is kotlinx.coroutines.CancellationException) manual(pin) } }
             val http = http(host)
-            val pm = PairingManager(http, crypto)
-            val s = pm.pair(http.getServerInfo(true), pin)
-            if (s == PairingManager.PairState.PAIRED) serverCert = pm.pairedCert
-            s
+            // The exchange blocks in OkHttp: it runs on a thread of its own, and leaving (cancellation) aborts its
+            // request at once; the lock is given up only once that thread has really ended.
+            var thread: Thread? = null
+            val state = try {
+                suspendCancellableCoroutine<PairingManager.PairState> { cont ->
+                    val t = Thread {
+                        try {
+                            val pm = PairingManager(http, crypto)
+                            val s = pm.pair(http.getServerInfo(true), pin)
+                            if (s == PairingManager.PairState.PAIRED) serverCert = pm.pairedCert
+                            cont.resumeWith(Result.success(s))
+                        } catch (e: Exception) {
+                            cont.resumeWith(Result.failure(e))
+                        }
+                    }
+                    thread = t
+                    cont.invokeOnCancellation { http.cancel() }
+                    t.start()
+                }
+            } finally {
+                entering.cancel()
+                thread?.let { t -> withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { t.join() } }
+            }
+            state
         }
-        entering.cancel()
-        state
     }
 
     suspend fun apps(host: String): List<NvApp> = withContext(Dispatchers.IO) { http(host).appList.toList() }
@@ -166,5 +185,7 @@ class GameClient(private val ctx: Context) {
 
     companion object {
         const val UNIQUE_ID = "0123456789ABCDEF"
+        // One pairing at a time; a cancelled one holds the lock until its thread has finished (cancelled: promptly).
+        private val pairing = kotlinx.coroutines.sync.Mutex()
     }
 }
