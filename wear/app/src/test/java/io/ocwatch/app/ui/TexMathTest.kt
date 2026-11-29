@@ -135,6 +135,11 @@ class QuoteTest {
         eq(null, pcPath("~/notes.md", null, ""))
         eq(null, pcPath("a.md", null, "/home/u"))
         eq("/x/论文 模板.pdf", pcPath("file:///x/%E8%AE%BA%E6%96%87%20%E6%A8%A1%E6%9D%BF.pdf", null, null))
+        eq("/home/u/a+b.txt", pcPath("file:///home/u/a+b.txt", null, null))
+        eq("/home/u/c#1.md", pcPath("file:///home/u/c%231.md#top", null, null))
+        eq("/home/u/project/report.pdf", pcPath("../project/report.pdf", "/home/u/project", null))
+        eq("/home/u/a.md", pcPath("a.md#heading", "/home/u", null))
+        eq("100%", pctDecode("100%"))
     }
 
     @Test
@@ -145,6 +150,8 @@ class QuoteTest {
         org.junit.Assert.assertTrue(d.hasFile("/home/u/r final.pdf"))
         d.removeFile("/home/u/r final.pdf")
         org.junit.Assert.assertTrue(d.files.isEmpty())
+        org.junit.Assert.assertTrue(d.addFile("/home/u/p/../p/r.pdf"))
+        org.junit.Assert.assertFalse(d.addFile("/home/u/p/r.pdf"))
     }
 
     @Test

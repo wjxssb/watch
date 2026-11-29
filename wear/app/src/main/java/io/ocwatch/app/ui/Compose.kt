@@ -65,14 +65,22 @@ class Draft {
      * path the message named. A copy and its original are one file here (quoting a document and its link adds it once).
      */
     val origins = HashMap<String, String>()
-    private fun same(a: String, b: String) = a == b || origins[a] == b || origins[b] == a || (origins[a] != null && origins[a] == origins[b])
+    private fun same(x: String, y: String): Boolean {
+        val a = normPath(x); val b = normPath(y)
+        return a == b || origins[a] == b || origins[b] == a || (origins[a] != null && origins[a] == origins[b])
+    }
     fun hasFile(path: String): Boolean = files.any { same(it, path) }
     fun removeFile(path: String) { files.removeAll { same(it, path) } }
-    /** Adds a file unless it (or a copy of it) is already attached; [origin] is the original a copy was saved from. */
+    /**
+     * Adds a file unless it (or a copy of it) is already attached. [origin] is the original a copy was saved from;
+     * when not given, a copy the watch saved itself is recognised (see [SavedCopies]). Paths are kept normalised.
+     */
     fun addFile(path: String, origin: String? = null): Boolean {
-        if (origin != null && origin != path) origins[path] = origin
-        if (hasFile(path)) return false
-        files.add(path); return true
+        val p = normPath(path)
+        val o = (origin ?: SavedCopies.originOf(p))?.let { normPath(it) }
+        if (o != null && o != p) origins[p] = o
+        if (hasFile(p)) return false
+        files.add(p); return true
     }
     /** Screens editing this draft right now (pickers): a merge waits until they are closed. */
     var editors by mutableStateOf(0)
@@ -227,6 +235,46 @@ object Drafts {
         a.mergedInto = newer
         if (AskState.target === a) AskState.target = newer
     }
+}
+
+/** An absolute PC path with "//", "." and ".." resolved, so one file has one spelling. Others are left as they are. */
+fun normPath(p: String): String {
+    if (!p.startsWith("/")) return p
+    val out = ArrayList<String>()
+    for (s in p.split('/')) when (s) {
+        "", "." -> {}
+        ".." -> if (out.isNotEmpty()) out.removeAt(out.size - 1)
+        else -> out.add(s)
+    }
+    return "/" + out.joinToString("/")
+}
+
+/**
+ * Files the watch had the PC save out of a message (their bytes lived only in the conversation): copy -> the
+ * original path the message named, when it named one. Lets every way of attaching treat a copy and its original
+ * as one file, and keeps a copy's folder (a cache) from becoming a conversation's workspace. In memory, bounded.
+ */
+object SavedCopies {
+    private val map = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 64
+    }
+    @Synchronized fun put(copy: String, origin: String?) { map[normPath(copy)] = origin?.let { normPath(it) } ?: "" }
+    @Synchronized fun isCopy(p: String) = map.containsKey(normPath(p))
+    @Synchronized fun originOf(p: String): String? = map[normPath(p)]?.ifEmpty { null }
+}
+
+/** Percent-decoding as in a URI path (not a form): "%XX" bytes as UTF-8, '+' left alone; a stray '%' is kept. */
+fun pctDecode(s: String): String {
+    if ('%' !in s) return s
+    val out = java.io.ByteArrayOutputStream()
+    var i = 0
+    while (i < s.length) {
+        val c = s[i]
+        val hex = if (c == '%' && i + 2 < s.length) s.substring(i + 1, i + 3).toIntOrNull(16) else null
+        if (hex != null) { out.write(hex); i += 3 }
+        else { out.write(c.toString().toByteArray(Charsets.UTF_8)); i++ }
+    }
+    return out.toString("UTF-8")
 }
 
 /** A PC path as a file URL, each part encoded (spaces, '#', '?' and non-ASCII names stay intact). */

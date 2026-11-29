@@ -77,6 +77,7 @@ fun MarkScreen(a: MarkArgs) {
     fun done() {
         if (busy || marks.isEmpty()) return
         busy = true
+        val here = app.ui.directory // where the wearer is now, for a new conversation's folder
         // Tied to this screen: leaving it cancels the upload, so nothing navigates from under the wearer later.
         scope.launch {
             try {
@@ -86,6 +87,7 @@ fun MarkScreen(a: MarkArgs) {
                     ?: throw IllegalStateException("没有保存成功")
                 // Just the marked picture, like any attached image; the wearer's own words go with it.
                 val draft = Drafts.forSession(a.sessionId)
+                draft.followFolder(here)
                 draft.draft.addFile(path)
                 nav.back()
                 nav.go("compose", draft)

@@ -326,8 +326,11 @@ fun displayName(path: String): String = path.substringAfterLast('/').replace(Reg
  */
 fun askAbout(nav: Nav, path: String) {
     val a = Drafts.forSession(null)
-    // A file saved from a message lives in the watch cache, which is no place to work in.
-    if (a.isEmpty() && !path.contains("/.cache/opencode-watch/")) { a.draft.directory = path.substringBeforeLast('/'); a.draft.directoryChosen = true }
+    // A copy saved from a message lives in a cache, which is no place to work in: its original's folder is,
+    // when the message named one; otherwise the draft follows where the wearer is.
+    val home = if (SavedCopies.isCopy(path)) SavedCopies.originOf(path)?.substringBeforeLast('/') else path.substringBeforeLast('/')
+    if (a.isEmpty() && !home.isNullOrEmpty()) { a.draft.directory = home; a.draft.directoryChosen = true }
+    else a.followFolder(App.instance.ui.directory)
     a.draft.addFile(path)
     nav.go("compose", a)
 }
@@ -482,7 +485,7 @@ private fun WbTableScreen(d: JsonObject) {
                     for (s in sheets.take(4)) Tag(s, if (s == t["sheet"].text) T.c.accent else T.c.muted, Modifier.clickable { sheet = s })
                 }
             }
-            item { TableBlock(rows) }
+            item { LinksIn(path.substringBeforeLast('/')) { TableBlock(rows) } }
             item { PillButton("逐行查看", primary = false, icon = Ic.Stack) { nav.go("table", TableArgs(rows, path.substringBeforeLast('/'))) } }
             if (first > 0) item { Item("上一段", icon = Ic.Up, tint = T.c.muted, modifier = morph(ctx.spec)) { first = (first - 40).coerceAtLeast(0) } }
             if (first + body.size < total) item { Item("下一段", sub = "第 ${first + body.size + 1} 行起", icon = Ic.Down, tint = T.c.muted, modifier = morph(ctx.spec)) { first += 40 } }
@@ -832,6 +835,7 @@ fun WebReaderScreen(url: String) {
                         RoundAction(Ic.Globe, size = 34.dp, label = "实时页面") { nav.go("web", url) }
                         RoundAction(Ic.Chat, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) {
                             val a = Drafts.forSession(null)
+                            a.followFolder(app.ui.directory) // the folder the wearer is in when it gets its first words
                             val line = "看一下这个网页：$url"
                             if (!a.draft.text.contains(url)) a.draft.text = listOf(a.draft.text.trim(), line).filter { it.isNotEmpty() }.joinToString("\n")
                             nav.go("compose", a)

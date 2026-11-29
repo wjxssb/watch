@@ -440,7 +440,7 @@ fun openAttachment(app: App, nav: Nav, a: Attachment) {
             val q = a.ref.split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }
             val r = app.api.get("/watch/attachment", q + ("save" to "1"))
             val p = r["path"].text
-            if (p.isEmpty()) app.store.toast("打不开这个附件") else nav.go("open", OpenArgs(p))
+            if (p.isEmpty()) app.store.toast("打不开这个附件") else { SavedCopies.put(p, a.path); nav.go("open", OpenArgs(p)) }
         }
         a.path != null -> nav.go("open", OpenArgs(a.path))
         else -> app.store.toast("这个附件没有可打开的内容")
@@ -841,7 +841,7 @@ fun quoteImage(app: App, uri: String, shown: ImageBitmap) {
             uri.startsWith("/") -> uri
             uri.startsWith("gw:/watch/attachment?") -> {
                 val q = uri.substringAfter('?').split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }.filterKeys { it != "size" }
-                app.api.get("/watch/attachment", q + ("save" to "1"))["path"].text
+                app.api.get("/watch/attachment", q + ("save" to "1"))["path"].text.also { if (it.isNotEmpty()) SavedCopies.put(it, null) }
             }
             else -> {
                 // A data: picture or a page view: send the pixels shown.
@@ -871,9 +871,12 @@ fun quoteLink(app: App, raw: String, baseDir: String?) {
     when {
         t.startsWith("http://") || t.startsWith("https://") ->
             store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "链接"))) "已引用链接" else "已引用过")
-        t.startsWith("opencode://file") -> t.substringAfter('?', "").split('&').firstOrNull { it.startsWith("path=") }
-            ?.let { java.net.URLDecoder.decode(it.removePrefix("path="), "UTF-8") }?.let { pcPath(it, baseDir, app.ui.directory) }
-            ?.let { file(it) } ?: store.toast("这个链接引用不了")
+        t.startsWith("opencode://file") -> {
+            val named = t.substringAfter('?', "").split('&').firstOrNull { it.startsWith("path=") }?.let { pctDecode(it.removePrefix("path=")) }
+            val abs = named?.let { pcPath(it, baseDir, app.ui.directory) }
+            // Somewhere the watch cannot place: the words are quoted instead of attaching a guess.
+            if (abs != null) file(abs) else store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(named ?: t, "路径"))) "已引用" else "已引用过")
+        }
         t.startsWith("opencode://") || t.startsWith("ssh://") || t.startsWith("mailto:") || t.startsWith("tel:") || t.startsWith("#") ->
             store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "链接"))) "已引用链接" else "已引用过")
         else -> {
@@ -889,16 +892,18 @@ fun quoteLink(app: App, raw: String, baseDir: String?) {
  * taken from [base], and "~" from the home folder seen in [base] or [here]. Null when it cannot be known.
  */
 fun pcPath(raw: String, base: String?, here: String?): String? {
-    var p = if (raw.startsWith("file://")) java.net.URLDecoder.decode(raw.removePrefix("file://"), "UTF-8") else raw
-    p = p.substringBefore('#').replace(Regex(":\\d+(:\\d+)?$"), "").trim()
+    // A file URL: query and fragment come off first, then %XX is decoded (a '+' stays a '+', a '%23' a '#').
+    var p = if (raw.startsWith("file://")) pctDecode(raw.removePrefix("file://").substringBefore('?').substringBefore('#'))
+    else raw.replace(Regex("#[^/#]*$"), "") // a heading anchor after a plain path
+    p = p.replace(Regex(":\\d+(:\\d+)?$"), "").trim()
     if (p.isEmpty()) return null
     val homeRe = Regex("^/(home/[^/]+|root)(?=/|$)")
     return when {
         p.startsWith("/") -> p
         p == "~" || p.startsWith("~/") -> listOfNotNull(base, here).firstNotNullOfOrNull { homeRe.find(it)?.value }?.let { it + p.drop(1) }
-        !base.isNullOrEmpty() && base.startsWith("/") -> base.trimEnd('/') + "/" + p.removePrefix("./")
+        !base.isNullOrEmpty() && base.startsWith("/") -> "$base/$p"
         else -> null
-    }?.trimEnd('/')
+    }?.let { normPath(it) }
 }
 
 /** Long-press on a file in a message: the file itself is attached (bytes kept in the message are saved on the PC first). */
@@ -909,7 +914,7 @@ fun quoteAttachment(app: App, a: Attachment) {
     store.act("引用附件") {
         val path = a.ref?.let { ref ->
             val q = ref.split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }
-            app.api.get("/watch/attachment", q + ("save" to "1"))["path"].text.ifEmpty { null }
+            app.api.get("/watch/attachment", q + ("save" to "1"))["path"].text.ifEmpty { null }?.also { SavedCopies.put(it, a.path) }
         } ?: a.path
         if (path == null) { store.toast("这个附件引用不了"); return@act }
         val draft = AskState.gather(target, here)
