@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -93,26 +92,42 @@ fun ZoomableImage(bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)?
                 .onRotaryScrollEvent { e -> zoomAt(center, scale * (1f + e.verticalScrollPixels / 500f)); true }
                 .focusRequester(focus).focusable()
                 .pointerInput(resetKey, b) {
-                    detectTapGestures(onDoubleTap = { p -> if (scale > 1.2f) zoomAt(center, 1f) else zoomAt(p, 2.6f) })
-                }
-                .pointerInput(resetKey, b) {
+                    // One handler for everything, so a tap and a drag never fight: a press that barely moves and is
+                    // short is a tap, two taps close together a double-tap (zoom in at that point, or back out).
+                    val slop = viewConfiguration.touchSlop
+                    var lastTapAt = 0L
+                    var lastTapPos = Offset.Zero
                     awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
+                        val down = awaitFirstDown(requireUnconsumed = false)
                         var travel = Offset.Zero
+                        var moved = false
                         var pinched = false
+                        var multi = false
                         do {
                             val event = awaitPointerEvent()
+                            if (event.changes.size > 1) multi = true
                             val zoom = event.calculateZoom()
                             val pan = event.calculatePan()
                             if (zoom != 1f) pinched = true
-                            if (pinched || scale > 1.01f) {
+                            travel += pan
+                            if (!moved && travel.getDistance() > slop) moved = true
+                            if (pinched || (scale > 1.01f && moved)) {
                                 val c = event.calculateCentroid(useCurrent = true)
                                 if (zoom != 1f && c != Offset.Unspecified) zoomAt(c, scale * zoom)
                                 offset = clamp(offset + pan, scale)
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            } else travel += pan
+                            }
                         } while (event.changes.any { it.pressed })
-                        if (onPage != null && !pinched && scale <= 1.01f) {
+                        val now = System.currentTimeMillis()
+                        if (!moved && !pinched && !multi) {
+                            val isDouble = now - lastTapAt < 350 && (down.position - lastTapPos).getDistance() < slop * 4
+                            if (isDouble) {
+                                lastTapAt = 0L
+                                if (scale > 1.2f) zoomAt(center, 1f) else zoomAt(down.position, 2.6f)
+                            } else { lastTapAt = now; lastTapPos = down.position }
+                            return@awaitEachGesture
+                        }
+                        if (onPage != null && !pinched && scale <= 1.01f && moved) {
                             when {
                                 travel.x < -swipe && abs(travel.x) > abs(travel.y) -> onPage(1)
                                 travel.x > swipe && abs(travel.x) > abs(travel.y) -> onPage(-1)

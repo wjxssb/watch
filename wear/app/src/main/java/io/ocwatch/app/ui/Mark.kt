@@ -68,7 +68,9 @@ fun MarkScreen(a: MarkArgs) {
     val density = LocalDensity.current
     val marks = remember { mutableStateListOf<Mark>() }
     var current by remember { mutableStateOf<List<Offset>>(emptyList()) }
-    var box by remember { mutableStateOf(false) }
+    // The tool in hand: pen, box, or none (tap the active tool again to put it down; drags then do nothing).
+    var tool by remember { mutableStateOf<String?>("pen") }
+    val box = tool == "box"
     var busy by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
@@ -111,7 +113,8 @@ fun MarkScreen(a: MarkArgs) {
 
         Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         Canvas(
-            Modifier.fillMaxSize().pointerInput(box) {
+            Modifier.fillMaxSize().pointerInput(tool) {
+                if (tool == null) return@pointerInput
                 detectDragGestures(
                     onDragStart = { p -> current = listOf(toPicture(p)) },
                     onDragEnd = {
@@ -177,7 +180,7 @@ fun MarkScreen(a: MarkArgs) {
 
         // Top: what to do, until the first mark is made.
         if (marks.isEmpty() && current.isEmpty()) Text(
-            if (box) "框出重点" else "圈出重点", style = T.t.tiny, color = T.c.text,
+            when (tool) { "box" -> "框出重点"; "pen" -> "圈出重点"; else -> "选一个工具" }, style = T.t.tiny, color = T.c.text,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 22.dp).clip(CircleShape).background(Color(0xE6151518)).padding(horizontal = 11.dp, vertical = 4.dp),
         )
         // Bottom: one slim capsule with the tools, in reach of the thumb and clear of the picture's middle.
@@ -185,8 +188,10 @@ fun MarkScreen(a: MarkArgs) {
             Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(34.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 3.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            ToolDot(Ic.Pencil, "画圈", selected = !box) { box = false }
-            ToolDot(Ic.Expand, "框选", selected = box) { box = true }
+            // Leave marking without the side key.
+            ToolDot(Ic.Close, "退出标记") { nav.back() }
+            ToolDot(Ic.Pencil, "画圈", selected = tool == "pen") { tool = if (tool == "pen") null else "pen" }
+            ToolDot(Ic.Expand, "框选", selected = tool == "box") { tool = if (tool == "box") null else "box" }
             ToolDot(Ic.Undo, "撤销", enabled = marks.isNotEmpty()) { if (marks.isNotEmpty()) marks.removeAt(marks.lastIndex) }
             Box(
                 Modifier.size(28.dp).clip(CircleShape).background(if (marks.isNotEmpty() && !busy) T.c.accent else Color(0xFF2E2E35))
