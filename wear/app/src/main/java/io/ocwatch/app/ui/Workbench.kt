@@ -1797,6 +1797,9 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
     fun still() { if (stale()) throw Changed() }
     fun key(k: String) = KeyQueue.send(store.scope) {
         if (stale()) { note = "窗口已经变了，按键没有发出"; return@send }
+        // A key pressed after "再点一次粘贴" is the wearer's own choice (the note says nothing was pasted): it goes, and
+        // the paste waiting for its second tap is given up (a later paste asks again).
+        WindowClipboard.armed = null
         runCatching { app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to k)) }.onFailure { note = store.describe(it) }
     }
     /** The window's clipboard: its text, and whether the PC cut it (over a million characters: its length unknown). */
