@@ -63,6 +63,7 @@ fun ZoomableImage(
     val focus = remember { FocusRequester() }
     val ctx = LocalContext.current
     val density = LocalDensity.current
+    val hostView = androidx.compose.ui.platform.LocalView.current
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     LaunchedEffect(scale > 1.01f) { onZoomChanged(scale > 1.01f) }
 
@@ -107,6 +108,9 @@ fun ZoomableImage(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         // Zoomed in, a touch at the very left edge is "go back", not a pan.
                         if (scale > 1.01f && down.position.x < edge) return@awaitEachGesture
+                        // Where sideways drags mean something here (panning a zoomed picture, turning pages), a touch
+                        // away from the left edge is kept from the watch's swipe-to-dismiss; the edge still goes back.
+                        if (down.position.x >= edge && (scale > 1.01f || onPage != null)) hostView.parent?.requestDisallowInterceptTouchEvent(true)
                         var travel = Offset.Zero
                         var moved = false
                         var pinched = false

@@ -882,6 +882,18 @@ fun WebReaderScreen(url: String) {
     }
 }
 
+/**
+ * Keeps a drag's way within 400 points (what the program is sent, and what is drawn): past that, every other point
+ * is dropped, the first and the latest always kept, so a long drag is evenly thinned, never cut short.
+ */
+private fun thinPath(path: ArrayList<Offset>) {
+    if (path.size <= 400) return
+    val last = path.last()
+    val kept = path.filterIndexed { i, _ -> i % 2 == 0 }.toMutableList()
+    if (kept.last() != last) kept.add(last)
+    path.clear(); path.addAll(kept)
+}
+
 /** The one click waiting to be told from a double-tap (see CardScreen), outliving restarts of the touch handler. */
 private class ClickWait {
     var job: kotlinx.coroutines.Job? = null
@@ -916,6 +928,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // The click waiting to be told from a double-tap, and the tap it may pair with: kept for the whole screen, so
     // neither a restart of the touch handler nor a visit to the menu loses track of them.
     val wait = remember(cardId) { ClickWait() }
+    val hostView = androidx.compose.ui.platform.LocalView.current
     // Opening the menu drops a waiting click (what it would hit is no longer what the wearer is looking at).
     LaunchedEffect(menu) { if (menu) wait.clear() }
     BackHandler(enabled = menu) { menu = false }
@@ -1095,6 +1108,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         // A touch at the very left edge is "go back" (the dial's swipe), not the window's.
                         if (down.position.x < edge) return@awaitEachGesture
+                        // Anywhere else the touch is the window's: the watch's own swipe-to-dismiss (which would take
+                        // any rightward drag as "back") is told to keep out of it until the finger lifts.
+                        hostView.parent?.requestDisallowInterceptTouchEvent(true)
                         val startF = fractionAt(down.position)
                         var travel = Offset.Zero
                         var moved = false
@@ -1129,7 +1145,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                 if (!moved && travel.getDistance() > slop) { moved = true; if (!held) { pendingClick?.cancel(); pendingClick = null; pendingSend = null; lastTapAt = 0L } }
                                 if (held) {
                                     // Drawing the drag's way, a point every few pixels (the program gets all of them at the end).
-                                    if (path.isEmpty() || (ch.position - path.last()).getDistance() > 6f) { path.add(ch.position); if (path.size <= 400) dragPath = path.toList() }
+                                    if (path.isEmpty() || (ch.position - path.last()).getDistance() > 6f) { path.add(ch.position); thinPath(path); dragPath = path.toList() }
                                 } else if (moved) {
                                     val before = pan
                                     if (!locked) pan = clampPan(pan + d)
@@ -1146,7 +1162,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                 }
                                 ch.consume()
                             }
-                            if (event.changes.none { it.pressed }) break
+                            if (event.changes.none { it.pressed }) {
+                                // The drag ends exactly where the finger was lifted.
+                                if (held) event.changes.firstOrNull()?.position?.let { p -> if (path.isEmpty() || path.last() != p) path.add(p); thinPath(path); dragPath = path.toList() }
+                                break
+                            }
                         }
                         if (held) {
                             val pts = path.mapNotNull { fractionAt(it) }
@@ -1158,7 +1178,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                 pointer("click", first, mapOf("button" to 3, "clicks" to 1, "take" to true))
                             } else {
                                 Haptics.tick(ctx)
-                                pointer("drag", first, mapOf("button" to 1, "take" to true, "to" to pts.drop(1).take(400).map { listOf(it.x, it.y) }))
+                                pointer("drag", first, mapOf("button" to 1, "take" to true, "to" to pts.drop(1).map { listOf(it.x, it.y) }))
                             }
                             return@awaitEachGesture
                         }
