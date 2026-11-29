@@ -419,6 +419,9 @@ fun ComposeScreen(args: ComposeArgs) {
 
     val canSend = !sending && args.blocked() == null &&
         (d.text.isNotBlank() || d.command != null || d.skills.isNotEmpty() || (!d.shell && (d.files.isNotEmpty() || d.quotes.isNotEmpty())))
+    // The conversation being written to is the current one from now on: quotes, pictures and marks gathered after
+    // this (in the workbench, a document, a page) go to it; for a new conversation, to its draft.
+    LaunchedEffect(args) { store.lastSessionId = args.sessionId }
     androidx.compose.runtime.DisposableEffect(args) {
         args.onScreen = true
         onDispose { args.onScreen = false }

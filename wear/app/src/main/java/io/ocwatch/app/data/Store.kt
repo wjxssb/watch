@@ -125,6 +125,10 @@ class Store(val api: Api, val link: Link) {
     private var lastEventAt = 0L
 
     /** The conversation the wearer last had open: marks and "ask" actions elsewhere go there. */
+    /**
+     * The conversation the wearer is with: the one last opened, or none (a new conversation) once a new
+     * conversation's composer was opened. Quotes and marks made anywhere go to its draft.
+     */
     @Volatile var lastSessionId: String? = null
 
     fun transcript(id: String): Transcript {
