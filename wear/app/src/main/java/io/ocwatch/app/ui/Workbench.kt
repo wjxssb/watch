@@ -1689,8 +1689,9 @@ object WindowClipboard {
     /** Copies and pastes waiting or under way (in any window; they run one after another, in order). */
     var pending by androidx.compose.runtime.mutableIntStateOf(0)
     val busy: Boolean get() = pending > 0
-    /** A paste of several lines into a terminal waiting for its second tap: when it was asked, and of exactly what. */
-    var armed: Pair<Long, String>? = null
+    /** A paste of several lines into a terminal waiting for its second tap: when, of exactly what, into which window. */
+    data class Armed(val at: Long, val text: String, val card: String)
+    var armed: Armed? = null
     private var store: android.content.SharedPreferences? = null
     private const val MOST = 30
     private const val LONGEST = 100_000
@@ -1776,6 +1777,8 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
     remember { WindowClipboard.load(ctx); 0 }
     var page by remember { mutableStateOf("keys") }
     BackHandler(enabled = page == "clips") { page = "keys" }
+    // A confirmation asked here is for this window while its pad is open: gone when the pad closes.
+    DisposableEffect(cardId) { onDispose { if (WindowClipboard.armed?.card == cardId) WindowClipboard.armed = null } }
     fun key(k: String) = KeyQueue.send(store.scope) {
         runCatching { app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to k)) }.onFailure { note = store.describe(it) }
     }
@@ -1814,12 +1817,13 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                         }
                     }
                     // Nothing changed: no copy can be told to have happened (nothing selected, or the program did not
-                    // copy); never reported as one.
-                    else -> note = "没有复制到：先长按拖动选中文字"
+                    // copy); never reported as one, and what was pressed after it (a paste of it) is not done.
+                    else -> { KeyQueue.abandon(); note = "没有复制到：先长按拖动选中文字（之后的按键已取消）" }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                KeyQueue.abandon()
                 note = store.describe(e)
             } finally { WindowClipboard.pending-- }
         }
@@ -1842,8 +1846,8 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                     if (terminal && text.any { it == '\n' || it == '\r' }) {
                         val a = WindowClipboard.armed
                         val now = android.os.SystemClock.uptimeMillis()
-                        if (a == null || a.second != text || now - a.first > 3000) {
-                            WindowClipboard.armed = now to text
+                        if (a == null || a.text != text || a.card != cardId || now - a.at > 3000) {
+                            WindowClipboard.armed = WindowClipboard.Armed(now, text, cardId)
                             note = "多行内容：终端可能逐行执行，再点一次粘贴"
                             return@runCatching
                         }
