@@ -1681,8 +1681,9 @@ object WindowClipboard {
     var text by mutableStateOf("")
     /** What was copied, newest first (kept on the watch, also across restarts). */
     val history = androidx.compose.runtime.mutableStateListOf<Entry>()
-    /** A copy or paste is under way (in any window): the next waits for it. */
-    var busy by mutableStateOf(false)
+    /** Copies and pastes waiting or under way (in any window; they run one after another, in order). */
+    var pending by androidx.compose.runtime.mutableIntStateOf(0)
+    val busy: Boolean get() = pending > 0
     private var store: android.content.SharedPreferences? = null
     private const val MOST = 30
     private const val LONGEST = 100_000
@@ -1771,32 +1772,39 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
     fun key(k: String) = KeyQueue.send(store.scope) {
         runCatching { app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to k)) }.onFailure { note = store.describe(it) }
     }
-    suspend fun clip(which: String?): String =
-        app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "get", "which" to which)).first["text"].text
-    var busy by WindowClipboard::busy
+    /** The window's clipboard: its text, and whether the PC cut it (over a million characters: its length unknown). */
+    suspend fun clip(): Pair<String, Boolean> =
+        app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "get")).first.let { it["text"].text to it["cut"].bool }
+    val busy = WindowClipboard.busy
     // Copy and paste run on the app's own scope: leaving the pad does not cut them off half-way (a mark left in the
     // PC's clipboard, half a paste).
     val work = store.scope
+    // Every press is done, in order (none is dropped because another is under way): the queue sees to the order.
     fun copy() {
-        if (busy) return
-        busy = true
+        WindowClipboard.pending++
         KeyQueue.send(work) {
             try {
                 // The program's own copy (its key: a terminal's is Ctrl+Shift+C), seen by its clipboard changing. The
                 // clipboard is only read, never written: nothing of the PC's clipboard is ever overwritten here.
-                val before = clip(null)
+                val before = clip().first
                 app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+c" else "ctrl+c"))
                 var text = before
+                var cut = false
                 for (i in 0 until 12) {
                     delay(150)
-                    text = clip(null)
+                    val (t, c) = clip()
+                    text = t; cut = c
                     if (text != before) break
                 }
                 when {
                     text != before && text.isNotEmpty() -> {
                         val kept = WindowClipboard.copied(text)
-                        // Longer than the watch keeps: said, with how much was kept.
-                        note = if (kept.length < text.length) "太长，只留了前 ${kept.length} 字（共 ${text.length}）" else "已复制 ${text.length} 字"
+                        // Longer than the watch keeps (or than the PC hands out): said, with how much was kept.
+                        note = when {
+                            cut -> "太长：原文超过 100 万字，只留了前 ${kept.length} 字"
+                            kept.length < text.length -> "太长，只留了前 ${kept.length} 字（共 ${text.length}）"
+                            else -> "已复制 ${text.length} 字"
+                        }
                     }
                     // Nothing changed: no copy can be told to have happened (nothing selected, or the program did not
                     // copy); never reported as one.
@@ -1806,13 +1814,12 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                 throw e
             } catch (e: Exception) {
                 note = store.describe(e)
-            } finally { busy = false }
+            } finally { WindowClipboard.pending-- }
         }
     }
-    fun paste() {
-        if (busy) return
-        val text = WindowClipboard.text
-        busy = true
+    /** Pastes [text] (what 粘贴 types now, unless a clipboard entry was picked). */
+    fun paste(text: String = WindowClipboard.text) {
+        WindowClipboard.pending++
         KeyQueue.send(work) {
             try {
                 runCatching {
@@ -1820,6 +1827,15 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                         // Nothing copied on the watch: the program's own paste (what was copied on the PC).
                         app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+v" else "ctrl+v"))
                         note = "已粘贴电脑剪贴板"
+                        return@runCatching
+                    }
+                    if (terminal && (text.contains('\n') || text.contains('\t'))) {
+                        // Typed into a terminal, a line break is Enter: each line would run as it came. The terminal's own
+                        // paste instead (its clipboard, then Ctrl+Shift+V): a shell takes it as one pasted block and
+                        // runs nothing until Enter is pressed.
+                        app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "set", "text" to text))
+                        app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to "ctrl+shift+v"))
+                        note = "已粘贴 ${text.length} 字（多行，按回车才执行）"
                         return@runCatching
                     }
                     // Typed in, in order, a piece at a time (the feed takes at most 20 000 characters a request).
@@ -1836,11 +1852,11 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
                     KeyQueue.abandon()
                     note = "粘贴中断，之后的按键已取消：请看窗口里的内容"
                 }
-            } finally { busy = false }
+            } finally { WindowClipboard.pending-- }
         }
     }
     if (page == "clips") {
-        ClipboardPage(onPaste = { e -> WindowClipboard.use(e); paste(); page = "keys" }, onBack = { page = "keys" })
+        ClipboardPage(onPaste = { e -> WindowClipboard.use(e); paste(e.text); page = "keys" }, onBack = { page = "keys" })
         return
     }
     ListScreen { lc ->
@@ -1875,8 +1891,8 @@ private fun KeyPad(cardId: String, program: String, title: String, onClose: () -
         // Three to a row (the round edge cuts a fourth), the arrows as a cross; every key the same round cap.
         item {
             KeyRow(morph(lc.spec)) {
-                KeyCap(Ic.Copy, "复制", accent = true, enabled = !busy) { copy() }
-                KeyCap(Ic.Paste, "粘贴", accent = true, enabled = !busy) { paste() }
+                KeyCap(Ic.Copy, "复制", accent = true) { copy() }
+                KeyCap(Ic.Paste, "粘贴", accent = true) { paste() }
                 KeyCap(Ic.Enter, "回车") { key("Return") }
             }
         }
