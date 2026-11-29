@@ -63,7 +63,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     /** The connection now (main thread), and whether its callbacks still count (any thread). */
     private var ws: WebSocket? = null
     private var current: Listener? = null
-    private var closed = false
+    @Volatile private var closed = false
     /** The screen is not in front (the app went to the background). */
     private var stopped = false
     /** The watch's screen is dark. */
@@ -82,13 +82,20 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     private val troubles = ArrayDeque<Long>()
     private var videoRequest: String? = null
     private var requested: Region? = null
-    private var audioOn = false
+    @Volatile private var audioOn = false
     /** The streams of this connection, by number (the PC numbers them from 1 again on each connection). */
     private val metas = object : LinkedHashMap<Int, Region>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Region>?) = size > 8
     }
     private val video = VideoSink()
-    private var audio: AudioSink? = null
+    /** The sound player of this connection: made on the socket's own thread, where its packets arrive after it. */
+    @Volatile private var audio: AudioSink? = null
+    private val audioLock = Any()
+
+    private fun dropAudio() {
+        val old = synchronized(audioLock) { audio.also { audio = null } }
+        old?.release()
+    }
     private var pings = 0
 
     /**
@@ -123,7 +130,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         ws?.close(1000, null)
         ws = null
         connected = false
-        audio?.release(); audio = null
+        dropAudio()
     }
 
     /** The screen went to the background: the PC stops capturing until [resume]. */
@@ -194,7 +201,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         audioOn = on
         if (on) yielded = false
         ws?.send(if (on) """{"audio":true}""" else """{"audio":false}""")
-        if (!on) { audio?.release(); audio = null }
+        if (!on) dropAudio()
     }
 
     /**
@@ -277,12 +284,15 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                 }
                 "audio" -> {
                     val head = runCatching { Base64.decode(m["head"].text, Base64.DEFAULT) }.getOrNull() ?: return
-                    main.post {
-                        if (closed || !alive || !audioOn) return@post
-                        audio?.release()
-                        audio = runCatching { AudioSink(head) }.onFailure { audioError = "声音放不出来：${it.message}" }.getOrNull()
-                        if (audio != null) audioError = null
+                    if (closed || !alive || !audioOn) return
+                    // Made here, on the thread its packets come on: none of them can arrive before it is ready.
+                    val sink = runCatching { AudioSink(head) }
+                    val made = sink.getOrNull()
+                    val old = synchronized(audioLock) {
+                        if (made != null && alive && audioOn && !closed) audio.also { audio = made } else null.also { made?.release() }
                     }
+                    old?.release()
+                    main.post { audioError = if (made != null) null else "声音放不出来：${sink.exceptionOrNull()?.message}" }
                 }
                 else -> main.post { if (!closed && alive) onText(m) }
             }
