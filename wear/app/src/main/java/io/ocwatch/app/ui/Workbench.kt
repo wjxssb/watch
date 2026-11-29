@@ -1074,7 +1074,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         while (isActive) {
             delay(2000)
             val now = live.frames
-            playing = now - before >= 16 || android.os.SystemClock.uptimeMillis() - live.lastSound < 3000
+            playing = now - before >= 3 || android.os.SystemClock.uptimeMillis() - live.lastSound < 3000
             before = now
         }
     }

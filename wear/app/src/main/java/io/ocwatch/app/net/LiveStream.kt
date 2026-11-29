@@ -87,7 +87,11 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     private var audio: AudioSink? = null
     private var pings = 0
 
-    /** Frames decoded so far (the screen compares two counts to tell a playing video from a still page). */
+    /**
+     * Frames that carried a real change so far (the screen compares two counts to tell a playing video from a still
+     * page): measured, the PC's keep-alive frames of a still page are ~40 bytes and a blinking caret's at most ~140,
+     * a playing video's 250 and up.
+     */
     @Volatile var frames = 0L; private set
 
     // ---------------------------------------------------------------- connection (main thread)
@@ -222,7 +226,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         if (dark && SystemClock.uptimeMillis() - lastSound > 3000) { darkRest = true; return }
         failures++
         // Still pictures meanwhile; the live picture comes back by itself once the link does.
-        if (!everOpen && failures >= 3 && videoError == null) { videoError = LINK_DOWN; linkDown = true }
+        if (failures >= 3 && videoError == null) { videoError = LINK_DOWN; linkDown = true }
         val delayMs = (1000L shl (failures - 1).coerceAtMost(4))
         main.removeCallbacksAndMessages(RECONNECT)
         main.postDelayed({ connect() }, RECONNECT, delayMs)
@@ -366,7 +370,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             }
             queue.addLast(data to SystemClock.elapsedRealtimeNanos() / 1000)
             pumpInput()
-            frames++
+            if (data.size > 8 + 200) frames++
         }.let { }
 
         private fun startCodec(s: Surface, meta: Region): Boolean {
@@ -497,7 +501,10 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                         val out = mc.getOutputBuffer(index)
                         // Never more than a quarter second behind the PC: what would queue beyond that is dropped.
                         val queued = written - (track.playbackHeadPosition.toLong() and 0xffffffffL)
-                        if (out != null && info.size > 0 && !focused && !yielded) focused = am.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                        if (out != null && info.size > 0 && !focused && !yielded) {
+                            focused = am.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                            if (focused) held = false
+                        }
                         if (out != null && info.size > 0 && focused && !yielded && !held && queued < rate / 4) {
                             out.position(info.offset); out.limit(info.offset + info.size)
                             val n = track.write(out, info.size, AudioTrack.WRITE_NON_BLOCKING)
@@ -523,6 +530,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             if (released || !focused) return
             am.abandonAudioFocusRequest(focus)
             focused = false
+            held = false // a pause for someone else ends with giving the focus up; the next sound asks anew
         }
 
         fun feed(data: ByteArray) = h.post {
