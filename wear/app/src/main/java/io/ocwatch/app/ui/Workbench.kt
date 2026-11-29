@@ -835,7 +835,12 @@ private const val WEB_PAGE_ZOOM = 80
 
 /** The window a WebScreen opened, and whether the wearer has already gone back past that screen. */
 private class OpenedPage {
+    /** The window, once it is ready to show (observed by the screen). */
     var id by mutableStateOf<String?>(null)
+    /** Why it could not be opened (observed); empty while fine. */
+    var error by mutableStateOf("")
+    /** The window's id as soon as the PC answered, before it is ready to show. */
+    @Volatile var pending: String? = null
     @Volatile var left = false
     @Volatile var opening = false
 }
@@ -861,7 +866,6 @@ private fun closeOpenedPage(app: io.ocwatch.app.App, id: String) {
 fun WebScreen(url: String, navKey: String? = null) {
     val app = LocalApp.current
     val nav = LocalNav.current
-    var error by remember(url) { mutableStateOf("") }
     // The page belongs to this screen's place in the navigation: kept while that place exists (another screen opened
     // on top, such as marking or reading mode, comes back to the same window), and closed when the wearer goes back
     // past it, including a page whose window was still opening then.
@@ -871,11 +875,12 @@ fun WebScreen(url: String, navKey: String? = null) {
         if (navKey == null) OpenedPage()
         else nav.hold(navKey, { OpenedPage() }) { p ->
             p.left = true
-            p.id?.let { closeOpenedPage(app, it) }
+            (p.id ?: p.pending)?.let { closeOpenedPage(app, it) }
         }
     }
-    // Observed, so a screen that came back while the window was still opening shows it as soon as it is open.
+    // Observed, so a screen that came back while the window was still opening shows it (or why it failed) at once.
     val cardId = page.id ?: ""
+    val error = page.error
     LaunchedEffect(url) {
         if (page.id != null || page.opening) return@LaunchedEffect // already open (back from a screen on top)
         page.opening = true
@@ -886,17 +891,20 @@ fun WebScreen(url: String, navKey: String? = null) {
             // a window opened on the PC is always known, and closed.
             val id = withContext(NonCancellable) {
                 val opened = app.api.feed(jsonOf("op" to "open_web", "url" to url, "width" to WEB_WIDTH, "height" to WEB_HEIGHT)).first.path("card", "id").text
-                page.id = opened.ifEmpty { null }
+                // The page is set to 80 % before it is shown (no flash at 100 %); its id is kept the moment it is
+                // known (in [pending]) so leaving meanwhile still closes it.
+                page.pending = opened.ifEmpty { null }
                 if (opened.isNotEmpty() && !page.left) runCatching { app.api.feed(jsonOf("op" to "zoom", "card" to opened, "to" to WEB_PAGE_ZOOM)) }
+                page.id = opened.ifEmpty { null }
                 opened
             }
             if (id.isNotEmpty() && page.left) { closeOpenedPage(app, id); return@LaunchedEffect }
-            if (id.isEmpty()) { page.opening = false; error = "窗口没有打开" }
+            if (id.isEmpty()) { page.opening = false; page.error = "窗口没有打开" }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             page.opening = false // not opened: coming back tries again
-            error = app.store.describe(e)
+            page.error = app.store.describe(e)
         }
     }
     when {
