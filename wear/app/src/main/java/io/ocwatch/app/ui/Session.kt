@@ -1,5 +1,7 @@
 package io.ocwatch.app.ui
 
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.DisposableEffect
@@ -802,13 +804,50 @@ suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? = wi
     bmp
 }
 
+/**
+ * Puts a picture into the message being gathered: a file on the PC is attached as it is; a picture that only
+ * exists in a message (or on the watch) is saved on the PC first, so the agent receives the image itself.
+ */
+fun quoteImage(app: App, uri: String, shown: ImageBitmap) {
+    val store = app.store
+    store.act("引用图片") {
+        val path = when {
+            uri.startsWith("file://") -> android.net.Uri.decode(uri.removePrefix("file://"))
+            uri.startsWith("/") -> uri
+            uri.startsWith("gw:/watch/attachment?") -> {
+                val q = uri.substringAfter('?').split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }.filterKeys { it != "size" }
+                app.api.get("/watch/attachment", q + ("save" to "1"))["path"].text
+            }
+            else -> {
+                // A data: picture or a page view: send the pixels shown.
+                val out = java.io.ByteArrayOutputStream()
+                shown.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+                io.ocwatch.app.net.LenientJson.parseToJsonElement(String(app.api.postBytes("/watch/mark", out.toByteArray())))["path"].text
+            }
+        }
+        if (path.isEmpty()) { store.toast("这张图片引用不了"); return@act }
+        val draft = AskState.gather(store.lastSessionId)
+        if (path !in draft.draft.files) draft.draft.files.add(path)
+        store.toast("已引用图片")
+    }
+}
+
 @Composable
 fun RemoteImage(uri: String, modifier: Modifier = Modifier, size: Int = 420, scale: ContentScale = ContentScale.Fit, zoomUri: String? = null) {
     val app = LocalApp.current
     val nav = LocalNav.current
     val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, size) }
     val b = bmp
-    if (b != null) Image(b, null, modifier.clickable { nav.go("image", zoomUri ?: uri) }, contentScale = scale)
+    val ctx = LocalContext.current
+    // Tap to look closely; long-press to quote the picture in the message being gathered.
+    if (b != null) Image(
+        b, null,
+        modifier.combinedClickable(
+            onClick = { nav.go("image", zoomUri ?: uri) },
+            onLongClick = { Haptics.click(ctx); quoteImage(app, zoomUri ?: uri, b) },
+        ),
+        contentScale = scale,
+    )
     else Box(modifier.height(40.dp).background(T.c.surfaceHi), contentAlignment = Alignment.Center) { Icon(Ic.Image, null, Modifier.size(16.dp), tint = T.c.faint) }
 }
 

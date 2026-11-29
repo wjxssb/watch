@@ -226,10 +226,15 @@ private fun Main(app: App) {
             }
         }
         // Quotes gather in the conversation's unsent message (the same one Reply and ✎ use).
+        // "问问" gathers the quote and stays on the page, so the wearer can keep reading and picking; the capsule
+        // at the top ("↪ n · 去问") opens the message when they are ready.
         AskCapsule(askToolbar, sourceOf = { controller.currentBackStackEntry?.id }) { q ->
-            val draft = Drafts.forSession(store.lastSessionId)
+            val draft = AskState.gather(store.lastSessionId)
             if (draft.draft.quotes.none { it.text == q.text && it.source == q.source }) draft.draft.quotes.add(q)
-            draft.prompted = draft.draft.quotes.size > 1 || draft.draft.text.isNotEmpty() // keyboard only for the first quote
+            store.toast("已引用")
+        }
+        GatheredCapsule { draft ->
+            draft.prompted = draft.draft.text.isNotEmpty()
             nav.go("compose", draft)
         }
       }

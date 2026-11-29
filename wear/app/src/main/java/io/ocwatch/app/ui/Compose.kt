@@ -1,5 +1,7 @@
 package io.ocwatch.app.ui
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,11 +62,11 @@ class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: B
     val draft = Draft().also { it.text = initial; it.shell = shell }
     var prompted = false
     /** Set once it went out: a later "问问" then starts a new message instead of adding to this one. */
-    @Volatile var sent = false
+    var sent by mutableStateOf(false)
     /** Going out right now: frozen, no longer offered to new quotes. */
-    @Volatile var sending = false
+    var sending by mutableStateOf(false)
     /** Its composer is on screen (navigation after sending happens only then). */
-    @Volatile var onScreen = false
+    var onScreen by mutableStateOf(false)
 
     fun isEmpty() = draft.text.isBlank() && draft.files.isEmpty() && draft.quotes.isEmpty() && draft.agents.isEmpty() && draft.skills.isEmpty() && draft.command == null
 }
@@ -185,23 +187,28 @@ fun ComposeScreen(args: ComposeArgs) {
         ) {
             // The draft itself is the input control: tapping it opens voice/keyboard, so there is no separate button for that.
             Box(
-                Modifier.fillMaxWidth().height(62.dp).clip(RoundedCornerShape(20.dp)).background(T.c.surfaceHi)
+                Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(20.dp)).background(T.c.surfaceHi)
                     .clickable { input(prompt, null) },
             ) {
                 Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 30.dp, top = 7.dp, bottom = 7.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
-                    // Quotes as small cards, attached pictures as pictures, other files as named chips: never a wall of text.
-                    QuotesChip(d.quotes, Modifier.padding(bottom = 3.dp), onOpen = if (d.quotes.size > 1) ({ nav.go("quotes", d.quotes) }) else null) { d.quotes.clear() }
+                    // Everything gathered sits in one row (quote, pictures, files), scrolling sideways if it must:
+                    // compact, and the words below stay in view.
                     val pictures = d.files.filter { isImageUri(it) }
-                    if (pictures.isNotEmpty()) Row(Modifier.padding(bottom = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (pic in pictures.take(3)) RemoteImage(pic, Modifier.size(width = 44.dp, height = 32.dp).clip(RoundedCornerShape(7.dp)), size = 160, scale = androidx.compose.ui.layout.ContentScale.Crop)
-                    }
-                    for (f in d.files.filter { !isImageUri(it) }.take(3)) Row(
-                        Modifier.padding(bottom = 3.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2A31)).padding(horizontal = 7.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    val others = d.files.filter { !isImageUri(it) }
+                    if (d.quotes.isNotEmpty() || d.files.isNotEmpty()) Row(
+                        Modifier.padding(bottom = 4.dp).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(if (f.endsWith(".pdf", true)) Ic.Book else Ic.File, null, Modifier.size(11.dp), tint = if (f.endsWith(".pdf", true)) T.c.red else T.c.blue)
-                        Spacer(Modifier.width(4.dp))
-                        Text(f.substringAfterLast('/'), style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        QuotesChip(d.quotes, Modifier.widthIn(max = 110.dp), onOpen = if (d.quotes.size > 1) ({ nav.go("quotes", d.quotes) }) else null) { d.quotes.clear() }
+                        for (pic in pictures.take(4)) RemoteImage(pic, Modifier.size(width = 36.dp, height = 26.dp).clip(RoundedCornerShape(6.dp)), size = 140, scale = androidx.compose.ui.layout.ContentScale.Crop)
+                        for (f in others.take(3)) Row(
+                            Modifier.height(26.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2A31)).padding(horizontal = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(if (f.endsWith(".pdf", true)) Ic.Book else Ic.File, null, Modifier.size(11.dp), tint = if (f.endsWith(".pdf", true)) T.c.red else T.c.blue)
+                            Spacer(Modifier.width(4.dp))
+                            Text(f.substringAfterLast('/'), style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 80.dp))
+                        }
                     }
                     val tags = listOfNotNull(d.command?.let { "/$it" }) + d.agents.map { "@$it" } + d.skills.map { it.second }
                     if (tags.isNotEmpty()) Text(tags.joinToString("  "), style = T.t.tiny, color = T.c.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -138,6 +138,34 @@ fun BoxScope.AskCapsule(toolbar: AskToolbar, sourceOf: () -> String?, onAsk: (Qu
 }
 
 
+/** The message quotes and images are being gathered into, observed by the "↪ n · 去问" capsule. */
+object AskState {
+    var target by mutableStateOf<ComposeArgs?>(null)
+
+    fun gather(sessionId: String?): ComposeArgs = Drafts.forSession(sessionId).also { target = it }
+}
+
+/**
+ * While quotes or images are gathered (and not yet asked), a small capsule at the top: how many, and the way to
+ * the composer. The wearer can keep reading and picking out more before asking.
+ */
+@Composable
+fun BoxScope.GatheredCapsule(onOpen: (ComposeArgs) -> Unit) {
+    val t = AskState.target ?: return
+    val n = t.draft.quotes.size + t.draft.files.size
+    if (n == 0 || t.sent || t.sending || t.onScreen) return
+    val ctx = LocalContext.current
+    Row(
+        Modifier.align(Alignment.TopCenter).padding(top = 24.dp).height(24.dp).clip(CircleShape).background(Color(0xF02A2A31))
+            .clickable { Haptics.click(ctx); onOpen(t) }.padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Ic.Reply, null, Modifier.size(11.dp), tint = T.c.accent)
+        Spacer(Modifier.width(4.dp))
+        Text("$n · 去问", style = T.t.tiny.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1)
+    }
+}
+
 /** A quote as a small card: the arrow and one line, nothing more (a watch has no room for paragraphs). */
 @Composable
 fun QuoteCard(q: Quote, modifier: Modifier = Modifier, onRemove: (() -> Unit)? = null) {
