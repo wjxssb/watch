@@ -1,5 +1,6 @@
 package io.ocwatch.app.ui
 
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -227,16 +228,46 @@ fun AttachScreen(draft: Draft) {
             searching = false
         }
     }
+    val ctxA = LocalContext.current
+    val attachedCount = draft.files.size + draft.agents.size + draft.skills.size
     ListScreen { ctx ->
-        item { Heading("附加", sub = "让它直接看到某个文件或交给子代理", modifier = morph(ctx.spec)) }
+        item { Heading("附加", sub = if (attachedCount == 0) "让它直接看到某个文件或交给子代理" else "已附加 $attachedCount 项 · 点 × 移除", modifier = morph(ctx.spec)) }
+        // What is attached comes first, each removable on the spot: replacing a file is remove, then pick.
+        for (f in draft.files.toList()) item(key = "has-f$f") {
+            Item(f.substringAfterLast('/'), sub = shortPath(f.substringBeforeLast('/')), icon = Ic.File, tint = T.c.blue, trailingIcon = Ic.Close, maxTitleLines = 1, modifier = morph(ctx.spec)) {
+                Haptics.tick(ctxA); draft.files.remove(f); store.toast("已移除 ${f.substringAfterLast('/')}")
+            }
+        }
+        for (a in draft.agents.toList()) item(key = "has-a$a") {
+            Item("@$a", sub = "子代理", icon = Ic.Agent, tint = T.c.purple, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) {
+                Haptics.tick(ctxA); draft.agents.remove(a); store.toast("已移除 @$a")
+            }
+        }
+        for (sk in draft.skills.toList()) item(key = "has-s${sk.first}") {
+            Item(sk.second, sub = "技能", icon = Ic.Book, tint = T.c.cyan, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) {
+                Haptics.tick(ctxA); draft.skills.remove(sk); store.toast("已移除 ${sk.second}")
+            }
+        }
+        if (attachedCount > 1) item(key = "clear") {
+            Item("全部移除", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec)) {
+                Haptics.tick(ctxA); draft.files.clear(); draft.agents.clear(); draft.skills.clear(); store.toast("已全部移除")
+            }
+        }
+        if (attachedCount > 0) item { Section("再加", morph(ctx.spec)) }
         item { Item(if (query.isEmpty()) "搜索文件" else "搜索：$query", icon = Ic.Search, modifier = morph(ctx.spec)) { search("文件名", null) } }
         if (searching) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         items(results.size, key = { "f" + results[it]["path"].text }) { i ->
             val p = results[i]["path"].text
             val full = if (p.startsWith("/")) p else "$base/$p"
-            Item(p.trimEnd('/').substringAfterLast('/'), sub = p, icon = if (results[i]["type"].text == "directory") Ic.Folder else Ic.File, tint = T.c.blue, modifier = morph(ctx.spec)) {
-                if (full !in draft.files) draft.files.add(full.trimEnd('/'))
-                nav.back()
+            val path = full.trimEnd('/')
+            // Already attached shows as selected; tapping it again takes it off (and stays here).
+            Item(p.trimEnd('/').substringAfterLast('/'), sub = p, icon = if (results[i]["type"].text == "directory") Ic.Folder else Ic.File, tint = T.c.blue, selected = path in draft.files, modifier = morph(ctx.spec)) {
+                Haptics.tick(ctxA)
+                if (path in draft.files) draft.files.remove(path)
+                else {
+                    draft.files.add(path)
+                    nav.back()
+                }
             }
         }
         if (query.isNotEmpty() && !searching && results.isEmpty()) item { Text("没有找到", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(8.dp)) }
@@ -244,8 +275,12 @@ fun AttachScreen(draft: Draft) {
         items(agents.size, key = { "a" + agents[it]["id"].text }) { i ->
             Item("@" + agents[i]["id"].text, sub = agents[i]["description"].text.take(80), icon = Ic.Agent, tint = T.c.purple, selected = agents[i]["id"].text in draft.agents, modifier = morph(ctx.spec)) {
                 val id = agents[i]["id"].text
-                if (id in draft.agents) draft.agents.remove(id) else draft.agents.add(id)
-                nav.back()
+                Haptics.tick(ctxA)
+                if (id in draft.agents) draft.agents.remove(id)
+                else {
+                    draft.agents.add(id)
+                    nav.back()
+                }
             }
         }
     }

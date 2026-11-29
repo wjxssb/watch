@@ -147,12 +147,47 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
         }
     }
 
+    @Volatile private var paused = false
+
+    /** Node start and stop run one after another in the order asked, so a quick away-and-back cannot leave it stopped. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val nodeQueue = kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1)
+
+    /**
+     * The app is away and idle: stop the Tailscale node (its login stays on disk) and give back the Wi-Fi it
+     * asked for, so nothing keeps the radio awake. [resume] brings both back.
+     */
+    fun pause() {
+        if (paused) return
+        paused = true
+        releaseWifi()
+        if (prefs.mode == "tailscale") scope.launch(nodeQueue) { runCatching { tsnode.Tsnode.stop() } }
+    }
+
+    fun resume() {
+        if (!paused) return
+        paused = false
+        if (!defaultIsDirect) requestWifi()
+        if (started) startNode()
+    }
+
+    private fun releaseWifi() {
+        val cb = wifiCallback ?: return
+        wifiCallback = null
+        wifiNetwork = null
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
     fun start() {
         if (started) return
         started = true
         watchNetworks()
+        startNode()
+    }
+
+    private fun startNode() {
         if (prefs.mode != "tailscale") return
-        scope.launch {
+        scope.launch(nodeQueue) {
             try {
                 val dir = File(context.filesDir, "tailscale").absolutePath
                 val host = "watch-" + Build.MODEL.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
@@ -280,6 +315,7 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
 
     private fun update(network: Network, caps: NetworkCapabilities?, lp: LinkProperties?) {
         defaultIsDirect = isDirect(caps)
+        if (paused) return
         if (!defaultIsDirect) requestWifi() else if (wifiNetwork == null) notifyNode(lp?.interfaceName ?: "")
     }
 

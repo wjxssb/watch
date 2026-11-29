@@ -66,15 +66,29 @@ class App : Application() {
     @Volatile var visible = false
 
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
-    private val idleDisconnect = Runnable { if (!visible && quiet()) store.disconnect() }
+    private val idleDisconnect = object : Runnable {
+        override fun run() {
+            if (visible) return
+            // Still busy (no foreground service could be started for it): look again later rather than never.
+            if (quiet()) pauseLink() else main.postDelayed(this, 60_000)
+        }
+    }
 
-    /** Nothing running and nothing waiting for an answer. */
-    fun quiet() = store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty()
+    /** Nothing running, nothing waiting for an answer, nothing just sent, and the last refresh was complete. */
+    fun quiet() = store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty() && !store.refreshIncomplete &&
+        System.currentTimeMillis() - store.lastActionAt > 120_000
+
+    /** Idle and away: close the event stream, stop the Tailscale node and give back the Wi-Fi request. */
+    private fun pauseLink() {
+        store.disconnect()
+        link.pause()
+    }
 
     /** On screen again: the link comes back (it may have been dropped while the app was away). */
     fun foregrounded() {
         visible = true
         main.removeCallbacks(idleDisconnect)
+        link.resume()
         store.connect()
     }
 
@@ -92,7 +106,7 @@ class App : Application() {
     /** The service saw everything go quiet while the app is away: close the link now. */
     fun linkNoLongerNeeded() {
         main.removeCallbacks(idleDisconnect)
-        if (!visible && quiet()) store.disconnect()
+        if (!visible) main.post(idleDisconnect)
     }
 
     fun setTarget(host: String, name: String) {

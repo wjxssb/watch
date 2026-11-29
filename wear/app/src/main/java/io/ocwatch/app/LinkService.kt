@@ -85,8 +85,15 @@ class LinkService : Service() {
         const val STATUS_ID = 1
         const val QUIET_MS = 90_000L
 
+        /**
+         * Started when the app leaves the screen unless it is plainly idle: something running or waiting, or a
+         * prompt sent in the last two minutes that may not have started yet. Starting it later, from the
+         * background, is not allowed on current Android, so the decision is made here, generously; the
+         * service stops itself after a quiet spell.
+         */
         fun startIfNeeded(context: Context, store: Store) {
-            if (store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty()) return
+            val app = context.applicationContext as App
+            if (app.quiet()) return
             runCatching { context.startForegroundService(Intent(context, LinkService::class.java)) }
         }
 

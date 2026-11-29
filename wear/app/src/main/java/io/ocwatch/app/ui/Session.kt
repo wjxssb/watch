@@ -209,10 +209,20 @@ fun SessionScreen(sessionId: String) {
         val key = if (i >= 1 && i <= rows.size) rows[i - 1].key else if (i == 0) "head" else ""
         SessionViews.put(ctx, sessionId, view.copy(follow = follow, key = key, offset = state.anchorItemScrollOffset, verbose = verbose))
     }
+    // The wearer's scrolling decides, never the stream: any move back up (finger or bezel) stops following at
+    // once, and following resumes only when they themselves come to rest at the very end. (Judging by "is the
+    // last item visible" failed while an answer streams: that item is one long growing block, still on screen
+    // after scrolling up, so every new word pulled the view back down.)
+    // "At the end" = the footer row (actions, model, context) is on screen. The list itself can still report a
+    // few pixels left to scroll there (edge-button padding), which would leave the ↓ button over the Reply button.
+    fun atEnd() = state.layoutInfo.visibleItems.any { it.key == "foot" }
     LaunchedEffect(state) {
-        snapshotFlow { state.isScrollInProgress to (state.layoutInfo.visibleItems.lastOrNull()?.index ?: -1) }.collectLatest { (scrolling, last) ->
-            if (scrolling && last >= 0) follow = last >= state.layoutInfo.totalItemsCount - 2
-            if (!scrolling && restored) saveView()
+        snapshotFlow { state.isScrollInProgress to state.lastScrolledBackward }.collect { (scrolling, back) ->
+            if (scrolling && back) follow = false
+            if (!scrolling) {
+                if (atEnd()) follow = true
+                if (restored) saveView()
+            }
         }
     }
     DisposableEffect(sessionId) { onDispose { if (restored) saveView() } }
@@ -232,12 +242,13 @@ fun SessionScreen(sessionId: String) {
         restored = true
     }
     LaunchedEffect(t.loaded, rows.size, restored) {
-        if (t.loaded && restored && follow) runCatching { state.scrollToItem(rows.size + 1) }
+        if (t.loaded && restored && follow && !state.isScrollInProgress) runCatching { state.scrollToItem(rows.size + 1) }
         if (restored) placed = true
     }
     LaunchedEffect(t) {
         snapshotFlow { t.items.lastOrNull()?.parts?.lastOrNull()?.let { it.text.length + it.inputText.length } ?: 0 }.collectLatest {
-            if (follow && restored && t.loaded) runCatching { state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
+            // Never while a finger or the bezel is moving the list: that would snatch the scroll away.
+            if (follow && restored && t.loaded && !state.isScrollInProgress) runCatching { state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
         }
     }
 
@@ -296,7 +307,7 @@ fun SessionScreen(sessionId: String) {
                         is TRow.Say -> AssistantText(r.part)
                         is TRow.Think -> ThinkRow(r.part, expanded.contains(r.key)) { if (!expanded.remove(r.key)) expanded.add(r.key) }
                         is TRow.Tools -> ToolGroup(r, expanded.contains(r.key), onToggle = { if (!expanded.remove(r.key)) expanded.add(r.key) }) { p -> nav.go("tool", p) }
-                        is TRow.Note -> NoteRow(r.msg) { nav.go("note", r.msg) }
+                        is TRow.Note -> if (r.msg.type == "shell") ShellCard(t, r.msg) { nav.go("note", r.msg) } else NoteRow(r.msg) { nav.go("note", r.msg) }
                         is TRow.Failure -> ErrorCard(r.msg.json.path("error", "message").text.ifEmpty { "模型请求失败" })
                     }
                     }
@@ -311,7 +322,7 @@ fun SessionScreen(sessionId: String) {
         SessionTitle(title)
         Bezel(progress = usage, busy = busy, attention = permission != null || form != null)
         // Reading further up while new content arrives: one tap back to the latest.
-        if (!follow && restored && state.canScrollForward && permission == null && form == null) Box(
+        if (!follow && restored && !atEnd() && permission == null && form == null) Box(
             Modifier.align(Alignment.BottomCenter).offset(x = 56.dp).padding(bottom = 26.dp).size(30.dp).clip(CircleShape).background(T.c.surfaceHi)
                 .clickable { Haptics.tick(ctx); follow = true; scope.launch { runCatching { state.animateScrollToItem(rows.size + 1) } } },
             contentAlignment = Alignment.Center,
@@ -349,8 +360,14 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
             }
             Spacer(Modifier.height(5.dp))
         }
-        if (t.inbox.isNotEmpty()) {
-            Tag("${t.inbox.size} 条指令排队中", T.c.blue, Modifier.clickable { nav.go("queue", sessionId) })
+        val queued = t.inbox.count { !isShellResult(it) }
+        val results = t.inbox.size - queued
+        if (queued > 0) {
+            Tag("$queued 条指令排队中", T.c.blue, Modifier.clickable { nav.go("queue", sessionId) })
+            Spacer(Modifier.height(5.dp))
+        }
+        if (results > 0) {
+            Tag("$results 个命令结果待交给 AI", T.c.cyan, Modifier.clickable { nav.go("queue", sessionId) })
             Spacer(Modifier.height(5.dp))
         }
         // Shortcuts only for what is not already in reach: Reply/Stop is the edge button, model and the rest live in 选项.
@@ -626,6 +643,78 @@ private fun ToolLine(p: Part, onClick: () -> Unit) {
             RemoteImage(img.thumb!!, Modifier.padding(top = 5.dp).fillMaxWidth().heightIn(max = 120.dp).clip(RoundedCornerShape(8.dp)), zoomUri = img.zoom)
         }
         if (p.status == "error" && p.error.isNotEmpty()) Text(p.error, style = T.t.tiny, color = T.c.red, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
+/** A command output that OpenCode keeps in the session's inbox, to hand to the AI with the next message. */
+fun isShellResult(item: JsonObject): Boolean = item.path("payload", "metadata", "source").text == "shell"
+
+/**
+ * A command run in command mode: what ran, whether it is still running or how it ended, the last lines of its
+ * output, and, while its result waits to be handed to the AI, the two choices about that.
+ */
+@Composable
+private fun ShellCard(t: Transcript, msg: Msg, onOpen: () -> Unit) {
+    val app = LocalApp.current
+    val store = app.store
+    val ctx = LocalContext.current
+    val j = msg.json
+    val status = j["status"].text
+    val running = status == "running" || status == "started" || status.isEmpty() && j["exit"] is JsonNull
+    val exit = j["exit"].long
+    val ok = !running && exit == 0L
+    val out = j.path("output", "output").text.trimEnd()
+    val tail = remember(out) { out.lines().takeLast(6).joinToString("\n") }
+    val pending = t.inbox.firstOrNull { isShellResult(it) && it.path("payload", "metadata", "shellID").text == j["shellID"].text }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).clickable(onClick = onOpen).padding(horizontal = 9.dp, vertical = 7.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconDisc(Ic.Terminal, T.c.cyan, size = 18.dp)
+            Spacer(Modifier.width(6.dp))
+            Text("$ " + j["command"].text, style = T.t.monoSmall, color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(5.dp))
+            when {
+                running -> Dots(T.c.cyan)
+                ok -> Icon(Ic.Check, "完成", Modifier.size(14.dp), tint = T.c.green)
+                else -> Text("退出 $exit", style = T.t.tiny, color = T.c.red)
+            }
+        }
+        if (tail.isNotEmpty()) Text(
+            tail, style = T.t.monoSmall, color = T.c.muted, maxLines = 6, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 5.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(T.c.bg).padding(horizontal = 6.dp, vertical = 4.dp),
+        ) else if (!running) Text("（没有输出）", style = T.t.tiny, color = T.c.faint, modifier = Modifier.padding(top = 3.dp))
+        if (pending != null) {
+            Text("结果会随你的下一条消息交给 AI", style = T.t.tiny, color = T.c.faint, modifier = Modifier.padding(top = 5.dp))
+            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val id = pending["id"].text
+                Row(
+                    Modifier.clip(RoundedCornerShape(14.dp)).background(T.c.accentDim).clickable {
+                        Haptics.click(ctx)
+                        store.act("交给 AI") {
+                            store.api.post("/api/session/${t.sessionId}/inbox/$id/now")
+                            t.inbox.removeAll { it["id"].text == id }
+                            store.toast("已交给 AI")
+                        }
+                    }.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Ic.Send, null, Modifier.size(12.dp), tint = T.c.accent)
+                    Spacer(Modifier.width(4.dp))
+                    Text("现在交给 AI", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent)
+                }
+                Text(
+                    "不交给 AI", style = T.t.tiny, color = T.c.muted,
+                    modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(T.c.surfaceHi).clickable {
+                        Haptics.tick(ctx)
+                        store.act("撤回") {
+                            store.api.delete("/api/session/${t.sessionId}/inbox/$id")
+                            t.inbox.removeAll { it["id"].text == id }
+                        }
+                    }.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
     }
 }
 

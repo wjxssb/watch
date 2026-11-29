@@ -1,5 +1,6 @@
 package io.ocwatch.app.data
 
+import kotlinx.coroutines.flow.buffer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -136,7 +137,11 @@ class Store(val api: Api, val link: Link) {
     }
 
     /** Runs an action and reports failures to the user instead of crashing. */
+    /** When the wearer last did something that may start work on the PC (sending, answering, opening). */
+    @Volatile var lastActionAt = 0L
+
     fun act(label: String = "", block: suspend () -> Unit): Job = scope.launch {
+        lastActionAt = System.currentTimeMillis()
         try {
             block()
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -180,11 +185,17 @@ class Store(val api: Api, val link: Link) {
                     hostName = status["host"].text
                     serverVersion = status.path("opencode", "version").text
                     if (status["opencode"].obj == null) throw ApiException(502, "opencode_unreachable", "电脑上的 OpenCode 服务没有运行")
-                    refreshAll()
-                    conn = Conn.Online
-                    connError = ""
-                    backoff = 500L
-                    api.events().collect { ev ->
+                    // Subscribe first, then take the snapshot: anything that happens while the snapshot is read
+                    // waits in the stream's buffer and is applied after it, so nothing falls in between.
+                    var synced = false
+                    api.events().buffer(kotlinx.coroutines.channels.Channel.UNLIMITED).collect { ev ->
+                        if (!synced) {
+                            refreshAll()
+                            synced = true
+                            conn = Conn.Online
+                            connError = ""
+                            backoff = 500L
+                        }
                         lastEventAt = System.currentTimeMillis()
                         try {
                             onEvent(ev)
@@ -227,6 +238,9 @@ class Store(val api: Api, val link: Link) {
         transcripts.clear()
     }
 
+    /** The last refresh could not read every list: the state is not known to be quiet. */
+    @Volatile var refreshIncomplete = false
+
     suspend fun refreshAll() {
         refreshSessions()
         runCatching {
@@ -238,12 +252,20 @@ class Store(val api: Api, val link: Link) {
         val dirs = (listOf<String?>(null) + sessions.map { it.directory }.filter { it.isNotEmpty() }.distinct().take(10))
         val perms = ArrayList<JsonObject>()
         val fms = ArrayList<JsonObject>()
+        // A directory whose list could not be read keeps the requests already known for it: an error is not
+        // an answer, and treating it as "nothing waiting" could let the watch go quiet on a pending question.
+        var failed = false
         for (dir in dirs) {
-            runCatching { perms.addAll(api.data("/api/permission/request", api.loc(dir)).arr.mapNotNull { it.obj }) }
-            runCatching { fms.addAll(api.data("/api/form", api.loc(dir)).arr.mapNotNull { it.obj }) }
+            runCatching { perms.addAll(api.data("/api/permission/request", api.loc(dir)).arr.mapNotNull { it.obj }) }.onFailure { failed = true }
+            runCatching { fms.addAll(api.data("/api/form", api.loc(dir)).arr.mapNotNull { it.obj }) }.onFailure { failed = true }
+        }
+        if (failed) {
+            perms.addAll(permissions)
+            fms.addAll(forms)
         }
         permissions.clear(); permissions.addAll(perms.distinctBy { it["id"].text })
         forms.clear(); forms.addAll(fms.distinctBy { it["id"].text })
+        refreshIncomplete = failed
         // Reload transcripts that are on screen so nothing is missed across a reconnect.
         transcripts.values.filter { it.loaded }.forEach { scheduleRefetch(it, 0) }
     }

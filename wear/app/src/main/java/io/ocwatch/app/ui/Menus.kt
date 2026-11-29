@@ -323,13 +323,19 @@ fun QueueScreen(sessionId: String) {
         }
     }
     ListScreen { ctx ->
-        item { Heading("排队的指令", sub = if (t.inbox.isEmpty()) "队列是空的" else "点按可以改成立即处理或取消", modifier = morph(ctx.spec)) }
+        item { Heading("排队的指令", sub = if (t.inbox.isEmpty()) "队列是空的" else "可以立即处理，或取消", modifier = morph(ctx.spec)) }
         for (it0 in t.inbox.toList()) {
             val id = it0["id"].text
-            val text = it0.path("payload", "text").text.ifEmpty { it0["type"].text }
-            item(key = "q$id") { Item(text.take(140), sub = if (it0["delivery"].text == "queue") "排队" else "立即插入", icon = Ic.Chat, maxTitleLines = 3, modifier = morph(ctx.spec)) }
-            item(key = "n$id") { Item("现在就处理", icon = Ic.Bolt, tint = T.c.green, modifier = morph(ctx.spec)) { store.act { store.api.post("/api/session/$sessionId/inbox/$id/now"); t.inbox.removeAll { x -> x["id"].text == id } } } }
-            item(key = "c$id") { Item("取消这条", icon = Ic.Close, tint = T.c.red, modifier = morph(ctx.spec)) { store.act { store.api.delete("/api/session/$sessionId/inbox/$id"); t.inbox.removeAll { x -> x["id"].text == id } } } }
+            val shell = isShellResult(it0)
+            // A command's output reads as what it is, not as the long wrapper text OpenCode gives the model.
+            val text = if (shell) "$ " + Regex("command=\"([^\"]*)\"").find(it0.path("payload", "text").text)?.groupValues?.get(1).orEmpty()
+            else it0.path("payload", "text").text.ifEmpty { it0["type"].text }
+            item(key = "q$id") {
+                Item(text.take(140), sub = if (shell) "命令结果 · 随下一条消息交给 AI" else if (it0["delivery"].text == "queue") "排队" else "立即插入",
+                    icon = if (shell) Ic.Terminal else Ic.Chat, tint = if (shell) T.c.cyan else T.c.accent, maxTitleLines = 3, modifier = morph(ctx.spec))
+            }
+            item(key = "n$id") { Item(if (shell) "现在交给 AI" else "现在就处理", icon = Ic.Bolt, tint = T.c.green, modifier = morph(ctx.spec)) { store.act { store.api.post("/api/session/$sessionId/inbox/$id/now"); t.inbox.removeAll { x -> x["id"].text == id } } } }
+            item(key = "c$id") { Item(if (shell) "不交给 AI" else "取消这条", icon = Ic.Close, tint = T.c.red, modifier = morph(ctx.spec)) { store.act { store.api.delete("/api/session/$sessionId/inbox/$id"); t.inbox.removeAll { x -> x["id"].text == id } } } }
         }
     }
 }

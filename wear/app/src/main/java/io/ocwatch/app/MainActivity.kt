@@ -44,6 +44,8 @@ class MainActivity : ComponentActivity() {
         // Debug builds: `--es ocw_route compose --es ocw_arg <text>` opens the composer with a draft, without the input sheet.
         val arg: Any? = when {
             !io.ocwatch.app.BuildConfig.DEBUG || raw == null -> raw
+            // "!<session>|<command>" opens the composer in command mode for that session.
+            name == "compose" && raw.startsWith("!") -> io.ocwatch.app.ui.ComposeArgs(raw.drop(1).substringBefore('|'), raw.substringAfter('|'), shell = true).also { it.prompted = true }
             name == "compose" -> io.ocwatch.app.ui.ComposeArgs(null, raw).also { it.prompted = true }
             name == "cardClose" -> io.ocwatch.app.ui.CardClose(raw, "微信", fromCard = false)
             else -> raw

@@ -197,12 +197,6 @@ fun ComposeMoreScreen(more: ComposeMore) {
             item { Section("快捷回复", morph(ctx2.spec)) }
             items(QUICK.size) { i -> Item(QUICK[i], modifier = morph(ctx2.spec), maxTitleLines = 2) { nav.back(); more.send(QUICK[i]) } }
         }
-        if (d.files.isNotEmpty() || d.agents.isNotEmpty() || d.skills.isNotEmpty()) {
-            item { Section("已附加（点按移除）", morph(ctx2.spec)) }
-            for (f in d.files.toList()) item { Item(shortPath(f), icon = Ic.File, tint = T.c.blue, trailingIcon = Ic.Close, maxTitleLines = 1, modifier = morph(ctx2.spec)) { d.files.remove(f) } }
-            for (a in d.agents.toList()) item { Item("@$a", icon = Ic.Agent, tint = T.c.purple, trailingIcon = Ic.Close, modifier = morph(ctx2.spec)) { d.agents.remove(a) } }
-            for (sk in d.skills.toList()) item { Item(sk.second, icon = Ic.Book, tint = T.c.cyan, trailingIcon = Ic.Close, modifier = morph(ctx2.spec)) { d.skills.remove(sk) } }
-        }
         if (d.text.isNotEmpty()) item { Item("清空文字", icon = Ic.Close, tint = T.c.muted, modifier = morph(ctx2.spec)) { d.text = ""; nav.back() } }
     }
 }
