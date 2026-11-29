@@ -1654,27 +1654,29 @@ private class LiveSurface(context: android.content.Context, private val live: io
  * Enter pressed after it), on the app's own scope.
  */
 object KeyQueue {
-    /** One press: what it does, and what is undone if it is dropped before it ran. */
-    private class Op(val run: suspend () -> Unit, val dropped: () -> Unit)
+    /** One press: what it does, what is undone if it is dropped before it ran, and whether it is a paste. */
+    private class Op(val run: suspend () -> Unit, val dropped: () -> Unit, val paste: Boolean)
     private val ops = kotlinx.coroutines.channels.Channel<Op>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     private var running = false
 
     /** Drops what was pressed after an operation that failed half-way (an Enter after a paste that broke off). */
-    fun abandon() {
+    fun abandon(keepPastes: Boolean = false) {
+        val kept = ArrayList<Op>()
         while (true) {
             val o = ops.tryReceive().getOrNull() ?: break
-            runCatching { o.dropped() }
+            if (keepPastes && o.paste) kept += o else runCatching { o.dropped() }
         }
+        kept.forEach { ops.trySend(it) }
     }
 
-    fun send(scope: kotlinx.coroutines.CoroutineScope, dropped: () -> Unit = {}, op: suspend () -> Unit) {
+    fun send(scope: kotlinx.coroutines.CoroutineScope, dropped: () -> Unit = {}, paste: Boolean = false, op: suspend () -> Unit) {
         synchronized(this) {
             if (!running) {
                 running = true
                 scope.launch { for (o in ops) runCatching { o.run() } }
             }
         }
-        ops.trySend(Op(op, dropped))
+        ops.trySend(Op(op, dropped, paste))
     }
 }
 
@@ -1854,8 +1856,13 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
     /** Pastes [picked] (a clipboard entry), else what 粘贴 types when its turn comes (a copy just before it counts). */
     fun paste(picked: String? = null) {
         WindowClipboard.pending++
-        KeyQueue.send(work, dropped = { WindowClipboard.pending-- }) {
+        KeyQueue.send(work, dropped = { WindowClipboard.pending-- }, paste = true) {
             val own = picked ?: WindowClipboard.text
+            // A paste that does not paste (refused, or waiting for its second tap) takes with it what was pressed after
+            // it: an Enter must never run what happened to be in the line instead. Only another paste press is kept
+            // while it waits (that is the second tap).
+            var sent = false
+            var waiting = false
             try {
                 runCatching {
                     if (stale()) { note = "窗口已经变了，没有粘贴"; return@runCatching }
@@ -1878,6 +1885,7 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                         if (a == null || a.text != text || a.session != session || now - a.at > 3000) {
                             WindowClipboard.armed = WindowClipboard.Armed(now, text, session)
                             note = "多行内容：终端可能逐行执行，再点一次粘贴"
+                            waiting = true
                             return@runCatching
                         }
                         WindowClipboard.armed = null
@@ -1886,7 +1894,7 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                         // Nothing copied on the watch: the program's own paste (what was copied on the PC).
                         still()
                         app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to "ctrl+v"))
-                        note = "已粘贴电脑剪贴板"
+                        note = "已粘贴电脑剪贴板"; sent = true
                         return@runCatching
                     }
                     // A terminal with nothing copied on the watch: the PC's clipboard text as just read and checked goes in
@@ -1899,7 +1907,7 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                         app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "set", "text" to text))
                         still()
                         app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+v" else "ctrl+v"))
-                        note = "已粘贴 ${text.length} 字"
+                        note = "已粘贴 ${text.length} 字"; sent = true
                         return@runCatching
                     }
                     // Typed in, in order, a piece at a time (the feed takes at most 20 000 characters a request).
@@ -1911,12 +1919,13 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                         app.api.feed(jsonOf("op" to "text", "card" to cardId, "text" to text.substring(at, end)))
                         at = end
                     }
-                    note = "已粘贴 ${text.length} 字"
+                    note = "已粘贴 ${text.length} 字"; sent = true
                 }.onFailure {
                     // Part of the text may be in: nothing pressed after it runs (an Enter would run half a command).
                     KeyQueue.abandon()
                     note = if (it is Changed) "窗口变了，粘贴停在半路，之后的按键已取消" else "粘贴中断，之后的按键已取消：请看窗口里的内容"
                 }
+                if (!sent) KeyQueue.abandon(keepPastes = waiting)
             } finally { WindowClipboard.pending-- }
         }
     }
