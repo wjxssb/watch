@@ -1909,7 +1909,9 @@ private fun KeyPad(cardId: String, program: String, title: String, window: Long,
                         app.api.feed(jsonOf("op" to "clipboard", "card" to cardId, "action" to "set", "text" to text))
                         still()
                         app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+v" else "ctrl+v"))
-                        note = "已粘贴 ${text.length} 字"; sent = true
+                        // Said as what it is: the text handed over by the program's paste key (a program whose paste key is
+                        // another one, such as Emacs, does not take it this way).
+                        note = "已用 ${if (terminal) "Ctrl+Shift+V" else "Ctrl+V"} 粘贴 ${text.length} 字"; sent = true
                         return@runCatching
                     }
                     // Typed in, in order, a piece at a time (the feed takes at most 20 000 characters a request).
