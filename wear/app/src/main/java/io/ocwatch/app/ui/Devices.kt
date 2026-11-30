@@ -179,13 +179,13 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         when (state) {
             BluetoothDevice.BOND_BONDING -> { bondingIn = gen; deadline?.let { main.removeCallbacks(it) } }
             BluetoothDevice.BOND_BONDED -> finish(true)
-            BluetoothDevice.BOND_NONE -> if (bondingIn == gen) fail(gen)      // the bond ended without pairing
+            BluetoothDevice.BOND_NONE -> if (bondingIn == gen || aborting) fail(gen)      // the bond ended without pairing
         }
     }
 
     private fun fail(my: Int) {
         if (my != gen || ended) return
-        if (attempt < 2) start() else finish(false)
+        if (attempt < 2 && !aborting) start() else finish(false)
     }
 
     private fun finish(ok: Boolean) {
@@ -203,11 +203,22 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         closeLink()
     }
 
-    /** 取消: as [cancel], and a bond the system is running is asked to stop; false when it would not. */
+    /** Asked to stop by the wearer; it ends when the system says how its bond ended (or at once when none was asked). */
+    var aborting = false
+        private set
+
+    /**
+     * 取消: no more attempts; a bond that was asked for (or runs) is asked to stop, and the end waits for its result
+     * (it may still pair: then that is what is said). False when the system would not stop it.
+     */
     fun abort(): Boolean {
-        cancel()
-        if (device.bondState != BluetoothDevice.BOND_BONDING) return true
-        return runCatching { device.javaClass.getMethod("cancelBondProcess").invoke(device) as? Boolean ?: false }.getOrDefault(false)
+        if (ended) return true
+        aborting = true
+        main.removeCallbacksAndMessages(null)
+        if (bondingIn != gen && device.bondState != BluetoothDevice.BOND_BONDING) { finish(false); return true }
+        val ok = runCatching { device.javaClass.getMethod("cancelBondProcess").invoke(device) as? Boolean ?: false }.getOrDefault(false)
+        main.postDelayed({ if (!ended) finish(device.bondState == BluetoothDevice.BOND_BONDED) }, 40_000)     // never waits forever
+        return ok
     }
 
     private fun closeLink() { runCatching { link?.disconnect(); link?.close() }; link = null }
@@ -388,7 +399,9 @@ fun DevicesScreen() {
                         p = Pairing(ctx, adapter, d) { ok ->
                             if (pairing === p) pairing = null
                             passkey = null
-                            if (ok) { Haptics.done(ctx); store.toast("已配对：${d.name ?: ""}") } else store.toast("没有配对上：让它重新进入配对模式再试")
+                            if (ok) { Haptics.done(ctx); store.toast(if (p.aborting) "已经配对上了：${d.name ?: ""}（可在它的页面取消配对）" else "已配对：${d.name ?: ""}") }
+                            else if (p.aborting) store.toast("已取消")
+                            else store.toast("没有配对上：让它重新进入配对模式再试")
                         }
                         pairing = p
                         p.start()
@@ -429,9 +442,10 @@ fun DevicesScreen() {
                         style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center)
                 }
                 androidx.compose.foundation.layout.Spacer(Modifier.size(10.dp))
-                PillButton("取消", primary = false) {
+                if (p.aborting) Text("正在取消…", style = T.t.small, color = T.c.muted)
+                else PillButton("取消", primary = false) {
                     if (!p.abort()) store.toast("在系统的配对对话框里点取消")
-                    pairing = null; passkey = null
+                    tick++                                  // the panel says it is being cancelled until the end comes
                 }
             }
         }
