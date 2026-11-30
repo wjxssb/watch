@@ -13,9 +13,9 @@ launcher's own preparing step (xodus-cli run: saves, content check), so a quit w
   of <game>        "pid name" of every process of that game: steam:<appid>, nexus (any Nexus game), nexus:<folder>
                    (one Nexus game, its folder name, Forza-Horizon-6: its id from Nexus's own shortcut for it)
   nexus-game <name>  "<game id> <profile dir>" of the Nexus game called <name> (Forza Horizon 6 or Forza-Horizon-6), for
-                   the launcher's --launch-game; exit 1 when Nexus has no such game
+                   the launcher's --launch-game; exit 1 when Nexus has no such game (or more than one by that name)
+  preparing        "pid name" of each launcher still preparing a game (Steam's reaper, Nexus's xodus-cli run)
 This user's processes only; a process's program is the first word of its command line (Windows paths too)."""
-import glob
 import os
 import re
 import sys
@@ -97,7 +97,12 @@ def nexus_games():
     each). A shortcut that cannot be read fails the scan (OSError: not known), never "no such game"."""
     found = {}
     home = os.path.expanduser('~')
-    for path in glob.glob(os.path.join(home, '.local/share/applications/xodus-nexus-game-*.desktop')):
+    apps = os.path.join(home, '.local/share/applications')
+    try:
+        names = os.listdir(apps)
+    except FileNotFoundError:
+        names = []                      # no applications folder: no Nexus games (any other error: not known)
+    for path in sorted(os.path.join(apps, n) for n in names if n.startswith('xodus-nexus-game-') and n.endswith('.desktop')):
         name = gid = pid_ = script = None
         try:
             f = open(path, encoding='utf-8', errors='replace')
@@ -120,26 +125,31 @@ def nexus_games():
             pid_ = m.group(1) if m else None
         if not (name and gid and pid_ and re.fullmatch(r'[0-9a-f]+', gid) and re.fullmatch(r'[0-9a-f]+', pid_)):
             continue
-        profile = os.path.join(home, '.config/xodus-nexus')
-        if script:
-            try:
-                m = re.search(r"--nexus-profile '([^']+)'", open(script, encoding='utf-8', errors='replace').read())
-                if m:
-                    profile = m.group(1)
-            except OSError:
-                pass
-        found[(pid_, gid)] = (name, profile)
+        # Its profile folder, from the script the shortcut runs (a script that is gone: the shortcut cannot start it).
+        if not script:
+            continue
+        try:
+            with open(script, encoding='utf-8', errors='replace') as f:
+                m = re.search(r"--nexus-profile '([^']+)'", f.read())
+        except FileNotFoundError:
+            continue
+        if not m:
+            continue
+        found[(pid_, gid)] = (name, m.group(1))
     return found
 
 
+AMBIGUOUS = ('?', '?')
+
+
 def nexus_id_for(name):
-    """(profile id, game id) of the one Nexus game called <name> (spaces or dashes alike); None when there is none, or
-    more than one (an ambiguous name never picks a game to start or end)."""
+    """(profile id, game id) of the one Nexus game called <name> (spaces or dashes alike); None when there is none;
+    AMBIGUOUS when more than one shortcut has that name (it never picks a game to start or end)."""
     want = _norm(name)
     if not want:
         return None
     hits = [key for key, (n, _) in nexus_games().items() if _norm(n) == want]
-    return hits[0] if len(hits) == 1 else None
+    return hits[0] if len(hits) == 1 else (AMBIGUOUS if hits else None)
 
 
 def main(argv):
@@ -159,9 +169,17 @@ def scan(argv, out):
             low = base.lower()
             if low.endswith('.exe') and not HELPERS.fullmatch(low):
                 out.append(f'{pid} {base}')
+    elif argv[:1] == ['preparing']:
+        # A launcher preparing a game (its program not up yet): Steam's reaper, Nexus's xodus-cli run, with the id.
+        for pid, base, words in procs():
+            low = base.lower()
+            if low == 'reaper' and any(e.startswith(b'SteamAppId=') and e != b'SteamAppId=0' for e in environ(pid)):
+                out.append(f'{pid} {base}')
+            elif low == 'xodus-cli' and words[1:2] == [b'run'] and nexus_id_of(environ(pid)):
+                out.append(f'{pid} {base}')
     elif len(argv) == 2 and argv[0] == 'nexus-game':
         key = nexus_id_for(argv[1])
-        if not key:
+        if not key or key == AMBIGUOUS:
             return 1
         out.append(f'{key[1]} {nexus_games()[key][1]}')
     elif len(argv) == 2 and argv[0] == 'of':
@@ -169,6 +187,8 @@ def scan(argv, out):
         if not (want.startswith('steam:') or want == 'nexus' or want.startswith('nexus:')):
             return 1
         key = nexus_id_for(want[6:]) if want.startswith('nexus:') else None
+        if key == AMBIGUOUS:
+            return 1                    # more than one Nexus game by that name: none is anyone's to start or end
         steam_entry = b'SteamAppId=' + want[6:].encode() if want.startswith('steam:') else None
         for pid, base, words in procs():
             exe = base.lower().endswith('.exe')

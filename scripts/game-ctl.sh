@@ -28,6 +28,13 @@ case ${1:-} in
     if [ -z "$first" ]; then [ "$scanned" -eq 0 ] && exit 1; exit 3; fi
     printf '%s\n' "${first#* }"
     ;;
+  preparing)
+    # A launcher preparing a game (no program of its own yet): exit 0 and what it is; 1 none; 3 not known.
+    found=$(/usr/bin/python3 -I "$HERE/game-procs.py" preparing); rc=$?
+    [ -n "$found" ] && { printf '%s\n' "$found" | head -n 1 | sed 's/^[0-9]* //'; exit 0; }
+    [ "$rc" -eq 0 ] && exit 1
+    exit 3
+    ;;
   mark-up)
     # The claimed game is up: the claim stays (a quit can still cancel that launch until it ends) but says so, and no
     # longer counts as a launch still starting.
@@ -79,21 +86,24 @@ case ${1:-} in
     fi
     printf '%s\n%s\n%s\n' "$name" "$until" "$$" > "$cancel"      # held while this worker lives (its pid)
     exec 9>&-
+    # A scan that failed (exit 3) is never "nothing left": what it found is still ended, and the wait goes on.
     end_them() {
-      local list
-      list=$(of_game "$want")
-      [ -n "$list" ] || return 1
+      local list rc
+      list=$(of_game "$want"); rc=$?
+      [ -n "$list" ] || return $(( rc == 0 ? 1 : 2 ))
       printf '%s\n' "$list" | cut -d' ' -f2- | sort -u
       printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -TERM 2>/dev/null
       # 5 s to close by itself (Wine's own helpers never answer TERM; a quit waited 15 s on them, 2026-11-30).
       for _ in $(seq 10); do
         sleep 0.5
-        [ -z "$(of_game "$want")" ] && return 0
+        left=$(of_game "$want") && [ -z "$left" ] && return 0
       done
       of_game "$want" | cut -d' ' -f1 | xargs -r kill -KILL 2>/dev/null     # still that game: made to close
       return 0
     }
     end_them
+    # The scan failed: tried again for a few seconds (never taken as the game being gone).
+    for _ in 1 2 3 4 5; do [ $? -eq 2 ] || break; sleep 1; end_them; done
     # Until that launch can no longer produce a process; never past a newer launch replacing its claim.
     while [ "$(date +%s)" -lt "$until" ]; do
       [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" != "$token" ] && break

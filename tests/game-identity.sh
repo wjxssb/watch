@@ -29,6 +29,8 @@ spawn SteamAppId=4242 'bash'
 spawn SteamAppId=4242 'steam'
 # The same game id under another Nexus profile.
 spawn WINE_APPLICATION_ID=xodus-nexus-game-ee-aaa111 'Z:\home\x\other-profile\game.exe'
+# A program under the folder of a name two Nexus games share.
+spawn X=1 'Z:\home\x\Games\Xodus Nexus\Twin\twin.exe'
 # A game whose launcher only prepares it (no program of its own yet).
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-ccc333 'xodus-cli'
 sleep 0.5
@@ -47,4 +49,6 @@ HOME=$home /usr/bin/python3 -I "$here/game-procs.py" nexus-game 'Twin' >/dev/nul
 check "only preparing: listed for 退出" "$(of nexus:游戏甲)" "xodus-cli "
 HOME=$home "$here/game-ctl.sh" has nexus:游戏甲; check "only preparing: not up yet (has)" "$?" "1"
 HOME=$home "$here/game-ctl.sh" has nexus:Test-Game; check "its own program running: up (has)" "$?" "0"
+HOME=$home /usr/bin/python3 -I "$here/game-procs.py" of nexus:Twin >/dev/null; check "an ambiguous name ends nothing, not even by folder" "$?" "1"
+HOME=$home "$here/game-ctl.sh" preparing >/dev/null; check "a launcher preparing a game is seen (one game at a time)" "$?" "0"
 exit $fail
