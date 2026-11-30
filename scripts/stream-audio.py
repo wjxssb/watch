@@ -270,6 +270,8 @@ def run():
                     cp = o.get('info', {}).get('props', {})
                     clients[o['id']] = cp.get('application.process.id') or cp.get('pipewire.sec.pid')
             for n in nodes(objects, 'Stream/Output/Audio'):
+                if stopping:
+                    break                          # asked to stop: the restore comes first
                 props = n['info']['props']
                 try:
                     pid = int(props.get('application.process.id') or clients.get(int(props.get('client.id') or -1)) or 0)
