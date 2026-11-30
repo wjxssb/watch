@@ -242,6 +242,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             while (starting) {
                 delay(500)
                 if (stopped) return@launch
+                if (pcSays.isNotEmpty()) return@launch      // the PC said why it is not coming: that stays shown
                 val last = maxOf(since, answeredAt)
                 if (android.os.SystemClock.uptimeMillis() - last >= 20_000) { starting = false; return@launch }
             }

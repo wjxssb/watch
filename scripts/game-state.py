@@ -194,9 +194,12 @@ def main(argv):
         fcntl.flock(lock, fcntl.LOCK_EX)
         st = load()
         known = False
-        if seen is not None and float(st.get('since') or 0) < started:
+        if float(st.get('since') or 0) < started:
             before = (st.get('seq'), st.get('gone_since'))
-            known = reconcile(st, seen)
+            if seen is not None:
+                known = reconcile(st, seen)
+            else:
+                st.pop('gone_since', None)       # the scan failed: not known, and an absence being timed starts over
             if (st.get('seq'), st.get('gone_since')) != before:
                 save(st)
         out = dict(st, known=known, history=st.get('history', [])[-10:])

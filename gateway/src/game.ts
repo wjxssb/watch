@@ -318,12 +318,12 @@ let switching: Promise<unknown> | null = null
 /** Routes under /watch/game; null when the path is not one of them. The caller has checked the device already. */
 export async function gameRoute(path: string, req: Request, stateDir: string, address: string): Promise<Response | null> {
   if (path === "/watch/game" && req.method === "GET") {
+    const statePromise = gameState()          // the record, read first and beside everything else (4 s at most)
     // The web login the gateway enters pairing PINs with is made before any pairing starts: Sunshine reads its
     // login only when it starts, so it is restarted once, right after the login is made.
     if ((await sunshineState()) === "running" && !webCredentials(stateDir)) await prepare(stateDir, false)
     // The loading screen's polls (?app=) may reuse a GPU mode up to 3 s old; anything a launch is decided on reads it fresh.
     const polling = new URL(req.url).searchParams.has("app")
-    const statePromise = gameState()          // the record, read beside everything else
     const [sunshine, gpu, hosts, seen] = await Promise.all([sunshineState(), gpuMode(polling), lanAddresses(), runningGameKnown()])
     const game = seen.game
     const app = game ? await gameApp() : ""
