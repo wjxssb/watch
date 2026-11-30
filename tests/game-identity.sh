@@ -13,20 +13,38 @@ for g in "Test Game:aaa111" "Other Game:bbb222"; do
   printf '[Desktop Entry]\nName=%s\nExec=/bin/sh "%s" "%s"\nX-Xodus-Nexus-Game=%s\n' "$n" "$home/.config/xodus-nexus/shortcuts/launch-game" "$id" "$id" \
     > "$home/.local/share/applications/xodus-nexus-game-dd-$id.desktop"
 done
+for g in "游戏甲:ccc333" "游戏乙:ddd444" "Twin:eee555" "Twin:fff666"; do
+  n=${g%%:*}; id=${g#*:}
+  printf '[Desktop Entry]\nName=%s\nExec=/bin/sh "%s" "%s"\nX-Xodus-Nexus-Game=%s\n' "$n" "$home/.config/xodus-nexus/shortcuts/launch-game" "$id" "$id" \
+    > "$home/.local/share/applications/xodus-nexus-game-dd-$id.desktop"
+done
 spawn() { local envset=$1 name=$2; env $envset bash -c "exec -a '$name' sleep 60" & pids+=($!); }
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\home\x\Games\Xodus Nexus\.xodus-chain-q1\game.exe'
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'xodus-cli'
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-bbb222 'Z:\home\x\Games\Xodus Nexus\Other-Game\other.exe'
 spawn SteamAppId=4242 'reaper'
+# Started from a game's environment but never the game: a browser, a shell, the Steam client.
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'chrome'
+spawn SteamAppId=4242 'bash'
+spawn SteamAppId=4242 'steam'
+# The same game id under another Nexus profile.
+spawn WINE_APPLICATION_ID=xodus-nexus-game-ee-aaa111 'Z:\home\x\other-profile\game.exe'
+# A game whose launcher only prepares it (no program of its own yet).
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-ccc333 'xodus-cli'
 sleep 0.5
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2] want [$3]"; fail=1; fi; }
 of() { HOME=$home /usr/bin/python3 -I "$here/game-procs.py" of "$1" | awk '{print $2}' | sort | tr '\n' ' '; }
 check "a Nexus game from a temporary folder, with its preparing step" "$(of nexus:Test-Game)" "game.exe xodus-cli "
 check "another Nexus game is not counted" "$(of nexus:Other-Game)" "other.exe "
-check "any Nexus game" "$(of nexus)" "game.exe other.exe xodus-cli "
+check "any Nexus game (never the browser started from one)" "$(of nexus)" "game.exe game.exe other.exe xodus-cli xodus-cli "
 check "a Steam game from its reaper on" "$(of steam:4242)" "reaper "
 check "an unknown Nexus game has nothing" "$(of nexus:No-Such)" ""
 check "the launch id of a Nexus game" "$(HOME=$home /usr/bin/python3 -I "$here/game-procs.py" nexus-game 'Test Game')" "aaa111 $home/.config/xodus-nexus"
 HOME=$home /usr/bin/python3 -I "$here/game-procs.py" nexus-game 'No Such' >/dev/null; check "no such Nexus game: exit 1" "$?" "1"
+check "a Chinese name is its own game" "$(HOME=$home /usr/bin/python3 -I "$here/game-procs.py" nexus-game '游戏甲' | cut -d' ' -f1)" "ccc333"
+HOME=$home /usr/bin/python3 -I "$here/game-procs.py" nexus-game 'Twin' >/dev/null; check "a name two games share picks none" "$?" "1"
+check "only preparing: listed for 退出" "$(of nexus:游戏甲)" "xodus-cli "
+HOME=$home "$here/game-ctl.sh" has nexus:游戏甲; check "only preparing: not up yet (has)" "$?" "1"
+HOME=$home "$here/game-ctl.sh" has nexus:Test-Game; check "its own program running: up (has)" "$?" "0"
 exit $fail

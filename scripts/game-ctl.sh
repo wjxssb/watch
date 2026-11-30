@@ -47,8 +47,10 @@ case ${1:-} in
   has)
     # 0: running; 1: the scan worked and found none; 3: the scan failed and found none (not known).
     case ${2:-} in steam:[0-9]*|nexus|nexus:*) ;; *) exit 2 ;; esac
+    # Its own program (a .exe that is not Wine's or Steam's helper), not a launcher still preparing it: a game counts as
+    # up only once it really runs (the launch claim stands for it until then).
     found=$(of_game "$2"); scanned=$?
-    [ -n "$found" ] && exit 0
+    printf '%s\n' "$found" | sed 's/^[0-9]* //' | tr 'A-Z' 'a-z' | grep -E '\.exe$' | grep -qvxE "$HELPERS" && exit 0
     [ "$scanned" -eq 0 ] && exit 1
     exit 3
     ;;
@@ -92,14 +94,10 @@ case ${1:-} in
       return 0
     }
     end_them
-    # Until that launch can no longer produce a process; never past a newer launch replacing its claim. A launcher
-    # shows its run for a game within seconds (Steam's reaper, Nexus's preparing step: both carry the game's id), so
-    # 30 s after the launch began with nothing of the game left, nothing more comes: done (it held new taps for 150 s).
-    start=$(( until - 150 ))
+    # Until that launch can no longer produce a process; never past a newer launch replacing its claim.
     while [ "$(date +%s)" -lt "$until" ]; do
       [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" != "$token" ] && break
       sleep 1; end_them >/dev/null
-      [ "$(date +%s)" -ge $(( start + 30 )) ] && [ -z "$(of_game "$want")" ] && break
     done
     exec 9>"$lock"
     if flock -w 5 9; then

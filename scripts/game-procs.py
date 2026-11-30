@@ -55,42 +55,70 @@ def environ(pid, strict=True):
         return []
 
 
-NEXUS_APP_ID = re.compile(rb'^WINE_APPLICATION_ID=xodus-nexus-game-[0-9a-f]+-([0-9a-f]+)$')
+NEXUS_APP_ID = re.compile(rb'^WINE_APPLICATION_ID=xodus-nexus-game-([0-9a-f]+)-([0-9a-f]+)$')
+
+# Programs that carry a game's id only because they were started from its environment, never the game: a quit must not
+# end them (the Steam client, the Nexus launcher itself, browsers, terminals, editors).
+NEVER = re.compile(r'(steam|steamwebhelper|steam\.sh|xodus-nexus\.bin|nexus-launcher.*|.*\.appimage|chrome|chromium|'
+                   r'google-chrome.*|firefox.*|electron|code|kitty|gnome-terminal.*|bash|zsh|fish)', re.I)
+# The non-Windows programs of a game's own launch chain (Steam's reaper and Proton's wrapper, Nexus's preparing step and
+# its Proton script, Wine's server and loader, the container tools): with the id, they are the game's.
+CHAIN = re.compile(r'(reaper|steam-launch-wrapper|xodus-cli|wineserver|wine(64)?(-preloader)?|pressure-vessel.*|'
+                   r'srt-bwrap|_v2-entry-point)', re.I)
 
 
 def nexus_id_of(env):
-    """The Nexus game id a process was started for (from its environment), or None."""
+    """(profile id, game id) of the Nexus game a process was started for (from its environment), or None."""
     for e in env:
         m = NEXUS_APP_ID.match(e)
         if m:
-            return m.group(1).decode()
+            return m.group(1).decode(), m.group(2).decode()
     return None
 
 
+def chain_member(base, words):
+    """A non-Windows process of a game's launch chain (only these, besides .exe programs, are ever the game's)."""
+    if NEVER.fullmatch(base):
+        return False
+    if CHAIN.fullmatch(base):
+        return True
+    line = b' '.join(words[:3]).decode('utf-8', 'surrogateescape')
+    # Proton itself (python3 …/proton run) and Nexus's game script (/bin/sh …/xodus-proton-game).
+    return (base in ('python3', 'python') and '/proton' in line) or (base in ('sh', 'dash') and 'xodus-proton-game' in line)
+
+
 def _norm(name):
-    return re.sub(r'[^0-9a-z]+', '', name.lower())
+    """A game's name for comparing: case and spaces, dashes, underscores do not matter; every other character does."""
+    return re.sub(r'[\s_-]+', '', name.casefold())
 
 
 def nexus_games():
-    """{game id: (name, profile dir)} from the shortcuts Nexus writes for its games (one .desktop file each)."""
+    """{(profile id, game id): (name, profile dir)} from the shortcuts Nexus writes for its games (one .desktop file
+    each). A shortcut that cannot be read fails the scan (OSError: not known), never "no such game"."""
     found = {}
     home = os.path.expanduser('~')
     for path in glob.glob(os.path.join(home, '.local/share/applications/xodus-nexus-game-*.desktop')):
-        name = gid = script = None
+        name = gid = pid_ = script = None
         try:
-            with open(path, encoding='utf-8', errors='replace') as f:
-                for line in f:
-                    line = line.rstrip('\n')
-                    if line.startswith('Name='):
-                        name = line[5:]
-                    elif line.startswith('X-Xodus-Nexus-Game='):
-                        gid = line[19:]
-                    elif line.startswith('Exec='):
-                        m = re.search(r'"([^"]*launch-game)"', line)
-                        script = m.group(1) if m else None
-        except OSError:
-            continue
-        if not (name and gid and re.fullmatch(r'[0-9a-f]+', gid)):
+            f = open(path, encoding='utf-8', errors='replace')
+        except FileNotFoundError:
+            continue                    # removed meanwhile
+        with f:
+            for line in f:
+                line = line.rstrip('\n')
+                if line.startswith('Name='):
+                    name = line[5:]
+                elif line.startswith('X-Xodus-Nexus-Game='):
+                    gid = line[19:]
+                elif line.startswith('X-Xodus-Nexus-Profile='):
+                    pid_ = line[22:]
+                elif line.startswith('Exec='):
+                    m = re.search(r'"([^"]*launch-game)"', line)
+                    script = m.group(1) if m else None
+        if not pid_:
+            m = re.match(r'xodus-nexus-game-([0-9a-f]+)-', os.path.basename(path))
+            pid_ = m.group(1) if m else None
+        if not (name and gid and pid_ and re.fullmatch(r'[0-9a-f]+', gid) and re.fullmatch(r'[0-9a-f]+', pid_)):
             continue
         profile = os.path.join(home, '.config/xodus-nexus')
         if script:
@@ -100,17 +128,18 @@ def nexus_games():
                     profile = m.group(1)
             except OSError:
                 pass
-        found[gid] = (name, profile)
+        found[(pid_, gid)] = (name, profile)
     return found
 
 
 def nexus_id_for(name):
-    """The Nexus game id of the game called <name> (spaces or dashes alike), or None."""
+    """(profile id, game id) of the one Nexus game called <name> (spaces or dashes alike); None when there is none, or
+    more than one (an ambiguous name never picks a game to start or end)."""
     want = _norm(name)
-    for gid, (n, _) in nexus_games().items():
-        if _norm(n) == want:
-            return gid
-    return None
+    if not want:
+        return None
+    hits = [key for key, (n, _) in nexus_games().items() if _norm(n) == want]
+    return hits[0] if len(hits) == 1 else None
 
 
 def main(argv):
@@ -128,25 +157,26 @@ def scan(argv, out):
     if argv[:1] == ['games']:
         for pid, base, words in procs():
             low = base.lower()
-            if low.endswith('.exe'):
-                if not HELPERS.fullmatch(low):
-                    out.append(f'{pid} {base}')
-            elif low == 'xodus-cli' and words[1:2] == [b'run'] and nexus_id_of(environ(pid, strict=False)):
-                out.append(f'{pid} {base}')     # a Nexus game being prepared: it is starting, it holds the PC
+            if low.endswith('.exe') and not HELPERS.fullmatch(low):
+                out.append(f'{pid} {base}')
     elif len(argv) == 2 and argv[0] == 'nexus-game':
-        gid = nexus_id_for(argv[1])
-        if not gid:
+        key = nexus_id_for(argv[1])
+        if not key:
             return 1
-        out.append(f'{gid} {nexus_games()[gid][1]}')
+        out.append(f'{key[1]} {nexus_games()[key][1]}')
     elif len(argv) == 2 and argv[0] == 'of':
         want = argv[1]
         if not (want.startswith('steam:') or want == 'nexus' or want.startswith('nexus:')):
             return 1
-        gid = nexus_id_for(want[6:]) if want.startswith('nexus:') else None
+        key = nexus_id_for(want[6:]) if want.startswith('nexus:') else None
         steam_entry = b'SteamAppId=' + want[6:].encode() if want.startswith('steam:') else None
         for pid, base, words in procs():
             exe = base.lower().endswith('.exe')
-            env = environ(pid, strict=exe)
+            # Only a .exe or a member of a launch chain can be the game; their environment must be readable (else not
+            # known); every other program is never the game's, whatever it inherited.
+            if not exe and not chain_member(base, words):
+                continue
+            env = environ(pid)
             if steam_entry is not None:
                 ok = steam_entry in env         # its reaper and Proton wrapper too: the game from the first seconds
             else:
@@ -158,7 +188,7 @@ def scan(argv, out):
                     ok = ident is not None or (exe and ('/Games/Xodus Nexus/' in line or '\\Games\\Xodus Nexus\\' in line))
                 else:
                     folder = want[6:]
-                    ok = (gid is not None and ident == gid) or \
+                    ok = (key is not None and ident == key) or \
                         (exe and (f'/Games/Xodus Nexus/{folder}/' in line or f'\\Games\\Xodus Nexus\\{folder}\\' in line))
             if ok:
                 out.append(f'{pid} {base}')
