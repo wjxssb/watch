@@ -232,6 +232,15 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         // filling the PC's monitor: past Rockstar's or Nexus's launcher), never the desktop in between; at most 4 min.
         // Taking long (4 min, on its own clock: a slow request never delays it): still covered, the wearer may look or leave.
         lifecycleScope.launch { delay(240_000); if (starting) slow = true }
+        // While the game is on the screen: the PC's record every 5 s. Once it says this game ended (closed on the PC,
+        // crashed, quit from 工作台), the screen says so, with 离开, never a stale picture as if it were still played.
+        if (!isDesktop) lifecycleScope.launch {
+            while (!stopped) {
+                delay(5_000)
+                if (starting || pcSays.isNotEmpty()) continue
+                gameEndedOnPc()?.let { pcSays = it; starting = true }
+            }
+        }
         // The PC not answering at all is "cannot be told", like shown null: 20 s after the stream runs (or after its
         // last answer) with none, the picture is shown rather than a loading screen that never ends (2026-11-29: a check
         // that failed every time kept GTA covered for four minutes while it was on the screen). On its own clock: no
@@ -297,6 +306,22 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     }
 
         // What the PC's record says about this launch: a refusal, or an end after its own launching step; null: nothing.
+    /**
+     * This game ended on the PC since this stream began: its last step in the PC's record (after the step read right
+     * before the launch) is an end that came after it had run. What to say, or null (still running, or not known).
+     */
+    private suspend fun gameEndedOnPc(): String? {
+        val rec = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+            runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game/state").obj }.getOrNull()
+        }?.get("state") as? kotlinx.serialization.json.JsonObject ?: return null
+        if (rec["known"]?.toString() == "false") return null
+        val evs = (rec["history"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty()
+            .filter { it["app"].text == appName && it["seq"].long > stateSeq }
+        val last = evs.lastOrNull() ?: return null
+        val ran = evs.any { it["phase"].text == "running" && it["seq"].long < last["seq"].long }
+        return if (last["phase"].text == "ended" && ran) "$appName 已在电脑上关掉了" else null
+    }
+
     private suspend fun pcVerdict(): String? {
         // Its history after the step read right before this launch: a refusal or an end of this game.
         // Asked on its own (the record answers within 4 s, whatever the slower checks do).
