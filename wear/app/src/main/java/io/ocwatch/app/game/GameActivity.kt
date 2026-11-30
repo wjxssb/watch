@@ -686,12 +686,15 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false, fps: Int = 60, base: io.ocwatch.app.ui.GameHub.Baseline? = null): String? {
             playing?.let { (id, name) ->
                 if (id != app.appId) return "正在玩 $name：先退出它，再开 ${app.appName}"
-                ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    (if (ctx is android.app.Activity) 0 else Intent.FLAG_ACTIVITY_NEW_TASK)))
                 return null
             }
             val cert = GameClient(ctx).serverCert ?: return "还没和电脑配对"
             playing = app.appId to app.appName
-            ctx.startActivity(Intent(ctx, GameActivity::class.java).putExtra(EXTRA_CERT, cert.encoded)
+            // From 工作台 the context is the application, not an activity: Android then wants a task of its own.
+            val newTask = if (ctx is android.app.Activity) 0 else Intent.FLAG_ACTIVITY_NEW_TASK
+            ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(newTask).putExtra(EXTRA_CERT, cert.encoded)
                 .putExtra(EXTRA_TARGET, target).putExtra(EXTRA_PLAIN, plain).putExtra(EXTRA_DESKTOP, desktop).putExtra(EXTRA_HTTPS_PORT, httpsPort)
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
                 .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate).putExtra(EXTRA_FPS, fps).putExtra(EXTRA_STATE_SEQ, base?.seq ?: -1L)

@@ -243,6 +243,10 @@ fun AppsScreen(sessionId: String) {
                 // What the PC's Sunshine runs right now. A different game still open there (left from an earlier
                 // stream): starting anything else, the desktop too, would end only its launcher, and the next game
                 // would run beside it. No answer: nothing starts. The PC's launch script refuses a second game too.
+                // The relay to the PC up right now (idempotent): the list's own setup may still be on its way, or a game
+                // screen that closed took the last hold on it (a tap then found nothing listening: "Sunshine 没有回答").
+                val relayErr = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { io.ocwatch.app.game.GameNet.relay(app.ui.targetHost, app.ui.mode == "direct") }
+                if (relayErr.isNotEmpty()) { store.toast("连不上电脑（$relayErr）"); armed = null; return@launch }
                 val running = GameClient(app).runningApp()
                 if (running == null) { store.toast("电脑上的 Sunshine 没有回答，稍后再试"); armed = null; return@launch }
                 val other = GameHub.games.firstOrNull { it.appId == running }
