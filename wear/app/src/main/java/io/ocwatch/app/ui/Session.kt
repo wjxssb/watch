@@ -260,6 +260,7 @@ fun SessionScreen(sessionId: String) {
             // Room below the footer for the floating Reply/Stop capsule.
             contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = 30.dp, bottom = 46.dp),
             timeText = {},
+            scrollIndicator = null,     // the whole rim is the conversation's position instead (RimPosition)
         ) { padding ->
             TransformingLazyColumn(
                 state = state, contentPadding = padding, modifier = Modifier.fillMaxSize().turnToScroll(state),
@@ -303,11 +304,11 @@ fun SessionScreen(sessionId: String) {
                 }
             }
         }
-        val usage = if (t.contextWindow > 0) t.contextUsed.toFloat() / t.contextWindow else 0f
-        // No title or clock over the conversation: the dial is for the text. The edge arc shows how full the context
-        // is; the title heads the transcript itself.
+        // No title or clock over the conversation: the dial is for the text, the title heads the transcript itself.
+        // The rim shows one thing only: where the screen is in the whole conversation (context use is in 选项; that it
+        // works shows at the end, by Stop; a question covers the screen).
         TopFade()
-        Bezel(progress = usage, busy = busy, attention = permission != null || form != null)
+        RimPosition(state)
         BottomFade()
         // Reply (or Stop while it works) appears when the wearer reaches the end, like the edge button did.
         FloatingAction(

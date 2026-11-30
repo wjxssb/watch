@@ -162,6 +162,56 @@ fun Bezel(
     }
 }
 
+// --------------------------------------------------------------------- where in the conversation
+
+/**
+ * The whole rim as the conversation's scroll bar, and nothing else on it: a faint ring is the whole conversation, read
+ * clockwise from 12 o'clock, a bright segment is the part on the screen now (its length the share of it that is
+ * shown), and what lies above it is filled in dimly, like a progress bar (at the end the ring is full). Turning clockwise moves the segment clockwise with the finger, so the dial shows at once how far up or down
+ * a turn goes. Shown only when there is more than one screen.
+ */
+@Composable
+fun RimPosition(state: TransformingLazyColumnState, modifier: Modifier = Modifier) {
+    val at by remember(state) { derivedStateOf { readSpan(state) } }
+    val track = T.c.line
+    val accent = T.c.accent
+    val (pos, len) = at ?: return
+    Canvas(modifier.fillMaxSize()) {
+        val w = 3.dp.toPx()
+        val inset = w / 2 + 1.dp.toPx()
+        val topLeft = Offset(inset, inset)
+        val arc = Size(size.width - inset * 2, size.height - inset * 2)
+        drawArc(track.copy(alpha = 0.55f), 0f, 360f, false, topLeft, arc, style = Stroke(w))
+        val sweep = (360f * len).coerceIn(14f, 330f)
+        val from = (360f - sweep) * pos
+        // What was read above the screen fills in from 12 o'clock (so the end is a full ring, never next to the top).
+        if (from > 0.5f) drawArc(accent.copy(alpha = 0.3f), -90f, from, false, topLeft, arc, style = Stroke(w))
+        drawArc(accent.copy(alpha = 0.95f), -90f + from, sweep, false, topLeft, arc, style = Stroke(w, cap = StrokeCap.Round))
+    }
+}
+
+/** Where the screen is in the list: (start 0..1 of the free travel, share shown 0..1), or null when it all fits. */
+private fun readSpan(state: TransformingLazyColumnState): Pair<Float, Float>? {
+    val info = state.layoutInfo
+    val items = info.visibleItems
+    if (items.isEmpty() || (!state.canScrollBackward && !state.canScrollForward)) return null
+    val view = info.viewportSize.height.toFloat()
+    val first = items.first(); val last = items.last()
+    // Fractional item indexes at the top and the bottom of the screen.
+    val top = first.index + ((-first.offset).toFloat() / first.transformedHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val bottom = last.index + ((view - last.offset) / last.transformedHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val total = info.totalItemsCount.toFloat().coerceAtLeast(1f)
+    val shown = ((bottom - top) / total).coerceIn(0.01f, 1f)
+    val free = total - (bottom - top)
+    val pos = when {
+        !state.canScrollBackward -> 0f
+        !state.canScrollForward -> 1f
+        free <= 0f -> 0f
+        else -> (top / free).coerceIn(0f, 1f)
+    }
+    return pos to shown
+}
+
 // --------------------------------------------------------------------- lists
 
 class ListCtx(val state: TransformingLazyColumnState, val spec: TransformationSpec)
@@ -593,8 +643,8 @@ fun Modifier.focusRing(shape: androidx.compose.ui.graphics.Shape): Modifier {
 /**
  * Turning along the rim scrolls (as the video app's circle seeks): a finger that starts on the outer ring of the dial
  * and sets off along it (round, not in or out) is a turn from its first move, before the list would take it: clockwise
- * scrolls down, the other way up, by the angle turned (one turn ≈ 1.6 screens), with a tick every 20°, a thin arc
- * following the finger, and a fling when it is still moving as it lifts. Anything else (a drag inwards, from anywhere
+ * scrolls down, the other way up, by the angle turned (one turn ≈ 1.6 screens), with a tick every 20° and a fling when
+ * it is still moving as it lifts (where it is shows on the list's own position mark, nothing extra on the rim). Anything else (a drag inwards, from anywhere
  * else, or that sets off across the ring) is the list's ordinary scroll from the start, never taken over halfway; the
  * left-edge strip stays the system's way back.
  */
@@ -604,9 +654,6 @@ fun Modifier.turnToScroll(state: androidx.compose.foundation.gestures.Scrollable
     val ctx = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val fling = androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior()
-    val accent = T.c.accent
-    // The arc drawn while turning: where it started and how far it has gone (radians), or nothing.
-    var arc by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     return this
         .pointerInput(state) {
             val ring = 28.dp.toPx(); val backStrip = 24.dp.toPx(); val dead = 22.dp.toPx()
@@ -638,7 +685,6 @@ fun Modifier.turnToScroll(state: androidx.compose.foundation.gestures.Scrollable
                 fun angleOf(p: Offset) = kotlin.math.atan2(p.y - c.y, p.x - c.x)      // grows clockwise (y points down)
                 val pxPerTurn = size.height * 1.6f
                 var last = angleOf(down.position)
-                val start = last
                 var sweep = 0f; var nextTick = tickAt
                 Haptics.tick(ctx)
                 // The turn is one user scroll of the list for its whole length (the list says it is scrolling, so the
@@ -672,28 +718,15 @@ fun Modifier.turnToScroll(state: androidx.compose.foundation.gestures.Scrollable
                             while (recent.size > 1 && ch.uptimeMillis - recent.first().first > 90) recent.removeFirst()
                         }
                         if (kotlin.math.abs(sweep) >= nextTick) { Haptics.tick(ctx); nextTick += tickAt }
-                        arc = start to sweep
                     } else last = angleOf(ch.position)
                     event = try { awaitPointerEvent(Initial) } catch (e: kotlinx.coroutines.CancellationException) { deltas.close(); flingAt.complete(0f); throw e }
                 }
-                arc = null
                 // A fling only from a turn still moving when the finger lifts (a pause first: it just stops there).
                 val liftedAt = event.changes.firstOrNull { it.id == down.id }?.uptimeMillis ?: 0L
                 val lastAt = recent.lastOrNull()?.first ?: 0L
                 val span = lastAt - (recent.firstOrNull()?.first ?: 0L)
                 val speed = if (span > 10 && liftedAt - lastAt < 60) recent.sumOf { it.second.toDouble() }.toFloat() * 1000f / span else 0f
                 deltas.close(); flingAt.complete(speed)
-            }
-        }
-        .drawWithContent {
-            drawContent()
-            arc?.let { (from, sweep) ->
-                val w = 4.dp.toPx()
-                val inset = w / 2 + 2.dp.toPx()
-                val deg = Math.toDegrees(from.toDouble()).toFloat()
-                val sweepDeg = Math.toDegrees(sweep.toDouble()).toFloat().coerceIn(-359f, 359f)
-                drawArc(accent.copy(alpha = 0.85f), deg, sweepDeg, false, Offset(inset, inset), Size(size.width - inset * 2, size.height - inset * 2),
-                    style = Stroke(w, cap = StrokeCap.Round))
             }
         }
 }

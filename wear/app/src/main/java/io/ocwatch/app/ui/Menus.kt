@@ -70,6 +70,12 @@ fun SessionMenu(sessionId: String) {
         item { Heading(info?.title?.ifEmpty { "会话" } ?: "会话", sub = shortPath(info?.directory ?: ""), modifier = morph(ctx.spec)) }
         item { Item("模型", sub = info?.let { it.modelId + if (it.variant.isEmpty()) "" else " · ${it.variant}" }, icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("models", sessionId) } }
         item { Item("代理", sub = info?.agent, icon = Ic.Agent, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("agents", sessionId) } }
+        item {
+            // How full the context is (it used to be the conversation's rim): the share, and used / window.
+            val share = if (t.contextWindow > 0) (t.contextUsed * 100 / t.contextWindow).toInt() else -1
+            Item("上下文", sub = if (share < 0) null else "$share% · ${compactNumber(t.contextUsed)} / ${compactNumber(t.contextWindow)}", icon = Ic.Gauge,
+                tint = if (share > 90) T.c.red else if (share > 75) T.c.yellow else T.c.accent, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("context", sessionId) }
+        }
         item { Item("旁问", icon = Ic.Chat, modifier = morph(ctx.spec)) { btw("旁问", null) } }
 
         item { Section("这一轮", morph(ctx.spec)) }
@@ -104,7 +110,6 @@ fun SessionMenu(sessionId: String) {
 
         item { Section("查看", morph(ctx.spec)) }
         item { Item("文件改动", icon = Ic.Diff, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(sessionId = sessionId)) } }
-        item { Item("上下文占用", icon = Ic.Gauge, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("context", sessionId) } }
         item { Item("子会话", icon = Ic.Branch, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("children", sessionId) } }
         item { Item("这个会话的终端", icon = Ic.Terminal, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("terminals", sessionId) } }
         item { Toggle("显示思考过程", app.ui.showThinking, morph(ctx.spec), icon = Ic.Thought) { app.ui.showThinking = it; app.ui.save() } }
