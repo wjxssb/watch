@@ -35,14 +35,26 @@ LAUNCH_GIVE_UP = 90          # s: a launch with nothing of the game by then did 
 HISTORY = 30
 
 
+def boot_id():
+    try:
+        return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    except OSError:
+        return ''
+
+
 def empty():
-    return {'seq': 0, 'phase': 'idle', 'app': '', 'by': '', 'why': '', 'since': 0, 'history': []}
+    # epoch: this record's own life (a new one after a reboot, when the runtime folder is gone): step numbers are
+    # compared only within one epoch. gen: which run of a game (a new one each time a game starts anew).
+    return {'seq': 0, 'phase': 'idle', 'app': '', 'by': '', 'why': '', 'since': 0, 'history': [],
+            'epoch': boot_id()[:8] + '-' + os.urandom(4).hex(), 'gen': 0}
 
 
 def load():
     try:
         st = json.loads(STATE.read_text())
         if isinstance(st, dict) and st.get('phase') in PHASES:
+            st.setdefault('epoch', boot_id()[:8] + '-' + os.urandom(4).hex())
+            st.setdefault('gen', 0)
             return st
     except (OSError, ValueError):
         pass
@@ -62,7 +74,12 @@ def event(st, phase, app, by, why, current=True, cause='', stuck=''):
     st['seq'] = int(st.get('seq', 0)) + 1
     if current:
         st.pop('gone_since', None)      # an absence is timed for the state it was seen in, never carried into a new one
-        st.update(phase=phase, app=app, by=by, why=why, since=now, cause=cause)
+        # A new run of a game: a launch, or a game seen starting while none of it was going on before.
+        going = st.get('phase') in ('launching', 'preparing', 'running', 'quitting', 'quit_failed')
+        if phase == 'launching' or (phase in ('preparing', 'running') and (not going or st.get('app') != app)):
+            st['gen'] = int(st.get('gen', 0)) + 1
+        # Durations on the monotonic clock (a PC clock set back never freezes them); the wall clock only to show.
+        st.update(phase=phase, app=app, by=by, why=why, since=now, since_mono=time.monotonic(), cause=cause)
     if cause == 'launcher':
         # The stuck Nexus launcher is owed a close, whatever the record shows meanwhile: that very process ("pid:start"
         # each, its start time against a reused pid), never a launcher opened later.
@@ -116,20 +133,19 @@ def alive(pid):
 
 
 def quit_alive():
+    """A quit worker is at work: its mark names a process (pid and start time) that still runs as that very process; a
+    mark left by a worker that died (its pid perhaps reused since) is stale."""
     try:
-        return alive((RUN / 'game-cancelling').read_text().split('\n')[2])
-    except (OSError, ValueError, IndexError):
+        lines = (RUN / 'game-cancelling').read_text().split('\n')
+        pid, start = lines[2], (lines[3] if len(lines) > 3 else '')
+    except (OSError, IndexError):
         return False
+    return bool(start) and proc_id(pid) == f'{pid}:{start}' if pid.isdigit() else False
 
 
 def observe():
     """What runs, scanned outside the record's lock: (up app, preparing app, all known, a quit worker alive)."""
-    quitting = False
-    try:
-        _, _, pid = (RUN / 'game-cancelling').read_text().split('\n')[:3]
-        quitting = alive(pid)
-    except (OSError, ValueError):
-        pass
+    quitting = quit_alive()
     up = prep = ''
     known = True
     deadline = time.monotonic() + SCAN_BUDGET
@@ -220,14 +236,15 @@ def reconcile(st, seen):
     if phase in ('running', 'preparing', 'quitting', 'quit_failed'):
         # Gone only once nothing of it has been seen for a few seconds (one empty scan is no proof). A quit that could
         # not finish ends too once its game is gone (closed on the PC, as asked): its failure stays in the history.
-        since = float(st.setdefault('gone_since', now))
-        if now - since >= GONE_AFTER:
+        since = float(st.setdefault('gone_since', time.monotonic()))
+        if time.monotonic() - since >= GONE_AFTER:
             st.pop('gone_since', None)
             why = {'running': '在电脑上关掉了', 'preparing': '启动器停下了，没有开起来',
                    'quitting': '已不在运行（关闭的结果没有记下）', 'quit_failed': '已经关掉了（在电脑上）'}[phase]
             event(st, 'ended', app, 'pc', why)
-    elif phase == 'launching' and now - float(st.get('since') or 0) > LAUNCH_GIVE_UP:
-        event(st, 'ended', app, 'pc', '没有开起来：启动器没有运行它')
+    elif phase == 'launching' and time.monotonic() - float(st.get('since_mono') or 0) > LAUNCH_GIVE_UP:
+        # Said as what it is: nothing of it came in 90 s. Should it still start later, the record follows (running).
+        event(st, 'ended', app, 'pc', '还没开起来：启动器 90 秒没有动静')
     return True
 
 
@@ -255,6 +272,13 @@ def main(argv):
                 save(st)
                 return 0
         return 1
+    if argv == ['gen']:
+        # Which run of which game the record is on: "<gen> <app>".
+        st = load()
+        sys.stdout.write(f"{st.get('gen', 0)} {st.get('app', '')}")
+        return 0
+    if argv == ['quit-alive']:
+        return 0 if quit_alive() else 1
     if argv == ['owed']:
         # What is still owed after a quit: "launcher" (a stuck Nexus launcher to close), "" nothing.
         sys.stdout.write(load().get('owed') or '')
@@ -277,7 +301,7 @@ def main(argv):
         return 2
     # Scanned without the lock (an actor's step is never held up behind a scan), then applied under it, and only when
     # no step was written since the scan began (a scan older than a quit's outcome never overrides it).
-    started = time.time()
+    started = load().get('seq')          # the record's revision before the scan (never the wall clock)
     try:
         seen = observe()
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -286,7 +310,7 @@ def main(argv):
         fcntl.flock(lock, fcntl.LOCK_EX)
         st = load()
         known = False
-        if float(st.get('since') or 0) < started:
+        if st.get('seq') == started:
             before = (st.get('seq'), st.get('gone_since'), st.get('owed'), tuple(st.get('owed_procs') or []))
             if seen is not None:
                 known = reconcile(st, seen)

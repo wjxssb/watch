@@ -374,8 +374,9 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // A quit still at work on the PC (its worker alive): that game is being closed, not failing to close.
     let cancelling = ""
     try {
-      const [who, , pid] = readFileSync(join(ALLOW_DIR, "game-cancelling"), "utf8").split("\n")
-      if (pid && process.kill(Number(pid), 0)) cancelling = who.slice(0, 200)
+      const [who] = readFileSync(join(ALLOW_DIR, "game-cancelling"), "utf8").split("\n")
+      // Its worker still that very process (pid and start time): a mark left by a worker that died is not a quit.
+      if ((await run(["/usr/bin/python3", "-I", GAME_STATE, "quit-alive"], 3000)).ok) cancelling = who.slice(0, 200)
     } catch {}
     // game: the Windows game program running on the PC right now ("" none): the watch keeps its starting screen until it is up.
     // gameKnown: false when the scan for a running game failed ("game" empty then means "not known", never "none").
@@ -466,6 +467,14 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     try { b = (await req.json()) as Json } catch {}
     const app = typeof b.app === "string" ? b.app.slice(0, 200) : ""
     const id = gameIdentity(app)
+    // The run the wearer confirmed (the record's gen shown on the watch): a stop delayed or sent twice, arriving after
+    // that run ended and the game was started again, never ends the newer run.
+    if (typeof b.gen === "number") {
+      const cur = (await run(["/usr/bin/python3", "-I", GAME_STATE, "gen"], 3000)).out.trim()
+      const sp = cur.indexOf(" ")
+      const curGen = Number(sp > 0 ? cur.slice(0, sp) : cur), curApp = sp > 0 ? cur.slice(sp + 1) : ""
+      if (!cur || curApp !== app || curGen !== b.gen) return json({ error: "stale" }, 409)
+    }
     // Only the game that was confirmed, and only while it runs (or is still starting): anything else is refused.
     let starting = false
     try { starting = readFileSync(join(ALLOW_DIR, "game-launching"), "utf8").split("\n")[0] === app && Date.now() - statSync(join(ALLOW_DIR, "game-launching")).mtimeMs < 150_000 } catch {}

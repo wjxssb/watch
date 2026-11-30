@@ -725,7 +725,14 @@ fun WorkbenchScreen(sessionId: String?) {
                     GameQuits.asked[name] = android.os.SystemClock.uptimeMillis()
                     store.act("退出游戏") {
                         try {
-                            app.api.post("/watch/game/stop", jsonOf("app" to name)); store.toast("正在关闭 $name")
+                            // The run shown when the wearer confirmed it: the PC refuses the stop if that run is over.
+                            val gen = pcState?.takeIf { it["app"].text == name }?.get("gen")?.long
+                            app.api.post("/watch/game/stop", if (gen != null) jsonOf("app" to name, "gen" to gen) else jsonOf("app" to name))
+                            store.toast("正在关闭 $name")
+                        } catch (e: io.ocwatch.app.net.ApiException) {
+                            GameQuits.asked.remove(name)
+                            // That run is over (the game was started again since): this quit is not for the new one.
+                            if (e.code == "stale") store.toast("$name 已经重新开过了：这次关闭不作数") else throw e
                         } catch (e: Exception) {
                             GameQuits.asked.remove(name)
                             throw e

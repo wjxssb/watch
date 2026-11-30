@@ -109,10 +109,10 @@ check "a refusal is kept with its reason" "$(field phase why)" "refused 电脑�
 set_ launching "Race Game" watch "手表点了 Race Game"
 /usr/bin/python3 -I - "$home/run/opencode-watch/game-state.json" <<'PY'
 import json, sys
-p = sys.argv[1]; d = json.load(open(p)); d['since'] -= 120; json.dump(d, open(p, 'w'))
+p = sys.argv[1]; d = json.load(open(p)); d['since'] -= 120; d['since_mono'] = d.get('since_mono', 0) - 120; json.dump(d, open(p, 'w'))
 PY
-check "a launch that produced nothing in 90 s: ended, not started" "$(field phase why)" "ended 没有开起来：启动器没有运行它"
-sleep 300 & pids+=($!); printf 'Race Game\n%s\n%s\n' "$(date +%s)" "${pids[-1]}" > "$home/run/opencode-watch/game-cancelling"
+check "a launch that produced nothing in 90 s: ended, not started" "$(field phase why)" "ended 还没开起来：启动器 90 秒没有动静"
+sleep 300 & pids+=($!); w=${pids[-1]}; printf 'Race Game\n%s\n%s\n%s\n' "$(date +%s)" "$w" "$(pid_id $w | cut -d: -f2)" > "$home/run/opencode-watch/game-cancelling"
 set_ quitting "Race Game" watch "正在关闭"
 check "a quit at work keeps its own step" "$(field phase app)" "quitting Race Game"
 set_ refused "City Game" pc "Race Game 正在关闭：稍等一下再开 City Game"
@@ -148,6 +148,16 @@ set_ launching "Race Game" watch "手表点了 Race Game"; seq=$(field seq)
 set_ quit_failed "Race Game" pc "没能完全关掉"
 /usr/bin/python3 -I "$here/game-state.py" confirm "$seq" "Race Game"; check "a quit's outcome written meanwhile is never overwritten" "$? $(field phase)" "1 quit_failed"
 set_ ended "Race Game" watch "已关闭"
+# A launch that stalled past 90 s and then starts after all: the record follows (running again, a new run).
+g0=$(/usr/bin/python3 -I "$here/game-state.py" gen | cut -d' ' -f1)
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-7\race.exe'; r7=${pids[-1]}
+check "a launch given up on that starts later: running" "$(field phase)" "running"
+check "…as a new run (gen counts runs)" "$(( $(/usr/bin/python3 -I "$here/game-state.py" gen | cut -d' ' -f1) > g0 ))" "1"
+kill "$r7"; sleep 0.3; get >/dev/null; sleep 5.2; get >/dev/null
+# A quit mark left by a worker that died is stale: not a quit, even if its pid is taken by another process.
+printf 'Race Game\n%s\n%s\n%s\n' "$(date +%s)" "$$" "1" > "$home/run/opencode-watch/game-cancelling"
+/usr/bin/python3 -I "$here/game-state.py" quit-alive; check "a mark whose pid is now another process (start time differs): stale" "$?" "1"
+rm -f "$home/run/opencode-watch/game-cancelling"
 # A real quit through game-ctl.sh: quitting, then ended (written before its mark goes).
 set_ launching "Race Game" watch "手表点了 Race Game"
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-2\race.exe'

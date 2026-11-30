@@ -75,8 +75,11 @@ case ${1:-} in
     # A live mark of a quit already at work is left to it (its own outcome is judged on it); one game runs at a time,
     # so a quit waiting behind it is for that same game.
     exec 9>"$lock"
-    if flock -w 5 9 && ! { [ -f "$cancel" ] && kill -0 "$(sed -n 3p "$cancel" 2>/dev/null)" 2>/dev/null; }; then
-      printf '%s\n%s\n%s\n' "$name" "$(date +%s)" "$$" > "$cancel"
+    # The mark names this worker as a process (pid and its start time): a mark whose process is gone, or is another
+    # process now (a reused pid), is stale (scripts/game-state.py quit-alive).
+    self_start=$(awk '{sub(/.*\) /,""); print $20}' /proc/$$/stat)
+    if flock -w 5 9 && ! /usr/bin/python3 -I "$HERE/game-state.py" quit-alive 2>/dev/null; then
+      printf '%s\n%s\n%s\n%s\n' "$name" "$(date +%s)" "$$" "$self_start" > "$cancel"
     fi
     exec 9>&-
     rm -f "$RUN/opencode-watch/game-quit-failed"
@@ -110,7 +113,7 @@ case ${1:-} in
       deadline=$(( $(stat -c %Y "$claim") + 150 ))
       if [ "$deadline" -gt "$(date +%s)" ]; then token=$(sed -n 2p "$claim"); until=$deadline; fi
     fi
-    printf '%s\n%s\n%s\n' "$name" "$until" "$$" > "$cancel"      # held while this worker lives (its pid)
+    printf '%s\n%s\n%s\n%s\n' "$name" "$until" "$$" "$self_start" > "$cancel"      # held while this worker lives
     exec 9>&-
     # A scan that failed (exit 3) is never "nothing left": what it found is still ended, and the wait goes on.
     # The game's own programs: the .exe processes of it that are not Wine's or Steam's helpers ("pid name" lines in).

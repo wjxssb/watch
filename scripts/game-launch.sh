@@ -47,7 +47,7 @@ flock -w 5 9 || refuse ""
 mine=""
 # A quit still cancelling a launch (game-ctl.sh stop): nothing starts until it is done.
 CANCEL=$RUN/opencode-watch/game-cancelling
-if [ -f "$CANCEL" ] && kill -0 "$(sed -n 3p "$CANCEL")" 2>/dev/null; then     # the quit's worker still at work
+if [ -f "$CANCEL" ] && /usr/bin/python3 -I "$(dirname "$0")/game-state.py" quit-alive 2>/dev/null; then     # its worker still at work (that very process)
   refuse "$(sed -n 1p "$CANCEL") 正在关闭：稍等一下再开 $name"
 fi
 # A claim whose game came up and is gone again (closed on the PC) no longer holds it.

@@ -87,13 +87,13 @@ enum class GameQuality(val label: String, val width: Int, val height: Int, val k
  */
 object GameHub {
     /** The PC game record now (its step number, phase, game): read right before a launch. */
-    class Baseline(val seq: Long, val phase: String, val app: String)
+    class Baseline(val seq: Long, val phase: String, val app: String, val epoch: String)
 
     /** The PC game record now (GET /watch/game/state, tried twice), or null when it did not answer. */
     suspend fun stateNow(store: io.ocwatch.app.data.Store): Baseline? {
         repeat(2) {
             val st = runCatching { store.api.get("/watch/game/state").obj }.getOrNull()?.get("state") as? kotlinx.serialization.json.JsonObject
-            if (st != null) return Baseline(st["seq"].long, if (st["known"]?.toString() == "false") "" else st["phase"].text, st["app"].text)
+            if (st != null) return Baseline(st["seq"].long, if (st["known"]?.toString() == "false") "" else st["phase"].text, st["app"].text, st["epoch"].text)
         }
         return null
     }

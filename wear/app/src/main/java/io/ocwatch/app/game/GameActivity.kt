@@ -121,6 +121,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var pcSays by mutableStateOf("")
     // The PC record's step number read right before this launch (-1: not known, then the record is not judged).
     private val stateSeq get() = intent.getLongExtra(EXTRA_STATE_SEQ, -1L)
+    private val stateEpoch get() = intent.getStringExtra(EXTRA_STATE_EPOCH) ?: ""
     private val isDesktop get() = intent.getBooleanExtra(EXTRA_DESKTOP, false)
     private val appName get() = intent.getStringExtra(EXTRA_APP_NAME) ?: ""
 
@@ -246,8 +247,16 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         if (!isDesktop) lifecycleScope.launch {
             while (!stopped) {
                 delay(5_000)
-                if (pcSays.isNotEmpty()) continue
                 val now = pcNow() ?: continue
+                // A message is shown, and the PC has moved on since (this game preparing or running again: a launch that
+                // stalled and then started, a game started again): the message goes and the screen follows the PC.
+                if (pcSays.isNotEmpty()) {
+                    if (now.app == appName && now.phase in listOf("preparing", "running") && (now.epoch != saidEpoch || now.seq > saidSeq) && !stopped) {
+                        pcSays = ""; seenRunning = true
+                        if (now.phase == "running") starting = false else { startNote = "启动器正在准备 $appName"; starting = true }
+                    }
+                    continue
+                }
                 val (phase, app) = now.phase to now.app
                 // A failed quit whose cause is only the stuck Nexus launcher: the game itself is gone; that is said.
                 val launcherOnly = app == appName && phase == "quit_failed" && now.cause == "launcher" && now.gone
@@ -256,7 +265,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 // (Looked at again after the answer: a reason said meanwhile, or a stop, wins.)
                 if (seenRunning && over && pcSays.isEmpty() && !stopped) {
                     seenRunning = false
-                    pcSays = if (launcherOnly) now.why.ifEmpty { "$appName 已在电脑上关掉了" } else "$appName 已在电脑上关掉了"
+                    say(if (launcherOnly) now.why.ifEmpty { "$appName 已在电脑上关掉了" } else "$appName 已在电脑上关掉了")
                     starting = true
                 }
             }
@@ -275,7 +284,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 val last = maxOf(since, answeredAt)
                 if (android.os.SystemClock.uptimeMillis() - last >= 20_000) {
                     // Before showing the picture: the PC's record once more (a refusal is said, never uncovered).
-                    if (!isDesktop) pcVerdict()?.let { pcSays = it; return@launch }
+                    if (!isDesktop) pcVerdict()?.let { say(it); return@launch }
                     // Looked again after that (it took a while): another answer, a reason or a stop meanwhile wins.
                     if (stopped || !starting || pcSays.isNotEmpty()) return@launch
                     if (android.os.SystemClock.uptimeMillis() - maxOf(since, answeredAt) < 20_000) continue
@@ -293,10 +302,10 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             while (starting) {
                 // Failed (the stream ended while starting): one last look at the PC's record first, so its reason (a
                 // refusal closes the stream within seconds) is what the loading screen says, not a bare error.
-                if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }
-                if (connected && isDesktop) { delay(400); if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }; break }
+                if (stopped) { if (!isDesktop) pcVerdict()?.let { say(it) }; return@launch }
+                if (connected && isDesktop) { delay(400); if (stopped) { if (!isDesktop) pcVerdict()?.let { say(it) }; return@launch }; break }
                 // The PC's record, asked on every pass from the start (also before the stream connects).
-                if (!isDesktop) pcVerdict()?.let { pcSays = it; return@launch }
+                if (!isDesktop) pcVerdict()?.let { say(it); return@launch }
                 if (!isDesktop && connected) {
                     val g = shownNow()
                     if (g != null) {
@@ -305,11 +314,11 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                         // with 离开 (no waiting minutes for a game that is not coming).
 
                         val shown = g["shown"]
-                        if (shown is kotlinx.serialization.json.JsonNull) { delay(400); if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }; break }      // cannot be told: as soon as it runs
+                        if (shown is kotlinx.serialization.json.JsonNull) { delay(400); if (stopped) { if (!isDesktop) pcVerdict()?.let { say(it) }; return@launch }; break }      // cannot be told: as soon as it runs
                         if (shown.bool) {
                             // The first frame's allowance, then asked again: a splash that closed meanwhile keeps it covered.
-                            delay(800); if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }
-                            if (shownNow()?.get("shown")?.bool == true) { if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }; seenRunning = true; break }
+                            delay(800); if (stopped) { if (!isDesktop) pcVerdict()?.let { say(it) }; return@launch }
+                            if (shownNow()?.get("shown")?.bool == true) { if (stopped) { if (!isDesktop) pcVerdict()?.let { say(it) }; return@launch }; seenRunning = true; break }
                             continue
                         }
                         startNote = if (g["game"].text.isNotEmpty()) "正在加载 $appName" else "正在启动 $appName"
@@ -320,7 +329,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             // Uncovered only with no reason from the PC, asked once more right now (a refusal read meanwhile wins).
             if (!stopped && pcSays.isEmpty()) {
                 val said = if (!isDesktop) pcVerdict() else null
-                if (said != null) pcSays = said else if (!stopped && pcSays.isEmpty()) starting = false
+                if (said != null) say(said) else if (!stopped && pcSays.isEmpty()) starting = false
             }                                            // a failure keeps the loading screen, with what went wrong and 离开
         }
     }
@@ -332,7 +341,16 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var heldRelay = false            // (set in onCreate from the record read before the launch)
 
     /** The PC record now: phase, game, why, cause. */
-    private class PcNow(val phase: String, val app: String, val why: String, val cause: String, val gone: Boolean)
+    private class PcNow(val phase: String, val app: String, val why: String, val cause: String, val gone: Boolean, val seq: Long, val epoch: String)
+
+    // The record step and epoch last read (by pcNow or pcVerdict), and those at which the shown message was said.
+    @Volatile private var recSeq = -1L
+    @Volatile private var recEpoch = ""
+    private var saidSeq = -1L
+    private var saidEpoch = ""
+
+    /** Says [msg] on the screen, noting the record step it was said at (a later step may take it back). */
+    private fun say(msg: String) { pcSays = msg; saidSeq = recSeq; saidEpoch = recEpoch }
 
     /** The PC record's current state, or null when it did not answer or could not tell what runs. */
     private suspend fun pcNow(): PcNow? {
@@ -341,7 +359,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         }?.get("state") as? kotlinx.serialization.json.JsonObject ?: return null
         if (rec["known"]?.toString() == "false") return null
         // gone: the PC looked just now and nothing of its game (program or launcher preparing it) runs.
-        return PcNow(rec["phase"].text, rec["app"].text, rec["why"].text, rec["cause"].text, rec["present"]?.toString() == "false")
+        recSeq = rec["seq"].long; recEpoch = rec["epoch"].text
+        return PcNow(rec["phase"].text, rec["app"].text, rec["why"].text, rec["cause"].text, rec["present"]?.toString() == "false", recSeq, recEpoch)
     }
 
     private suspend fun pcVerdict(): String? {
@@ -350,11 +369,14 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         val rec = kotlinx.coroutines.withTimeoutOrNull(5_000) {
             runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game/state").obj }.getOrNull()
         }?.get("state") as? kotlinx.serialization.json.JsonObject
+        if (rec != null) { recSeq = rec["seq"].long; recEpoch = rec["epoch"].text }
+        // The step read before the launch counts only within the same record (a PC restarted since: all of it is new).
+        val base = if (rec != null && stateEpoch.isNotEmpty() && rec["epoch"].text != stateEpoch) 0L else stateSeq
         val hist = rec?.get("history") as? kotlinx.serialization.json.JsonArray
-        val evs = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty().filter { it["seq"].long > stateSeq && it["app"].text == appName }
+        val evs = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty().filter { it["seq"].long > base && it["app"].text == appName }
         // A refusal answers a launch; an end is this attempt's only after its own launching step (the
         // previous run of the same game ending meanwhile is not this launch failing).
-        val bad = if (stateSeq < 0) null else evs.lastOrNull { e ->
+        val bad = if (base < 0) null else evs.lastOrNull { e ->
             e["phase"].text == "refused" ||
                 (e["phase"].text == "ended" && evs.any { it["phase"].text == "launching" && it["seq"].long < e["seq"].long })
         }
@@ -571,7 +593,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         decoder.setRenderTarget(holder)
         conn.start(AndroidAudioRenderer(this, false), decoder, this)
     }
-    override fun surfaceDestroyed(holder: SurfaceHolder) { stopStream() }
+    // The picture's surface gone: the stream ends and so does this screen (never left half-alive, marked playing, unable
+    // to stream again); the game goes on on the PC, as when leaving.
+    override fun surfaceDestroyed(holder: SurfaceHolder) { stopStream(); if (!isFinishing && !isChangingConfigurations) finish() }
 
     /**
      * The one way a stream ends (left, failed, cut off): every key and button let go of, the decoder told, and the
@@ -686,7 +710,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     companion object {
         const val EXTRA_HTTPS_PORT = "httpsPort"; const val EXTRA_APP_ID = "appId"
         const val EXTRA_APP_NAME = "appName"; const val EXTRA_WIDTH = "width"; const val EXTRA_HEIGHT = "height"
-        const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"; const val EXTRA_FPS = "fps"; const val EXTRA_STATE_SEQ = "stateSeq"; const val EXTRA_STATE_RUNNING = "stateRunning"
+        const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"; const val EXTRA_FPS = "fps"; const val EXTRA_STATE_SEQ = "stateSeq"; const val EXTRA_STATE_RUNNING = "stateRunning"; const val EXTRA_STATE_EPOCH = "stateEpoch"
         const val EXTRA_TARGET = "target"; const val EXTRA_PLAIN = "plain"; const val EXTRA_DESKTOP = "desktop"
 
         /** The stream on the watch right now (app id, name): one at a time, the dial has one screen. Read it through
@@ -725,7 +749,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             val started = runCatching { ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(newTask).putExtra(EXTRA_CERT, cert.encoded)
                 .putExtra(EXTRA_TARGET, target).putExtra(EXTRA_PLAIN, plain).putExtra(EXTRA_DESKTOP, desktop).putExtra(EXTRA_HTTPS_PORT, httpsPort)
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
-                .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate).putExtra(EXTRA_FPS, fps).putExtra(EXTRA_STATE_SEQ, base?.seq ?: -1L)
+                .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate).putExtra(EXTRA_FPS, fps).putExtra(EXTRA_STATE_SEQ, base?.seq ?: -1L).putExtra(EXTRA_STATE_EPOCH, base?.epoch ?: "")
                 .putExtra(EXTRA_STATE_RUNNING, base != null && base.app == app.appName && base.phase in listOf("running", "preparing", "quitting", "quit_failed"))) }
             started.exceptionOrNull()?.let { return "打不开游戏画面（${it.message ?: it::class.java.simpleName}）" }
             markPlaying(app.appId, app.appName)
