@@ -173,57 +173,56 @@ fun Bezel(
  * o'clock, drawn dashed, so the top of what is loaded never looks like the start of the conversation.
  */
 @Composable
-fun RimPosition(state: TransformingLazyColumnState, earlier: Boolean = false, modifier: Modifier = Modifier) {
-    val heights = remember(state) { Heights() }
-    val at by remember(state) { derivedStateOf { readSpan(state, heights) } }
+fun RimPosition(state: TransformingLazyColumnState, keys: List<Any>, gap: androidx.compose.ui.unit.Dp, earlier: Boolean = false, modifier: Modifier = Modifier) {
+    val heights = remember(state) { HashMap<Any, Int>() }
+    val gapPx = with(androidx.compose.ui.platform.LocalDensity.current) { gap.toPx() }
+    val keysNow by androidx.compose.runtime.rememberUpdatedState(keys)
+    val at by remember(state) { derivedStateOf { readSpan(state, keysNow, heights, gapPx) } }
     val track = T.c.line
     val accent = T.c.accent
-    val (pos, len) = at ?: return
+    val span = at ?: if (earlier) 0f to 1f else return      // all of what is loaded fits: still say that more is earlier
+    val (pos, len) = span
     Canvas(modifier.fillMaxSize()) {
         val w = 3.dp.toPx()
         val inset = w / 2 + 1.dp.toPx()
         val topLeft = Offset(inset, inset)
         val arc = Size(size.width - inset * 2, size.height - inset * 2)
-        val gap = if (earlier) 36f else 0f          // the part not loaded yet
-        if (earlier) drawArc(track, -90f, gap, false, topLeft, arc,
+        val gapDeg = if (earlier) 36f else 0f          // the part not loaded yet
+        if (earlier) drawArc(track, -90f, gapDeg, false, topLeft, arc,
             style = Stroke(w, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(w, w * 1.6f))))
-        drawArc(track.copy(alpha = 0.55f), -90f + gap, 360f - gap, false, topLeft, arc, style = Stroke(w))
-        val room = 360f - gap
-        val sweep = (room * len).coerceIn(14f, room * 0.92f)
+        drawArc(track.copy(alpha = 0.55f), -90f + gapDeg, 360f - gapDeg, false, topLeft, arc, style = Stroke(w))
+        val room = 360f - gapDeg - 2f
+        val sweep = if (len >= 1f) room else (room * len).coerceIn(14f, room * 0.92f)
         val from = (room - sweep) * pos
         // What was read above the screen fills in from the start (so the end is a full ring, never next to the top).
-        if (from > 0.5f) drawArc(accent.copy(alpha = 0.3f), -90f + gap, from, false, topLeft, arc, style = Stroke(w))
-        drawArc(accent.copy(alpha = 0.95f), -90f + gap + from, sweep, false, topLeft, arc, style = Stroke(w, cap = StrokeCap.Round))
+        if (from > 0.5f) drawArc(accent.copy(alpha = 0.3f), -90f + gapDeg + 1f, from, false, topLeft, arc, style = Stroke(w))
+        drawArc(accent.copy(alpha = 0.95f), -90f + gapDeg + 1f + from, sweep, false, topLeft, arc, style = Stroke(w, cap = StrokeCap.Round))
     }
 }
 
-/** Heights of the rows seen so far, by index (forgotten when rows are put in front: the indexes moved). */
-private class Heights {
-    val byIndex = HashMap<Int, Int>()
-    val keyAt = HashMap<Int, Any>()
-    fun note(index: Int, key: Any, height: Int) {
-        val was = keyAt[index]
-        if (was != null && was != key) { byIndex.clear(); keyAt.clear() }
-        keyAt[index] = key; byIndex[index] = height
-    }
-}
-
-/** Where the screen is in the list: (start 0..1 of the free travel, share shown 0..1), or null when it all fits. */
-private fun readSpan(state: TransformingLazyColumnState, heights: Heights): Pair<Float, Float>? {
+/**
+ * Where the screen is in the list: (start 0..1 of the free travel, share shown 0..1), or null when it all fits. Content
+ * height = the list's padding + every row (measured ones by their key; the rest the average of the measured rows still
+ * in the list) + the spacing between rows. [keys]: every row's key, in order (heights follow a row wherever it moves).
+ */
+private fun readSpan(state: TransformingLazyColumnState, keys: List<Any>, heights: HashMap<Any, Int>, gap: Float): Pair<Float, Float>? {
     val info = state.layoutInfo
     val items = info.visibleItems
-    if (items.isEmpty() || (!state.canScrollBackward && !state.canScrollForward)) return null
-    for (it in items) if (it.measuredHeight > 0) heights.note(it.index, it.key, it.measuredHeight)
-    val average = heights.byIndex.values.average().toFloat().takeIf { !it.isNaN() && it > 0f } ?: 1f
-    fun h(i: Int) = heights.byIndex[i]?.toFloat() ?: average
-    val count = info.totalItemsCount
-    var total = 0f
+    if (items.isEmpty() || keys.isEmpty() || (!state.canScrollBackward && !state.canScrollForward)) return null
+    for (it in items) if (it.measuredHeight > 0) heights[it.key] = it.measuredHeight
+    if (heights.size > keys.size * 2 + 16) heights.keys.retainAll(keys.toHashSet())     // rows gone from the list
+    var known = 0f; var n = 0
+    for (k in keys) heights[k]?.let { known += it; n++ }
+    val average = if (n > 0) known / n else 1f
+    fun h(i: Int) = heights[keys[i]]?.toFloat() ?: average
+    val count = minOf(keys.size, info.totalItemsCount)
+    var total = info.beforeContentPadding.toFloat() + info.afterContentPadding + gap * (count - 1).coerceAtLeast(0)
     for (i in 0 until count) total += h(i)
-    // Height above the top of the screen: whole rows before the first visible one, and the part of it scrolled past.
+    // Where the first row on the screen starts in the content, less how far it is above the top of the screen.
     val first = items.first()
-    var above = 0f
-    for (i in 0 until first.index) above += h(i)
-    above += h(first.index) * ((-first.offset).toFloat() / first.transformedHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
+    var y = info.beforeContentPadding.toFloat()
+    for (i in 0 until minOf(first.index, count)) y += h(i) + gap
+    val scrolled = y - first.offset
     val view = info.viewportSize.height.toFloat()
     val shown = (view / total.coerceAtLeast(1f)).coerceIn(0.01f, 1f)
     val free = total - view
@@ -231,7 +230,7 @@ private fun readSpan(state: TransformingLazyColumnState, heights: Heights): Pair
         !state.canScrollBackward -> 0f
         !state.canScrollForward -> 1f
         free <= 0f -> 0f
-        else -> (above / free).coerceIn(0f, 1f)
+        else -> (scrolled / free).coerceIn(0f, 1f)
     }
     return pos to shown
 }
