@@ -147,6 +147,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        screen = java.lang.ref.WeakReference(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val client = GameClient(this)
         prefs.width = intent.getIntExtra(EXTRA_WIDTH, 640)
@@ -592,6 +593,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     override fun onDestroy() {
         super.onDestroy()
         if (playing?.first == intent.getIntExtra(EXTRA_APP_ID, 0)) playing = null
+        if (screen?.get() === this) screen = null
         stopStream()
         deviceListener?.let { getSystemService(InputManager::class.java).unregisterInputDeviceListener(it) }
         deviceListener = null
@@ -681,9 +683,15 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
         /** The stream on the watch right now (app id, name): one at a time, the dial has one screen. */
         @Volatile var playing: Pair<Int, String>? = null
+        /** The game screen that is that stream (null: none alive): a mark whose screen is gone is stale, never trusted. */
+        @Volatile private var screen: java.lang.ref.WeakReference<GameActivity>? = null
+        @Volatile private var markedAt = 0L        // when the mark was set (its screen is still being created for a moment)
 
         /** Starts [app], or brings back its stream when it is the one playing; another one playing: why not (to show). */
         fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false, fps: Int = 60, base: io.ocwatch.app.ui.GameHub.Baseline? = null): String? {
+            // A mark left without its screen (it never opened, or it went without clearing it): not playing.
+            if (playing != null && screen?.get()?.let { !it.isFinishing && !it.isDestroyed } != true &&
+                android.os.SystemClock.uptimeMillis() - markedAt > 5_000) playing = null
             playing?.let { (id, name) ->
                 if (id != app.appId) return "正在玩 $name：先退出它，再开 ${app.appName}"
                 ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
@@ -691,14 +699,17 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 return null
             }
             val cert = GameClient(ctx).serverCert ?: return "还没和电脑配对"
-            playing = app.appId to app.appName
             // From 工作台 the context is the application, not an activity: Android then wants a task of its own.
             val newTask = if (ctx is android.app.Activity) 0 else Intent.FLAG_ACTIVITY_NEW_TASK
-            ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(newTask).putExtra(EXTRA_CERT, cert.encoded)
+            // Marked playing only once the screen is asked for without error (a failed start never leaves a mark).
+            val started = runCatching { ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(newTask).putExtra(EXTRA_CERT, cert.encoded)
                 .putExtra(EXTRA_TARGET, target).putExtra(EXTRA_PLAIN, plain).putExtra(EXTRA_DESKTOP, desktop).putExtra(EXTRA_HTTPS_PORT, httpsPort)
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
                 .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate).putExtra(EXTRA_FPS, fps).putExtra(EXTRA_STATE_SEQ, base?.seq ?: -1L)
-                .putExtra(EXTRA_STATE_RUNNING, base != null && base.app == app.appName && base.phase in listOf("running", "preparing", "quitting", "quit_failed")))
+                .putExtra(EXTRA_STATE_RUNNING, base != null && base.app == app.appName && base.phase in listOf("running", "preparing", "quitting", "quit_failed"))) }
+            started.exceptionOrNull()?.let { return "打不开游戏画面（${it.message ?: it::class.java.simpleName}）" }
+            playing = app.appId to app.appName
+            markedAt = android.os.SystemClock.uptimeMillis()
             return null
         }
     }
