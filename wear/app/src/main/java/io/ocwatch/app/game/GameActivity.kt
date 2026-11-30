@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloat
 import io.ocwatch.app.ui.morph
 import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.text
+import io.ocwatch.app.net.bool
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -219,15 +220,18 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         lifecycleScope.launch { while (true) { pads.tick(); delay(100) } }
         // The starting screen stays until there is something to see: the desktop as soon as the stream runs; a game
         // once its own program is up on the PC (the stream first shows the desktop it starts from), at most 150 s.
+        // As a console does: the loading screen stays until the game itself is on the screen (its own window up and
+        // filling the PC's monitor: past Rockstar's or Nexus's launcher), never the desktop in between; at most 4 min.
         lifecycleScope.launch {
             val t0 = android.os.SystemClock.uptimeMillis()
-            var first = true
-            while (starting && android.os.SystemClock.uptimeMillis() - t0 < 150_000) {
+            while (starting && android.os.SystemClock.uptimeMillis() - t0 < 240_000) {
                 if (connected && isDesktop) { delay(400); break }
-                if (!isDesktop) {
-                    val up = runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game").obj?.get("game").text }.getOrDefault("").isNotEmpty()
-                    if (up && connected) { delay(if (first) 600 else 3000); break }    // already running: a resume
-                    if (connected) first = false
+                if (!isDesktop && connected) {
+                    val g = runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game").obj }.getOrNull()
+                    if (g != null) {
+                        if (g["shown"].bool) { delay(800); break }
+                        startNote = if (g["game"].text.isNotEmpty()) "正在加载 $appName" else "正在启动 $appName"
+                    }
                 }
                 delay(1200)
             }
@@ -302,7 +306,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
     /**
      * Until the game is really there (not the desktop it starts from): its poster, dimmed, a light running round the
-     * rim, and one line saying where it is. A tap shows what is behind it.
+     * rim, and one line saying where it is (连接 → 启动 → 加载). Touches do not go through to the stream.
      */
     @Composable
     private fun Starting() {
@@ -310,7 +314,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         val turn = androidx.compose.animation.core.rememberInfiniteTransition(label = "start")
         val angle by turn.animateFloat(0f, 360f, androidx.compose.animation.core.infiniteRepeatable(tween(1600, easing = androidx.compose.animation.core.LinearEasing)), label = "a")
         val glow by turn.animateFloat(0.55f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(900), androidx.compose.animation.core.RepeatMode.Reverse), label = "g")
-        Box(Modifier.fillMaxSize().background(Color.Black).clickable { starting = false }, contentAlignment = Alignment.Center) {
+        // Not a way through: like a console, it is lifted by the game coming up (Back still leaves).
+        Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }, contentAlignment = Alignment.Center) {
             if (poster != null) androidx.compose.foundation.Image(poster.asImageBitmap(), null,
                 Modifier.fillMaxSize().blur(18.dp).graphicsLayer { alpha = 0.35f }, contentScale = androidx.compose.ui.layout.ContentScale.Crop)
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {

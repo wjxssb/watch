@@ -204,6 +204,7 @@ async function runningGame(): Promise<string> {
 }
 
 const CLOSE_PY = join(import.meta.dir, "../../scripts/sunshine-close.py")
+const GAME_SHOWN = join(import.meta.dir, "../../scripts/game-shown.py")
 const PROGRAM_QUIT = join(import.meta.dir, "../../scripts/program-quit.sh")
 /** The Sunshine app whose game is running on the PC now ("" none). */
 async function gameApp(): Promise<string> {
@@ -265,6 +266,9 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       if (game && app && lines[0] === app && lines[2] !== "up") await run([GAME_CTL, "mark-up", app], 6000)
       else if (lines[2] !== "up" && Date.now() - statSync(claim).mtimeMs < 150_000) launching = lines[0].slice(0, 200)
     } catch {}
+    // The game's own window up and filling a monitor (scripts/game-shown.py): the watch's loading screen waits for it.
+    const shownId = gameIdentity(app || launching)
+    const shown = shownId ? (await run(["python3", "-I", GAME_SHOWN, shownId], 6000)).ok : false
     // A quit still at work on the PC (its worker alive): that game is being closed, not failing to close.
     let cancelling = ""
     try {
@@ -272,7 +276,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       if (pid && process.kill(Number(pid), 0)) cancelling = who.slice(0, 200)
     } catch {}
     // game: the Windows game program running on the PC right now ("" none): the watch keeps its starting screen until it is up.
-    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameApp: app, launching, cancelling })
+    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameApp: app, launching, cancelling, shown })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)
