@@ -641,6 +641,18 @@ fun Modifier.turnToScroll(state: androidx.compose.foundation.gestures.Scrollable
                 val start = last
                 var sweep = 0f; var nextTick = tickAt
                 Haptics.tick(ctx)
+                // The turn is one user scroll of the list for its whole length (the list says it is scrolling, so the
+                // conversation's follow-the-end sees the wearer reading up, and an automatic scroll cannot cut in), ending
+                // in its fling.
+                val deltas = kotlinx.coroutines.channels.Channel<Float>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+                val flingAt = kotlinx.coroutines.CompletableDeferred<Float>()
+                scope.launch {
+                    state.scroll(androidx.compose.foundation.MutatePriority.UserInput) {
+                        for (px in deltas) scrollBy(px)
+                        val v = flingAt.await()
+                        if (kotlin.math.abs(v) > 300f) with(fling) { performFling(v) }
+                    }
+                }
                 val recent = ArrayDeque<Pair<Long, Float>>()        // (time, pixels scrolled) of the last moments: the fling's speed
                 var event = currentEvent
                 while (true) {
@@ -655,14 +667,14 @@ fun Modifier.turnToScroll(state: androidx.compose.foundation.gestures.Scrollable
                         sweep += d
                         val px = d / (2 * Math.PI).toFloat() * pxPerTurn
                         if (px != 0f) {         // only real movement counts for the fling (another finger's touch is none)
-                            state.dispatchRawDelta(px)
+                            deltas.trySend(px)
                             recent.addLast(ch.uptimeMillis to px)
                             while (recent.size > 1 && ch.uptimeMillis - recent.first().first > 90) recent.removeFirst()
                         }
                         if (kotlin.math.abs(sweep) >= nextTick) { Haptics.tick(ctx); nextTick += tickAt }
                         arc = start to sweep
                     } else last = angleOf(ch.position)
-                    event = awaitPointerEvent(Initial)
+                    event = try { awaitPointerEvent(Initial) } catch (e: kotlinx.coroutines.CancellationException) { deltas.close(); flingAt.complete(0f); throw e }
                 }
                 arc = null
                 // A fling only from a turn still moving when the finger lifts (a pause first: it just stops there).
@@ -670,7 +682,7 @@ fun Modifier.turnToScroll(state: androidx.compose.foundation.gestures.Scrollable
                 val lastAt = recent.lastOrNull()?.first ?: 0L
                 val span = lastAt - (recent.firstOrNull()?.first ?: 0L)
                 val speed = if (span > 10 && liftedAt - lastAt < 60) recent.sumOf { it.second.toDouble() }.toFloat() * 1000f / span else 0f
-                if (kotlin.math.abs(speed) > 300f) scope.launch { state.scroll { with(fling) { performFling(speed) } } }
+                deltas.close(); flingAt.complete(speed)
             }
         }
         .drawWithContent {
