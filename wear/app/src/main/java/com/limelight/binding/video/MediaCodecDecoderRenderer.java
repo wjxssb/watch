@@ -1575,6 +1575,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 // Batch this to submit together with other CSD per AOSP docs
                 byte[] naluBuffer = new byte[decodeUnitLength];
                 System.arraycopy(decodeUnitData, 0, naluBuffer, 0, decodeUnitLength);
+                // OpenCode Watch: padding rows the encoder left uncropped (AMD VCN: 640x368 for 640x360) are cut off
+                // here, or the decoder shows them as a green band under the picture.
+                if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H265) != 0) {
+                    byte[] cropped = HevcSpsCrop.fix(naluBuffer, initialWidth, initialHeight);
+                    if (cropped != naluBuffer) {
+                        LimeLog.info("HEVC SPS: padding cropped to " + initialWidth + "x" + initialHeight);
+                        naluBuffer = cropped;
+                    }
+                }
                 spsBuffers.add(naluBuffer);
                 return MoonBridge.DR_OK;
             }
