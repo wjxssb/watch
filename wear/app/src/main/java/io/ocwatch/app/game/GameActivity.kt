@@ -234,11 +234,16 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         lifecycleScope.launch { delay(240_000); if (starting) slow = true }
         // While the game is on the screen: the PC's record every 5 s. Once it says this game ended (closed on the PC,
         // crashed, quit from 工作台), the screen says so, with 离开, never a stale picture as if it were still played.
+        // Judged by what the record says now: once this game has been seen running there, its end (or another game
+        // running instead) is reported; "看画面" clears the message and waits to see it running again.
         if (!isDesktop) lifecycleScope.launch {
             while (!stopped) {
                 delay(5_000)
-                if (starting || pcSays.isNotEmpty()) continue
-                gameEndedOnPc()?.let { pcSays = it; starting = true }
+                if (starting) continue
+                val (phase, app) = pcNow() ?: continue
+                if (app == appName && phase in listOf("running", "preparing", "quitting", "quit_failed")) { seenRunning = true; continue }
+                val over = (app == appName && phase == "ended") || (app != appName && phase in listOf("running", "preparing"))
+                if (seenRunning && over) { seenRunning = false; pcSays = "$appName 已在电脑上关掉了"; starting = true }
             }
         }
         // The PC not answering at all is "cannot be told", like shown null: 20 s after the stream runs (or after its
@@ -306,20 +311,16 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     }
 
         // What the PC's record says about this launch: a refusal, or an end after its own launching step; null: nothing.
-    /**
-     * This game ended on the PC since this stream began: its last step in the PC's record (after the step read right
-     * before the launch) is an end that came after it had run. What to say, or null (still running, or not known).
-     */
-    private suspend fun gameEndedOnPc(): String? {
+    /** This game seen running in the PC's record since the stream (or the last 看画面) began. */
+    @Volatile private var seenRunning = false
+
+    /** The PC record's current (phase, game), or null when it did not answer or could not tell what runs. */
+    private suspend fun pcNow(): Pair<String, String>? {
         val rec = kotlinx.coroutines.withTimeoutOrNull(5_000) {
             runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game/state").obj }.getOrNull()
         }?.get("state") as? kotlinx.serialization.json.JsonObject ?: return null
         if (rec["known"]?.toString() == "false") return null
-        val evs = (rec["history"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty()
-            .filter { it["app"].text == appName && it["seq"].long > stateSeq }
-        val last = evs.lastOrNull() ?: return null
-        val ran = evs.any { it["phase"].text == "running" && it["seq"].long < last["seq"].long }
-        return if (last["phase"].text == "ended" && ran) "$appName 已在电脑上关掉了" else null
+        return rec["phase"].text to rec["app"].text
     }
 
     private suspend fun pcVerdict(): String? {
@@ -446,7 +447,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
                         if (!stopped) Text("看画面", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
-                            .clickable { starting = false }.padding(horizontal = 16.dp, vertical = 8.dp))
+                            .clickable { pcSays = ""; seenRunning = false; starting = false }.padding(horizontal = 16.dp, vertical = 8.dp))
                         Text("离开", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
                             .clickable { leave() }.padding(horizontal = 16.dp, vertical = 8.dp))
                     }
