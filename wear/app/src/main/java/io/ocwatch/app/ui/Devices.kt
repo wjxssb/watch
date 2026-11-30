@@ -142,8 +142,13 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         // Getting to a bond: no answer within 20 s is a failure like any other (the system's own dialog, once the bond
         // runs, has its own time and decides).
         deadline = Runnable {
-            if (my != gen || ended || bondingIn == my) return@Runnable
+            if (my != gen || ended) return@Runnable
             if (device.bondState == BluetoothDevice.BOND_BONDING) { bondingIn = my; return@Runnable }     // started meanwhile
+            if (bondingIn == my) {
+                // Asked for and accepted, yet not running: given 20 s more, then not known (it may still take effect).
+                main.postDelayed({ if (my == gen && !ended && device.bondState == BluetoothDevice.BOND_NONE) finish(null) }, 20_000)
+                return@Runnable
+            }
             fail(my)
         }
         main.postDelayed(deadline!!, 20_000)
@@ -178,7 +183,7 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         if (ended) return
         when (state) {
             BluetoothDevice.BOND_BONDING -> {
-                bondingIn = gen; deadline?.let { main.removeCallbacks(it) }
+                bondingIn = gen; main.removeCallbacksAndMessages(null)        // it runs: the system's dialog decides now
                 if (aborting) stopBond()                // asked to stop before it ran: asked again now that it runs
             }
             BluetoothDevice.BOND_BONDED -> finish(true)
