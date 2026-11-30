@@ -643,7 +643,8 @@ fun WorkbenchScreen(sessionId: String?) {
     LaunchedEffect(Unit) {
         while (isActive) {
             runCatching { app.api.get("/watch/game").obj }.getOrNull()?.let { g ->
-                val st = (g["state"] as? kotlinx.serialization.json.JsonObject)?.takeIf { it["phase"].text.isNotEmpty() }
+                // The record when it could tell what runs; when not (its scans failed), the live checks decide.
+                val st = (g["state"] as? kotlinx.serialization.json.JsonObject)?.takeIf { it["phase"].text.isNotEmpty() && it["known"]?.toString() != "false" }
                 pcState = st
                 if (st != null) {
                     // Shown as the PC's record says, nothing pieced together here.

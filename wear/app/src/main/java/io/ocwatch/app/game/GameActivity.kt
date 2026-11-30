@@ -247,6 +247,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 if (android.os.SystemClock.uptimeMillis() - last >= 20_000) {
                     // Before showing the picture: the PC's record once more (a refusal is said, never uncovered).
                     if (!isDesktop) pcVerdict()?.let { pcSays = it; return@launch }
+                    // Looked again after that (it took a while): another answer, a reason or a stop meanwhile wins.
+                    if (stopped || !starting || pcSays.isNotEmpty()) return@launch
+                    if (android.os.SystemClock.uptimeMillis() - maxOf(since, answeredAt) < 20_000) continue
                     starting = false; return@launch
                 }
             }
@@ -570,7 +573,10 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     }
     override fun connectionTerminated(errorCode: Int) {
         runOnUiThread {
-            if (errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) leave()
+            // Ended by the PC while a game is still starting (a refused launch closes its session): the loading screen
+            // stays and says why, from the PC's record (the loading coroutine's last look). Otherwise: gone, as before.
+            if (errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION && starting && !isDesktop) { status = "电脑结束了串流"; stopStream() }
+            else if (errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) leave()
             else { status = "串流中断（$errorCode）"; stopStream() }
         }
     }
