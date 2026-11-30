@@ -11,26 +11,8 @@ name=${1:?app name}; how=${2:?gpu-mode command}; shift 2
 case $how in game|nexus) ;; *) echo "game-launch.sh: $how?" >&2; exit 2 ;; esac
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 # One game at a time on the PC: a Windows game (Proton, Wine, Nexus's games) already running means this one would run
-# beside it (Sunshine's quit ends only a launcher, never the game it started). Wine's own helpers do not count.
-running_game() {
-  local d exe base
-  for d in /proc/[0-9]*; do
-    [ -O "$d" ] || continue
-    exe=$(tr '\0' '\n' < "$d/cmdline" 2>/dev/null | head -n 1) || continue
-    base=${exe##*[\\/]}
-    case ${base,,} in
-      *.exe) ;;
-      *) continue ;;
-    esac
-    case ${base,,} in
-      services.exe|winedevice.exe|plugplay.exe|explorer.exe|rpcss.exe|svchost.exe|tabtip.exe|conhost.exe|steam.exe|\
-      start.exe|wineboot.exe|winemenubuilder.exe|steamwebhelper.exe|steamservice.exe|rundll32.exe|cmd.exe) continue ;;
-    esac
-    printf '%s\n' "$base"
-    return 0
-  done
-  return 1
-}
+# beside it (Sunshine's quit ends only a launcher, never the game it started). game-ctl.sh knows what counts.
+running_game() { "$(dirname "$0")/game-ctl.sh" running; }
 # Refused: say why on the PC, and end the stream Sunshine opened for this app (detached, so it keeps streaming
 # otherwise; a session left for a game that never started would only be resumed, empty, by the next tap).
 refuse() {

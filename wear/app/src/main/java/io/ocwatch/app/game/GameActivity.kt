@@ -1,5 +1,24 @@
 package io.ocwatch.app.game
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
+import io.ocwatch.app.ui.morph
+import io.ocwatch.app.net.obj
+import io.ocwatch.app.net.text
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.getValue
 import android.content.Context
 import android.content.Intent
 import android.hardware.input.InputManager
@@ -86,10 +105,17 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     /** The stream's numbers, about once a second (Moonlight's own measurement). */
     private class Perf(val fps: Float, val rx: Float, val drops: Float, val rtt: Int, val rttVar: Int, val host: Float, val decode: Float, val res: String)
     private var perf by mutableStateOf<Perf?>(null)
-    /** The lock at the bottom: locked (the default) shows no numbers; unlocked shows the chosen ones at the top. */
-    private var statsOn by mutableStateOf(false)
+    /** The numbers shown at the top while the tools are out (unlocked); picked in ⋯. */
     private var shown by mutableStateOf(setOf("fps", "rtt", "drop"))
-    private var picking by mutableStateOf(false)
+    /** ⋯ (the numbers, the view), the way out, and the starting screen over the stream. */
+    private var menuOpen by mutableStateOf(false)
+    private var exitOpen by mutableStateOf(false)
+    private var starting by mutableStateOf(true)
+    private var startNote by mutableStateOf("正在连接")
+    private var closing by mutableStateOf("")
+    private var connected = false
+    private val isDesktop get() = intent.getBooleanExtra(EXTRA_DESKTOP, false)
+    private val appName get() = intent.getStringExtra(EXTRA_APP_NAME) ?: ""
 
     private class Metric(val key: String, val label: String, val value: (Perf) -> String)
     /** In the order shown; fps, rtt and drop are on until the wearer changes them. */
@@ -103,9 +129,6 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         Metric("rx", "接收") { "收 %.0f".format(it.rx) },
         Metric("res", "画面") { it.res },
     )
-    private var controls by mutableStateOf(false)
-    private var fill by mutableStateOf(true)
-    private var backArmed by mutableStateOf(false)
     private var deviceListener: InputManager.InputDeviceListener? = null
     /** The whole desktop (zoom, pan, pointer on the watch) rather than a game (controller, picture fitted). */
     private var desktop: Desktop? = null
@@ -123,11 +146,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         prefs.height = intent.getIntExtra(EXTRA_HEIGHT, 360)
         prefs.fps = 60
         prefs.bitrate = intent.getIntExtra(EXTRA_BITRATE, 3500)
-        fill = getSharedPreferences("ocw-game", Context.MODE_PRIVATE).getBoolean("fill", true)
-        getSharedPreferences("ocw-game", Context.MODE_PRIVATE).let { g ->
-            statsOn = g.getBoolean("statsOn", false)
-            g.getStringSet("statsShown", null)?.let { shown = it.toSet() }
-        }
+        getSharedPreferences("ocw-game", Context.MODE_PRIVATE).getStringSet("statsShown", null)?.let { shown = it.toSet() }
 
         val gl = glRenderer(this)
         com.limelight.binding.video.MediaCodecHelper.initialize(this, gl)
@@ -161,7 +180,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         conn = NvConnection(applicationContext, ComputerDetails.AddressTuple(GameNet.LOOPBACK, 47989), intent.getIntExtra(EXTRA_HTTPS_PORT, 47984),
             GameClient.UNIQUE_ID, config, client.crypto, cert)
         pads = Pads(conn) { runOnUiThread { leave() } }.also { it.controllers = !intent.getBooleanExtra(EXTRA_DESKTOP, false) }
-        if (intent.getBooleanExtra(EXTRA_DESKTOP, false)) desktop = Desktop(conn, prefs.width, prefs.height).also { d ->
+        // Games and the desktop alike: one finger is the PC's mouse, two fingers and the bezel zoom into any part and
+        // move it (fine work in a corner of a game), as in the app windows.
+        desktop = Desktop(conn, prefs.width, prefs.height).also { d ->
             d.onChange = { d.applyTo(surface); zoomed = d.zoom > 1.01f }
         }
         deviceListener = object : InputManager.InputDeviceListener {
@@ -186,9 +207,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            // The watch's own button: twice to leave (once only shows the way out), so a stray press never ends a game.
+            // The watch's own button: the way out (leave, or close the game), never straight out of a game.
             override fun handleOnBackPressed() {
-                if (backArmed) leave() else { backArmed = true; controls = true }
+                when { menuOpen -> menuOpen = false; exitOpen -> exitOpen = false; closing.isEmpty() -> exitOpen = true }
             }
         })
         GameNet.hold(this)
@@ -197,110 +218,201 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         val relayError = GameNet.relay(intent.getStringExtra(EXTRA_TARGET) ?: "", intent.getBooleanExtra(EXTRA_PLAIN, false))
         if (relayError.isNotEmpty()) { status = "连不上电脑（$relayError）"; stopped = true }
         lifecycleScope.launch { while (true) { pads.tick(); delay(100) } }
+        // The starting screen stays until there is something to see: the desktop as soon as the stream runs; a game
+        // once its own program is up on the PC (the stream first shows the desktop it starts from), at most 150 s.
+        lifecycleScope.launch {
+            val t0 = android.os.SystemClock.uptimeMillis()
+            var first = true
+            while (starting && android.os.SystemClock.uptimeMillis() - t0 < 150_000) {
+                if (connected && isDesktop) { delay(400); break }
+                if (!isDesktop) {
+                    val up = runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game").obj?.get("game").text }.getOrDefault("").isNotEmpty()
+                    if (up && connected) { delay(if (first) 600 else 3000); break }    // already running: a resume
+                    if (connected) first = false
+                }
+                delay(1200)
+            }
+            starting = false
+        }
     }
 
     @Composable
     private fun Screen() {
-        val dk = desktop
-        // A game: a tap shows the controls, a long press the numbers. The desktop: the screen is the PC's (tap,
-        // long press, drag, two fingers), and the controls are behind the small handle at 12 o'clock.
-        val touch = if (dk == null) Modifier.pointerInput(Unit) {
-            detectTapGestures(onTap = { controls = !controls; backArmed = false }, onLongPress = { setStats(!statsOn) })
-        } else Modifier
-        Box(Modifier.fillMaxSize().background(Color.Black).then(touch), contentAlignment = Alignment.Center) {
+        val dk = desktop ?: return
+        // The lock (童锁), as in the app windows, here at the bottom (the numbers take the top): locked, the dial is all
+        // picture and every touch is the PC's; a touch brings the lock up for a moment. Unlocked: the numbers at the
+        // top and the tools at the bottom.
+        val chrome = io.ocwatch.app.ui.rememberChrome("game", shown = false)
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             val d = resources.displayMetrics.widthPixels.toFloat()
             val aspect = prefs.width.toFloat() / prefs.height
-            // Fill: the picture as wide as the dial (its corners fall outside the round screen); fit: all of it
-            // inside the circle (its diagonal = the dial's diameter). The desktop always starts filled, then zooms.
-            val w = if (fill || dk != null) d else d * cos(atan2(1f, aspect))
+            val w = d
             val h = w / aspect
             val density = resources.displayMetrics.density
-            AndroidView({ FrameLayout(it).apply { addView(surface) } },
-                Modifier.size((w / density).dp, (h / density).dp))
-            if (dk != null) {
-                dk.baseW = w; dk.baseH = h; dk.cx = d / 2f; dk.cy = resources.displayMetrics.heightPixels / 2f
-                // The whole screen takes the touches (also outside the picture), as the desktop's.
-                AndroidView({ c -> View(c).apply { setOnTouchListener { v, e -> dk.touch(v, e) } } }, Modifier.fillMaxSize())
-                // The handle: a small pill at 12 o'clock, out of the way of the desktop.
-                Box(Modifier.align(Alignment.TopCenter).padding(top = 6.dp).size(34.dp, 18.dp).clip(CircleShape).background(Color(0x99202024))
-                    .clickable(onClickLabel = "控制") { controls = !controls; backArmed = false }, contentAlignment = Alignment.Center) {
-                    Icon(Ic.More, "控制", Modifier.size(14.dp), tint = Color(0xCCFFFFFF))
-                }
-                AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut()) {
-                    LaunchedEffect(controls, backArmed) { delay(if (backArmed) 2500 else 4000); controls = false; backArmed = false }
-                    Column(Modifier.fillMaxSize().background(Color(0x66000000)), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Round(Ic.Keyboard, "键盘") { controls = false; typing = true }
-                            Round(Ic.Shrink, "复位", enabled = zoomed) { dk.reset() }
-                            Round(Ic.Close, "退出", Color(0xFF4A1F24), Color(0xFFE06C75)) { leave() }
-                        }
-                        if (backArmed) { Spacer(Modifier.height(8.dp)); Text("再按一次返回键退出", color = Color(0xFFB8B0A6), fontSize = 11.sp) }
-                    }
-                    Box(Modifier.fillMaxSize()) { StatsLock(Modifier.align(Alignment.BottomCenter)) }
+            AndroidView({ FrameLayout(it).apply { addView(surface) } }, Modifier.size((w / density).dp, (h / density).dp))
+            dk.baseW = w; dk.baseH = h; dk.cx = d / 2f; dk.cy = resources.displayMetrics.heightPixels / 2f
+            // The whole screen takes the touches (also outside the picture): the PC's mouse, two fingers zoom and move.
+            AndroidView({ c -> View(c).apply { setOnTouchListener { v, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN) chrome.poke(); dk.touch(v, e) } } }, Modifier.fillMaxSize())
+
+            // Unlocked: the chosen numbers, one thin green line at the top (out of the picture's way).
+            AnimatedVisibility(chrome.shown && shown.isNotEmpty() && !starting, Modifier.align(Alignment.TopCenter).padding(top = 16.dp), enter = fadeIn(), exit = fadeOut()) {
+                StatsLine()
+            }
+            // Locked: only the lock, for a moment after a touch.
+            AnimatedVisibility(!chrome.shown && chrome.peek && !starting, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                enter = fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.8f), exit = fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.8f)) {
+                Box(Modifier.size(26.dp).clip(CircleShape).background(ACCENT).clickable(onClickLabel = "显示工具") { io.ocwatch.app.ui.Haptics.click(this@GameActivity); chrome.toggle() },
+                    contentAlignment = Alignment.Center) { Icon(Ic.Lock, null, Modifier.size(13.dp), tint = ON_ACCENT) }
+            }
+            // Unlocked: one slim capsule at the bottom edge: lock · ⋯ · keyboard · back to the whole view · the way out.
+            AnimatedVisibility(chrome.shown && !starting, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
+                Row(Modifier.padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Tool(Ic.Unlock, "锁定") { chrome.toggle() }
+                    Tool(Ic.More, "更多") { menuOpen = true }
+                    Tool(Ic.Keyboard, "键盘") { typing = true }
+                    if (zoomed) Tool(Ic.Shrink, "整个画面") { dk.reset() }
+                    Tool(Ic.Power, "退出", tint = Color(0xFFE06C75)) { exitOpen = true }
                 }
             }
-            // Typing into the PC: a field on the stream itself (the system keyboard opens over it; the stream keeps
-            // running underneath). Done sends the text.
-            if (dk != null && typing) TypeField(onDone = { t -> typing = false; if (t.isNotEmpty()) conn.sendUtf8Text(t); takeInput() })
-            if (status.isNotEmpty()) Text(status, color = Color(0xFFE8E2DA), fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(30.dp))
-            // The numbers, when unlocked: one thin green line at the top of the dial (out of the picture's way).
-            if (statsOn) StatsLine(Modifier.align(Alignment.TopCenter).padding(top = if (dk != null) 28.dp else 14.dp))
-            if (dk == null) AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut()) {
-                LaunchedEffect(controls, backArmed) { delay(if (backArmed) 2500 else 3500); controls = false; backArmed = false }
-                Column(Modifier.fillMaxSize().background(Color(0x66000000)), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Round(if (fill) Ic.Shrink else Ic.Expand, "画面") { fill = !fill; getSharedPreferences("ocw-game", Context.MODE_PRIVATE).edit().putBoolean("fill", fill).apply() }
-                        Round(Ic.Close, "退出", Color(0xFF4A1F24), Color(0xFFE06C75)) { leave() }
-                    }
-                    if (backArmed) { Spacer(Modifier.height(8.dp)); Text("再按一次返回键退出", color = Color(0xFFB8B0A6), fontSize = 11.sp) }
-                }
-                Box(Modifier.fillMaxSize()) { StatsLock(Modifier.align(Alignment.BottomCenter)) }
-            }
-            if (picking) StatsPicker()
+            // Typing into the PC: a field on the stream itself (the system keyboard opens over it). Done sends the text.
+            if (typing) TypeField(onDone = { t -> typing = false; if (t.isNotEmpty()) conn.sendUtf8Text(t); takeInput() })
+            if (status.isNotEmpty() && !starting) Text(status, color = Color(0xFFE8E2DA), fontSize = 13.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(30.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xCC151518)).padding(horizontal = 12.dp, vertical = 6.dp))
+            androidx.compose.animation.AnimatedVisibility(starting || closing.isNotEmpty(), enter = fadeIn(), exit = fadeOut(tween(450))) { Starting() }
+            if (menuOpen) Menu()
+            if (exitOpen) ExitSheet()
         }
     }
 
-    private fun setStats(on: Boolean) {
-        statsOn = on
-        getSharedPreferences("ocw-game", Context.MODE_PRIVATE).edit().putBoolean("statsOn", on).apply()
-    }
-
-    /** The lock at 6 o'clock (shown with the controls): locked = no numbers; open = the chosen numbers at the top. */
     @Composable
-    private fun StatsLock(modifier: Modifier) {
-        Box(modifier.padding(bottom = 12.dp).size(34.dp).clip(CircleShape).background(Color(0xCC1E1E22))
-            .clickable(onClickLabel = if (statsOn) "锁上（不显示性能）" else "解锁（显示性能）") { setStats(!statsOn); controls = true }, contentAlignment = Alignment.Center) {
-            Icon(if (statsOn) Ic.Unlock else Ic.Lock, null, Modifier.size(17.dp), tint = if (statsOn) NV_GREEN else Color(0xCCFFFFFF))
+    private fun Tool(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color = Color(0xFFEDE7E0), onClick: () -> Unit) {
+        Box(Modifier.size(26.dp).clip(CircleShape).clickable(onClickLabel = label) { io.ocwatch.app.ui.Haptics.tick(this@GameActivity); onClick() }, contentAlignment = Alignment.Center) {
+            Icon(icon, label, Modifier.size(14.dp), tint = tint)
         }
     }
 
-    /** The chosen numbers in one line, as a game overlay shows them: green, small, nothing else. Tap: choose which. */
+    /** The chosen numbers in one line, as a game overlay shows them: green, small, nothing else. */
     @Composable
-    private fun StatsLine(modifier: Modifier) {
+    private fun StatsLine() {
         val p = perf
         val parts = METRICS.filter { it.key in shown }.map { m -> if (p == null) "–" else m.value(p) }
-        val shadow = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = NV_GREEN, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, shadow = androidx.compose.ui.graphics.Shadow(Color.Black, blurRadius = 4f))
-        Text(parts.joinToString("  "), style = shadow, maxLines = 1,
-            modifier = modifier.clickable(onClickLabel = "选择显示的性能") { picking = true }.padding(horizontal = 6.dp, vertical = 2.dp))
+        Text(parts.joinToString("  "), maxLines = 1, style = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = NV_GREEN,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+            shadow = androidx.compose.ui.graphics.Shadow(Color.Black, blurRadius = 4f)))
     }
 
-    /** Which numbers the line shows: a few by default, the rest when the wearer adds them. */
+    /**
+     * Until the game is really there (not the desktop it starts from): its poster, dimmed, a light running round the
+     * rim, and one line saying where it is. Also while a game is being closed. A tap shows what is behind it.
+     */
     @Composable
-    private fun StatsPicker() {
-        Box(Modifier.fillMaxSize().background(Color(0xCC000000)).clickable { picking = false }, contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                for (row in METRICS.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (m in row) {
-                        val on = m.key in shown
-                        Text(m.label, color = if (on) Color.Black else Color(0xCCFFFFFF), fontSize = 12.sp,
-                            modifier = Modifier.clip(CircleShape).background(if (on) NV_GREEN else Color(0xFF2A2A30))
-                                .clickable { shown = if (on) shown - m.key else shown + m.key
-                                    getSharedPreferences("ocw-game", Context.MODE_PRIVATE).edit().putStringSet("statsShown", shown).apply() }
-                                .padding(horizontal = 12.dp, vertical = 6.dp))
-                    }
+    private fun Starting() {
+        val poster = io.ocwatch.app.ui.GameHub.posters[intent.getIntExtra(EXTRA_APP_ID, 0)]
+        val turn = androidx.compose.animation.core.rememberInfiniteTransition(label = "start")
+        val angle by turn.animateFloat(0f, 360f, androidx.compose.animation.core.infiniteRepeatable(tween(1600, easing = androidx.compose.animation.core.LinearEasing)), label = "a")
+        val glow by turn.animateFloat(0.55f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(900), androidx.compose.animation.core.RepeatMode.Reverse), label = "g")
+        Box(Modifier.fillMaxSize().background(Color.Black).clickable(enabled = closing.isEmpty()) { starting = false }, contentAlignment = Alignment.Center) {
+            if (poster != null) androidx.compose.foundation.Image(poster.asImageBitmap(), null,
+                Modifier.fillMaxSize().blur(18.dp).graphicsLayer { alpha = 0.35f }, contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val sw = 3.dp.toPx(); val inset = sw / 2 + 2.dp.toPx()
+                val tl = androidx.compose.ui.geometry.Offset(inset, inset)
+                val sz = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2)
+                drawArc(Color(0x22FFFFFF), 0f, 360f, false, tl, sz, style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+                rotate(angle) {
+                    drawArc(androidx.compose.ui.graphics.Brush.sweepGradient(0f to Color.Transparent, 0.22f to ACCENT.copy(alpha = 0f), 0.30f to ACCENT, 0.3001f to Color.Transparent, 1f to Color.Transparent),
+                        0f, 110f, false, tl, sz, style = androidx.compose.ui.graphics.drawscope.Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round))
                 }
             }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (poster != null) androidx.compose.foundation.Image(poster.asImageBitmap(), null,
+                    Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                else Icon(if (isDesktop) Ic.Windows else Ic.Gamepad, null, Modifier.size(34.dp), tint = ACCENT)
+                Spacer(Modifier.height(10.dp))
+                Text(appName, color = Color(0xFFEDE7E0), fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1)
+                Spacer(Modifier.height(3.dp))
+                Text(closing.ifEmpty { if (status.isNotEmpty() && status != "连接中…") status else startNote }, color = ACCENT.copy(alpha = glow), fontSize = 12.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 36.dp))
+            }
+        }
+    }
+
+    /** ⋯: the numbers to show (the watch's own on/off rows, scrolling), and the whole view back. */
+    @Composable
+    private fun Menu() {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            io.ocwatch.app.ui.ListScreen { lc ->
+                item { io.ocwatch.app.ui.Heading("性能", modifier = morph(lc.spec), sub = "解锁时显示在上方") }
+                for (m in METRICS) item(key = m.key) {
+                    val p = perf
+                    io.ocwatch.app.ui.Toggle(m.label, m.key in shown, morph(lc.spec), sub = if (p != null) m.value(p) else null) { on ->
+                        shown = if (on) shown + m.key else shown - m.key
+                        getSharedPreferences("ocw-game", Context.MODE_PRIVATE).edit().putStringSet("statsShown", shown).apply()
+                    }
+                }
+                if (zoomed) item { io.ocwatch.app.ui.Item("整个画面", icon = Ic.Shrink, modifier = morph(lc.spec)) { desktop?.reset(); menuOpen = false } }
+            }
+        }
+    }
+
+    /**
+     * The way out, two ways that cannot be mistaken for each other: 离开 (a big plain button at the top, one tap: the
+     * game goes on on the PC) and, far below, 关闭 (a red ring that must be held for a second: the game is ended on the PC
+     * and its resources freed). A slip of the finger only ever leaves.
+     */
+    @Composable
+    private fun ExitSheet() {
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        var held by androidx.compose.runtime.remember { mutableStateOf(false) }
+        val progress by androidx.compose.animation.core.animateFloatAsState(if (held) 1f else 0f,
+            if (held) tween(1000, easing = androidx.compose.animation.core.LinearEasing) else tween(200), label = "hold") { v -> if (v >= 1f && held) { held = false; closeAll() } }
+        Box(Modifier.fillMaxSize().background(Color(0xEE0B0B0D)).clickable { exitOpen = false }, contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.clip(CircleShape).background(Color(0xFF2A2A30)).clickable(onClickLabel = "离开，游戏继续") { leave() }
+                    .padding(horizontal = 22.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Ic.Back, null, Modifier.size(16.dp), tint = Color(0xFFEDE7E0))
+                    Spacer(Modifier.size(8.dp))
+                    Column {
+                        Text("离开", color = Color(0xFFEDE7E0), fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                        Text(if (isDesktop) "桌面照常" else "游戏在电脑上继续", color = Color(0xFF9A948C), fontSize = 10.sp)
+                    }
+                }
+                Spacer(Modifier.height(44.dp))
+                Box(Modifier.size(58.dp).pointerInput(Unit) {
+                    // The ring keeps its own touches (they never reach the sheet behind, which closes on a tap).
+                    awaitEachGesture {
+                        awaitFirstDown().consume(); held = true; io.ocwatch.app.ui.Haptics.tick(this@GameActivity)
+                        waitForUpOrCancellation()?.consume(); held = false
+                    }
+                }, contentAlignment = Alignment.Center) {
+                    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                        val sw = 3.dp.toPx(); val inset = sw / 2
+                        val tl = androidx.compose.ui.geometry.Offset(inset, inset)
+                        val sz = androidx.compose.ui.geometry.Size(size.width - sw, size.height - sw)
+                        drawArc(Color(0x55E06C75), 0f, 360f, false, tl, sz, style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+                        drawArc(Color(0xFFE06C75), -90f, 360f * progress, false, tl, sz, style = androidx.compose.ui.graphics.drawscope.Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                    }
+                    Icon(Ic.Power, "按住关闭", Modifier.size(22.dp), tint = Color(0xFFE06C75))
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(if (isDesktop) "按住 · 结束桌面" else "按住 · 关闭游戏", color = Color(0xFFE06C75).copy(alpha = 0.85f), fontSize = 11.sp)
+            }
+        }
+    }
+
+    /** 关闭: the stream ends, Sunshine's session is ended, and the game itself is closed on the PC (not only left). */
+    private fun closeAll() {
+        exitOpen = false
+        closing = if (isDesktop) "正在结束…" else "正在关闭 $appName…"
+        io.ocwatch.app.ui.Haptics.done(this)
+        stopStream()
+        lifecycleScope.launch {
+            val app = io.ocwatch.app.App.instance
+            runCatching { GameClient(this@GameActivity).quit(GameNet.LOOPBACK) }
+            val ended = if (isDesktop) true else runCatching { app.store.api.post("/watch/game/stop") }.isSuccess
+            app.store.toast(if (ended) (if (isDesktop) "桌面已结束" else "$appName 已关闭") else "没能关掉：在电脑上关闭 $appName")
+            finish()
         }
     }
 
@@ -340,13 +452,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         }
     }
 
-    @Composable
-    private fun Round(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, bg: Color = Color(0xCC2A2A30), tint: Color = Color.White, enabled: Boolean = true, onClick: () -> Unit) {
-        Box(Modifier.size(46.dp).clip(CircleShape).background(bg).clickable(enabled = enabled, onClickLabel = label) { onClick() }, contentAlignment = Alignment.Center) {
-            Icon(icon, label, Modifier.size(22.dp), tint = if (enabled) tint else tint.copy(alpha = 0.3f))
-        }
-    }
 
+    /** 离开: the stream ends here; the game (or the desktop) goes on on the PC. */
     private fun leave() {
         stopStream()
         finish()
@@ -427,6 +534,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     }
     override fun connectionStarted() {
         runOnUiThread {
+            connected = true
+            if (!isDesktop) startNote = "正在启动 $appName"
             status = ""
             desktop?.sync()
             surface.requestFocus()
@@ -542,3 +651,5 @@ private fun glRenderer(ctx: Context): String {
 }
 
 private val NV_GREEN = Color(0xFF76B900)
+private val ACCENT = Color(0xFFFAB283)
+private val ON_ACCENT = Color(0xFF2A1607)

@@ -213,7 +213,11 @@ fun AppsScreen(sessionId: String) {
                 val running = GameClient(app).runningApp()
                 if (running == null) { store.toast("电脑上的 Sunshine 没有回答，稍后再试"); armed = null; return@launch }
                 val other = GameHub.games.firstOrNull { it.appId == running }
-                if (running != 0 && running != g.appId && (other == null || (GameHub.gpuApps?.contains(other.appName) ?: true))) {
+                // Sunshine may still hold the session of a game that is gone (closed on the PC): that one gives way.
+                // Only a game really running there, or still starting, holds the PC.
+                val pc = runCatching { store.api.get("/watch/game").obj }.getOrNull()
+                val gameUp = pc == null || pc["game"].text.isNotEmpty() || pc["launching"].text.isNotEmpty()
+                if (running != 0 && running != g.appId && gameUp && (other == null || (GameHub.gpuApps?.contains(other.appName) ?: true))) {
                     store.toast("电脑上还开着 ${other?.appName ?: "一个游戏"}：点它继续玩，或在电脑上关掉它再开 ${g.appName}")
                     armed = null
                     return@launch

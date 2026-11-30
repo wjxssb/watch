@@ -2,7 +2,7 @@
 // does what the watch cannot do alone: says whether Sunshine is there and where to reach it on the local network,
 // starts it, enters the pairing PIN the watch made up (so the wearer never types one), and switches the NVIDIA cards
 // between the local models and games (gpu-mode), which the wearer confirms on the watch first.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs"
+import { statSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { randomBytes } from "node:crypto"
 
@@ -195,6 +195,13 @@ function gpuApps(): string[] | null {
 }
 
 // The wearer's confirmation for game mode, used once by scripts/game-launch.sh within 60 s.
+// The game on the PC (scripts/game-ctl.sh: the running Windows game program, or ending it). Next to this gateway.
+const GAME_CTL = join(import.meta.dir, "../../scripts/game-ctl.sh")
+async function runningGame(): Promise<string> {
+  const r = await run([GAME_CTL, "running"], 4000)
+  return r.ok ? r.out.trim().split("\n")[0].slice(0, 120) : ""
+}
+
 const ALLOW_DIR = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`, "opencode-watch")
 const ALLOW_PATH = join(ALLOW_DIR, "game-allow")
 
@@ -220,8 +227,15 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // The web login the gateway enters pairing PINs with is made before any pairing starts: Sunshine reads its
     // login only when it starts, so it is restarted once, right after the login is made.
     if ((await sunshineState()) === "running" && !webCredentials(stateDir)) await prepare(stateDir, false)
-    const [sunshine, gpu, hosts] = await Promise.all([sunshineState(), gpuMode(), lanAddresses()])
-    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null })
+    const [sunshine, gpu, hosts, game] = await Promise.all([sunshineState(), gpuMode(), lanAddresses(), runningGame()])
+    // A launch still starting on the PC (game-launch.sh's claim, fresh for 150 s): its game is not up yet.
+    let launching = ""
+    try {
+      const claim = join(ALLOW_DIR, "game-launching")
+      if (Date.now() - statSync(claim).mtimeMs < 150_000) launching = readFileSync(claim, "utf8").split("\n")[0].slice(0, 200)
+    } catch {}
+    // game: the Windows game program running on the PC right now ("" none): the watch keeps its starting screen until it is up.
+    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, launching })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)
@@ -294,6 +308,12 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     writeFileSync(ALLOW_PATH + ".new", app, { mode: 0o600 })
     renameSync(ALLOW_PATH + ".new", ALLOW_PATH)
     return json({ ok: true })
+  }
+  // 关闭游戏 on the watch (held to confirm there): the game on the PC is ended, not only its stream (asked to close,
+  // then made to after 15 s). Says what was ended.
+  if (path === "/watch/game/stop" && req.method === "POST") {
+    const r = await run([GAME_CTL, "stop"], 30_000)
+    return json({ ok: r.ok, ended: r.out.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 20) }, r.ok ? 200 : 500)
   }
   // Game mode (the NVIDIA cards to games: the local models stop) or back to the models. Confirmed on the watch.
   if (path === "/watch/game/mode" && req.method === "POST") {
