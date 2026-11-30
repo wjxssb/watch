@@ -10,6 +10,10 @@ from pathlib import Path
 
 
 LAUNCHERS = re.compile(r'launcher|playgtav|rockstar|socialclub|errorhandler|crash|helper|steam|xodus|nexus|eadesktop|ubisoft|epic', re.I)
+# Wine's and Proton's own programs, which run with the game's ids too (a full-screen virtual desktop is explorer.exe's).
+WINE = re.compile(r'(explorer|cmd|conhost|services|winedevice|plugplay|rpcss|svchost|start|winemenubuilder|wineboot|tabtip|'
+                  r'rundll32|regedit|msiexec|iexplore|winedbg)\.exe|wineserver|wine(64)?(-preloader)?|pressure-vessel.*|srt-bwrap|'
+                  r'reaper|proton|python3?(\.\d+)?|bwrap|sh|bash', re.I)
 
 
 def main(ident):
@@ -23,7 +27,7 @@ def main(ident):
             name = Path(f'/proc/{p}/cmdline').read_bytes().split(b'\0')[0].decode('utf-8', 'replace').replace('\\', '/').rsplit('/', 1)[-1]
         except OSError:
             continue
-        if not LAUNCHERS.search(name):
+        if not LAUNCHERS.search(name) and not WINE.fullmatch(name):
             pids.add(int(p))
     if not pids:
         return 1
