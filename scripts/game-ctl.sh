@@ -90,7 +90,7 @@ case ${1:-} in
         *游戏*) ;;
         *模型*)
           # The cards are with the models already (said so by gpu-mode itself): a hand-back still owed is settled.
-          [ "${2:-}" = check ] || /usr/bin/python3 -I "$HERE/game-state.py" handback clear >/dev/null 2>&1
+          [ "${2:-}" = check ] || /usr/bin/python3 -I "$HERE/game-state.py" handback settled >/dev/null 2>&1
           exit 0 ;;
         *) echo "显卡现在的用途查不清楚"; exit 3 ;;      # (not proof of anything: an owed hand-back stays owed)
       esac

@@ -271,4 +271,10 @@ printf '#!/bin/sh\nexit 1\n' > "$home/.local/bin/gpu-mode"
 msg=$("$here/game-ctl.sh" to-models); rc=$?
 check "to-models with an unreadable gpu-mode: not settled, said why" "$msg $rc $(field handback)" "显卡现在的用途查不清楚 3 pending"
 
+# Games asked for during a hand-back: kept in the record, and not settled away when the models get the cards.
+/usr/bin/python3 -I "$here/game-state.py" handback games
+printf '#!/bin/sh\n[ "$1" = status ] && echo "模式:      模型"\nexit 0\n' > "$home/.local/bin/gpu-mode"
+"$here/game-ctl.sh" to-models
+check "games asked for during a switch stay wanted after the models got the cards" "$(field handback)" "games"
+/usr/bin/python3 -I "$here/game-state.py" handback clear
 exit $fail

@@ -341,60 +341,36 @@ let switching: Promise<unknown> | null = null
  * and an owed hand-back tried again (game-ctl.sh to-models: it refuses by itself while a game runs or starts) until done.
  */
 let handbackTried = 0
-/** The mode asked for while a switch was under way: applied once it has finished (the latest ask wins). */
-let queued: "game" | "model" | null = null
 const switchLockHeld = async () => (await run(["flock", "-n", join(ALLOW_DIR, "gpu-switch.lock"), "true"], 3000)).code !== 0
 function startSwitch(cmd: string[]) {
   gpuSeen = null
-  switching = run(cmd, 300_000).finally(() => {
-    switching = null; gpuSeen = null
-    const q = queued; queued = null
-    if (q) applyQueued(q).catch(() => {})
-  })
+  switching = run(cmd, 300_000).finally(() => { switching = null; gpuSeen = null })
 }
-/** A queued ask: games at once; the models as an owed hand-back, tried on the next tick and retried until done (a game
- *  started meanwhile refuses it for now, and it is never lost). */
-async function applyQueued(q: "game" | "model") {
-  if (q === "game") { await applyMode("game"); return }
-  await run(["/usr/bin/python3", "-I", GAME_STATE, "handback", "pending"], 3000)
-  handbackTried = 0
-}
-/** Starts the switch to [mode] now: null when started, else why not (its HTTP answer). */
-async function applyMode(mode: "game" | "model"): Promise<Response | null> {
-  // game: free the cards and start Steam. model: back to the local models (scripts/game-ctl.sh to-models: only while no
-  // game runs or starts; it closes the idle Nexus launcher, and gpu-mode closes Steam gracefully and starts the models).
-  if (mode === "model") {
-    const check = await run([GAME_CTL, "to-models", "check"], 8000)
-    if (check.code !== 0) return json({ error: "busy", message: check.out.trim() || "现在不能切回本地模型" }, 409)
-    // Owed from now until the models have the cards (or games are asked for): retried if this attempt fails.
-    await run(["/usr/bin/python3", "-I", GAME_STATE, "handback", "pending"], 3000)
-    handbackTried = Date.now()
-    startSwitch([GAME_CTL, "to-models"])
-  } else {
-    // Games wanted now: a hand-back still owed is no longer wanted (the lock held by flock itself, -o: never passed on
-    // to Steam, which would keep it for as long as it stays open).
-    await run(["/usr/bin/python3", "-I", GAME_STATE, "handback", "clear"], 3000)
-    startSwitch(["flock", "-n", "-o", join(ALLOW_DIR, "gpu-switch.lock"), GPU_MODE, "game"])
-  }
-  return null
-}
+/** Where the cards are wanted, kept in the record (so a restart of this gateway loses nothing): "pending" back to the
+ *  local models, "games" to games, "clear" nothing wanted. */
+const want = (w: "pending" | "games" | "clear") => run(["/usr/bin/python3", "-I", GAME_STATE, "handback", w], 3000)
+const GAMES_CMD = () => ["flock", "-n", "-o", join(ALLOW_DIR, "gpu-switch.lock"), GPU_MODE, "game"]
 async function keepInLine() {
-  // A mode asked for during a switch the gateway did not start itself (a hand-back after a quit): applied once free.
-  if (queued && !switching && !(await switchLockHeld())) { const q = queued; queued = null; await applyQueued(q) }
   let st: Json
   try { st = JSON.parse(readFileSync(join(ALLOW_DIR, "game-state.json"), "utf8")) } catch { return }
   const going = ["launching", "preparing", "running", "quitting", "quit_failed"].includes(st.phase)
-  if (!going && st.handback !== "pending") return
-  const now = (await run(["/usr/bin/python3", "-I", GAME_STATE, "get"], 8000)).out
-  let rec: Json = {}
-  try { rec = JSON.parse(now) } catch {}
-  if (rec.handback !== "pending" || switching) return
+  if (!going && !st.handback) return
+  let rec: Json = st
+  if (going || st.handback === "pending") {
+    try { rec = JSON.parse((await run(["/usr/bin/python3", "-I", GAME_STATE, "get"], 8000)).out) } catch { return }
+  }
+  if (!rec.handback || switching || (await switchLockHeld())) return
+  if (rec.handback === "games") {
+    // Games asked for while a switch was under way: now that it is done (the game mode itself is the outcome).
+    await want("clear")
+    startSwitch(GAMES_CMD())
+    return
+  }
   // Owed until the cards are with the models or games are asked for again (never dropped): once a minute for the first
   // 30 minutes, then every 5 (a game running for hours keeps refusing it, and that costs a scan each time).
   const late = Date.now() / 1000 - Number(rec.handback_since || 0) > 1800
   if (Date.now() - handbackTried < (late ? 300_000 : 60_000)) return
   handbackTried = Date.now()
-  gpuSeen = null
   startSwitch([GAME_CTL, "to-models"])
 }
 let keeping = false
@@ -645,15 +621,23 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     const mode = b.mode === "game" ? "game" : b.mode === "model" ? "model" : ""
     if (!mode) return json({ error: "bad_mode" }, 400)
     if (!existsSync(GPU_MODE)) return json({ error: "no_gpu_mode" }, 409)
-    // A switch under way (asked here, or a hand-back after a quit): this ask is kept and applied once it has finished
-    // (the latest wins). Games asked for: an owed hand-back stops being retried at once.
-    if (switching || (await switchLockHeld())) {
-      queued = mode
-      if (mode === "game") await run(["/usr/bin/python3", "-I", GAME_STATE, "handback", "clear"], 3000)
-      return json({ ok: true, mode, queued: true }, 202)
+    // The ask is kept in the record first (where the cards are wanted), then acted on when it can be: at once, or once
+    // the switch under way (asked here, a game's launch, a hand-back after a quit) is done; the models also only once no
+    // game runs or starts. The latest ask wins.
+    await want(mode === "game" ? "games" : "pending")
+    if (switching || (await switchLockHeld())) return json({ ok: true, mode, queued: true }, 202)
+    if (mode === "game") {
+      await want("clear")
+      startSwitch(GAMES_CMD())
+      return json({ ok: true, mode }, 202)
     }
-    const why = await applyMode(mode)
-    return why ?? json({ ok: true, mode }, 202)
+    // The models: game-ctl.sh to-models (only while no game runs or starts; it closes the idle Nexus launcher, and
+    // gpu-mode closes Steam gracefully and starts the models). Refused for now: owed, and said why.
+    const check = await run([GAME_CTL, "to-models", "check"], 8000)
+    if (check.code !== 0) return json({ ok: true, mode, queued: true, message: check.out.trim() }, 202)
+    handbackTried = Date.now()
+    startSwitch([GAME_CTL, "to-models"])
+    return json({ ok: true, mode }, 202)
   }
   return null
 }

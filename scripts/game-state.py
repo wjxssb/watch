@@ -392,13 +392,18 @@ def main(argv):
             return 3
         sys.stdout.write(' '.join(sorted(runs)))
         return 0 if known else 3
-    if argv[:1] == ['handback'] and len(argv) == 2 and argv[1] in ('pending', 'clear'):
-        # The hand-back of the NVIDIA cards to the local models: owed (pending), or settled / no longer wanted (clear).
+    if argv[:1] == ['handback'] and len(argv) == 2 and argv[1] in ('pending', 'games', 'clear', 'settled'):
+        # Where the NVIDIA cards are wanted, kept until they are there (the gateway works towards it, also after a
+        # restart): pending (back to the local models), games (to games once the switch under way is done); clear (no
+        # longer wanted); settled (the models have them: only an owed "pending" goes).
         with open(LOCK, 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             st = load()
-            if argv[1] == 'pending':
-                st['handback'] = 'pending'; st['handback_since'] = time.time()
+            if argv[1] in ('pending', 'games'):
+                if st.get('handback') != argv[1]:
+                    st['handback'] = argv[1]; st['handback_since'] = time.time()
+            elif argv[1] == 'settled' and st.get('handback') != 'pending':
+                return 0
             elif st.pop('handback', None) is None:
                 return 0
             else:

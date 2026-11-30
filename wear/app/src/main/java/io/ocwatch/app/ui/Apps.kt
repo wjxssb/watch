@@ -108,6 +108,8 @@ object GameHub {
     var gpu by mutableStateOf("")
     /** The PC still owes the cards back to the local models (after a game the watch started): shown as under way. */
     var handback by mutableStateOf(false)
+    /** Games asked for while a switch was under way: the PC switches to them once it is done. */
+    var wantGames by mutableStateOf(false)
     /** Apps that take the NVIDIA cards; null when the PC could not say (then every game asks first). */
     var gpuApps by mutableStateOf<Set<String>?>(null)
     var httpsPort = 47984
@@ -127,6 +129,7 @@ object GameHub {
             }
             gpu = s["gpu"].text
             handback = (s["state"] as? JsonObject)?.get("handback")?.text == "pending"
+            wantGames = (s["state"] as? JsonObject)?.get("handback")?.text == "games"
             gpuApps = (s["gpuApps"] as? JsonArray)?.map { it.text }?.toSet()
             httpsPort = s["httpsPort"].long.toInt().takeIf { it > 0 } ?: 47984
             val client = GameClient(app)
@@ -167,6 +170,7 @@ object GameHub {
 
     suspend fun gpuNow(app: App): String = runCatching { app.store.api.get("/watch/game").obj }.getOrNull()?.let { s ->
         handback = (s["state"] as? JsonObject)?.get("handback")?.text == "pending"
+        wantGames = (s["state"] as? JsonObject)?.get("handback")?.text == "games"
         s["gpu"].text.also { if (it.isNotEmpty()) gpu = it }
     } ?: ""
 }
@@ -234,15 +238,16 @@ fun AppsScreen(sessionId: String) {
     var goingTo by remember { mutableStateOf("") }            // where the switch under way is going ("" not known)
     // What a switch now would do: during a switch, the other way once it has finished (queued on the PC); with a
     // hand-back owed, stay with games; otherwise the other side of where the cards are.
-    fun gpuBusy() = gpuSwitching || GameHub.gpu == "switching"
+    fun gpuBusy() = gpuSwitching || GameHub.gpu == "switching" || GameHub.wantGames
     fun gpuTarget(): String = when {
+        GameHub.wantGames -> "model"
         gpuBusy() -> if (goingTo == "model" || (goingTo.isEmpty() && GameHub.handback)) "game" else "model"
         GameHub.handback && GameHub.gpu == "game" -> "game"
         GameHub.gpu == "game" -> "model"
         else -> "game"
     }
     // A hand-back the PC owes (after a game): followed while this screen is up, so the chip shows when it has landed.
-    LaunchedEffect(GameHub.handback) { while (GameHub.handback) { kotlinx.coroutines.delay(5000); GameHub.gpuNow(app) } }
+    LaunchedEffect(GameHub.handback, GameHub.wantGames) { while (GameHub.handback || GameHub.wantGames) { kotlinx.coroutines.delay(5000); GameHub.gpuNow(app) } }
     fun switchGpu() {
         val owed = GameHub.handback && GameHub.gpu == "game" && !gpuBusy()
         val to = gpuTarget()
@@ -254,7 +259,8 @@ fun AppsScreen(sessionId: String) {
                 val r = app.store.api.post("/watch/game/mode", buildJsonObject { put("mode", JsonPrimitive(to)) }).obj
                 goingTo = to
                 store.toast(when {
-                    r["queued"].bool -> if (to == "model") "切换完后切回本地模型" else "切换完后显卡留给游戏"
+                    r["queued"].bool -> r["message"].text.takeIf { it.isNotEmpty() }?.let { "$it：之后切回本地模型" }
+                        ?: if (to == "model") "切换完后切回本地模型" else "切换完后显卡留给游戏"
                     to == "model" -> "正在切回本地模型（1–3 分钟）"
                     owed -> "显卡留给游戏"
                     else -> "正在把显卡给游戏"
@@ -372,7 +378,7 @@ fun AppsScreen(sessionId: String) {
                     switchGpu()
                 }), contentAlignment = Alignment.Center) {
                             val owed = GameHub.handback && GameHub.gpu == "game"
-                            if (gpuSwitching || GameHub.gpu == "switching") Dots(modifier = Modifier.size(18.dp, 5.dp))
+                            if (gpuBusy()) Dots(modifier = Modifier.size(18.dp, 5.dp))
                             // Owed: the models' mark in yellow (on its way back); two taps keep the cards with games instead.
                             else if (owed) Icon(Ic.Model, "正在切回本地模型：点两下留在游戏", Modifier.size(16.dp), tint = T.c.yellow)
                             else Icon(if (forGames) Ic.Gamepad else Ic.Model, if (forGames) "显卡给了游戏：点两下切回本地模型" else "显卡给了本地模型：点两下给游戏",
