@@ -244,7 +244,11 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 if (stopped) return@launch
                 if (pcSays.isNotEmpty()) return@launch      // the PC said why it is not coming: that stays shown
                 val last = maxOf(since, answeredAt)
-                if (android.os.SystemClock.uptimeMillis() - last >= 20_000) { starting = false; return@launch }
+                if (android.os.SystemClock.uptimeMillis() - last >= 20_000) {
+                    // Before showing the picture: the PC's record once more (a refusal is said, never uncovered).
+                    if (!isDesktop) pcVerdict()?.let { pcSays = it; return@launch }
+                    starting = false; return@launch
+                }
             }
         }
         lifecycleScope.launch {
@@ -254,33 +258,11 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game?app=" + java.net.URLEncoder.encode(appName, "UTF-8")).obj }.getOrNull()
                 }
             }
-            // What the PC's record says about this launch: a refusal, or an end after its own launching step; null: nothing.
-            val pcVerdict: suspend () -> String? = suspend {
-                // Its history after the step read right before this launch: a refusal or an end of this game.
-                // Asked on its own (the record answers within 4 s, whatever the slower checks do).
-                val rec = kotlinx.coroutines.withTimeoutOrNull(5_000) {
-                    runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game/state").obj }.getOrNull()
-                }?.get("state") as? kotlinx.serialization.json.JsonObject
-                if (rec != null) answeredAt = android.os.SystemClock.uptimeMillis()     // the PC answers
-                val hist = rec?.get("history") as? kotlinx.serialization.json.JsonArray
-                val evs = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty().filter { it["seq"].long > stateSeq && it["app"].text == appName }
-                // A refusal answers a launch; an end is this attempt's only after its own launching step (the
-                // previous run of the same game ending meanwhile is not this launch failing).
-                val bad = if (stateSeq < 0) null else evs.lastOrNull { e ->
-                    e["phase"].text == "refused" ||
-                        (e["phase"].text == "ended" && evs.any { it["phase"].text == "launching" && it["seq"].long < e["seq"].long })
-                }
-                // Only while this game has not come up since (a later running step means it did).
-                val upSince = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }?.any {
-                    it["seq"].long > (bad?.get("seq")?.long ?: Long.MAX_VALUE) && it["app"].text == appName && it["phase"].text == "running"
-                } == true
-                if (bad != null && !upSince) bad["why"].text.ifEmpty { "没有开起来" } else null
-            }
             while (starting) {
                 // Failed (the stream ended while starting): one last look at the PC's record first, so its reason (a
                 // refusal closes the stream within seconds) is what the loading screen says, not a bare error.
                 if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }
-                if (connected && isDesktop) { delay(400); if (stopped) return@launch; break }
+                if (connected && isDesktop) { delay(400); if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }; break }
                 // The PC's record, asked on every pass from the start (also before the stream connects).
                 if (!isDesktop) pcVerdict()?.let { pcSays = it; return@launch }
                 if (!isDesktop && connected) {
@@ -291,11 +273,11 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                         // with 离开 (no waiting minutes for a game that is not coming).
 
                         val shown = g["shown"]
-                        if (shown is kotlinx.serialization.json.JsonNull) { delay(400); if (stopped) return@launch; break }      // cannot be told: as soon as it runs
+                        if (shown is kotlinx.serialization.json.JsonNull) { delay(400); if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }; break }      // cannot be told: as soon as it runs
                         if (shown.bool) {
                             // The first frame's allowance, then asked again: a splash that closed meanwhile keeps it covered.
-                            delay(800); if (stopped) return@launch
-                            if (shownNow()?.get("shown")?.bool == true) { if (stopped) return@launch; break }
+                            delay(800); if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }
+                            if (shownNow()?.get("shown")?.bool == true) { if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }; break }
                             continue
                         }
                         startNote = if (g["game"].text.isNotEmpty()) "正在加载 $appName" else "正在启动 $appName"
@@ -305,6 +287,28 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             }
             if (!stopped) starting = false               // a failure keeps the loading screen, with what went wrong and 离开
         }
+    }
+
+        // What the PC's record says about this launch: a refusal, or an end after its own launching step; null: nothing.
+    private suspend fun pcVerdict(): String? {
+        // Its history after the step read right before this launch: a refusal or an end of this game.
+        // Asked on its own (the record answers within 4 s, whatever the slower checks do).
+        val rec = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+            runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game/state").obj }.getOrNull()
+        }?.get("state") as? kotlinx.serialization.json.JsonObject
+        val hist = rec?.get("history") as? kotlinx.serialization.json.JsonArray
+        val evs = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty().filter { it["seq"].long > stateSeq && it["app"].text == appName }
+        // A refusal answers a launch; an end is this attempt's only after its own launching step (the
+        // previous run of the same game ending meanwhile is not this launch failing).
+        val bad = if (stateSeq < 0) null else evs.lastOrNull { e ->
+            e["phase"].text == "refused" ||
+                (e["phase"].text == "ended" && evs.any { it["phase"].text == "launching" && it["seq"].long < e["seq"].long })
+        }
+        // Only while this game has not come up since (a later running step means it did).
+        val upSince = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }?.any {
+            it["seq"].long > (bad?.get("seq")?.long ?: Long.MAX_VALUE) && it["app"].text == appName && it["phase"].text == "running"
+        } == true
+        return if (bad != null && !upSince) bad["why"].text.ifEmpty { "没有开起来" } else null
     }
 
     @Composable

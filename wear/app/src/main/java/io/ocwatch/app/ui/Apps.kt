@@ -246,9 +246,6 @@ fun AppsScreen(sessionId: String) {
                 // Sunshine may still hold the session of a game that is gone (closed on the PC): that one gives way.
                 // Only a game really running there, or still starting, holds the PC.
                 val pc = runCatching { store.api.get("/watch/game").obj }.getOrNull()
-                // The record's step number right before the launch, from its own quick answer (twice at most): without
-                // it the loading screen could not tell this launch's refusal, so nothing starts.
-                stateSeq = GameHub.stateSeqNow(store) ?: run { store.toast("电脑没有回答，稍后再试"); armed = null; return@launch }
                 // Up, launched from the watch, or still being prepared by its launcher (that one counts as running too).
                 // Not known whether a launcher prepares one: taken as up (nothing else starts on a guess).
                 val gameUp = pc == null || pc["game"].text.isNotEmpty() || pc["launching"].text.isNotEmpty() ||
@@ -273,6 +270,9 @@ fun AppsScreen(sessionId: String) {
                     }
                 }
                 if (!takesGpu) { armed = null; startDesktop(g); return@launch }
+                // A game: the record's step number right before its launch, from the record's own quick answer (twice at
+                // most); without it the loading screen could not tell this launch's refusal, so nothing starts.
+                stateSeq = GameHub.stateSeqNow(store) ?: run { store.toast("电脑没有回答，稍后再试"); armed = null; return@launch }
                 // A game that takes the NVIDIA cards starts without asking only when the PC says, right now, that they
                 // are already given to games; otherwise a second tap, which tells the PC (its launch script refuses
                 // without it: the local models never stop unasked). Tied to this screen: leaving cancels it.
