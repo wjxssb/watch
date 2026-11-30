@@ -701,7 +701,8 @@ fun DeviceScreen(address: String) {
     val adapter = remember { ctx.getSystemService(BluetoothManager::class.java)?.adapter }
     val d = remember(address) { runCatching { adapter?.getRemoteDevice(address) }.getOrNull() }
     var tick by remember { mutableIntStateOf(0) }
-    var sure by remember { mutableStateOf(false) }
+    // The one red ✓ armed now (null: none): unpair or re-pair; its line shows under the buttons while it lasts.
+    var armed by remember { mutableStateOf<String?>(null) }
     var joining by remember { mutableStateOf<Reconnect?>(null) }   // an in-app 连接 running
     val hid = rememberHidHost(adapter)
     var refused by remember { mutableStateOf(false) }               // the last 连接 found the bond no longer accepted
@@ -734,15 +735,15 @@ fun DeviceScreen(address: String) {
     val bonded = d.bondState == BluetoothDevice.BOND_BONDED
     LaunchedEffect(bonded) { if (!bonded) nav.back() }        // unpaired: nothing more here
     var notFound by remember { mutableStateOf(false) }            // the last 连接 found nothing: it may be paired elsewhere
-    var repairSure by remember { mutableStateOf(false) }          // ↻ tapped once: the next tap removes the bond
     val busy = joining != null
-    // An armed red ✓ lasts as long as the line that explains it (2.6 s, ToastHost), and never past a change of the connection.
-    LaunchedEffect(sure) { if (sure) { kotlinx.coroutines.delay(2_600); sure = false } }
-    LaunchedEffect(repairSure) { if (repairSure) { kotlinx.coroutines.delay(2_600); repairSure = false } }
-    LaunchedEffect(connected, busy) { sure = false; repairSure = false }
+    // One red ✓ at a time, its line on screen with it, for 4 s, and never past a change of the connection.
+    LaunchedEffect(armed) { if (armed != null) { kotlinx.coroutines.delay(4_000); armed = null } }
+    LaunchedEffect(connected, busy) { armed = null }
+    val repairSure = armed == "repair"
+    val sure = armed == "unpair"
     fun join() {
         if (joining != null) return
-        refused = false; dropped = false; notFound = false; repairSure = false
+        refused = false; dropped = false; notFound = false; armed = null
         lateinit var r: Reconnect
         r = Reconnect(ctx, adapter, d) { how ->
             if (joining === r) joining = null
@@ -781,9 +782,9 @@ fun DeviceScreen(address: String) {
                     if (!busy && (refused || notFound)) RoundAction(if (repairSure) Ic.Check else Ic.Refresh,
                         container = if (repairSure) T.c.red.copy(alpha = 0.9f) else T.c.surfaceHi, tint = if (repairSure) T.c.bg else T.c.text,
                         description = if (repairSure) "确定重新配对（会删掉现在的配对）" else "重新配对") {
-                        if (!repairSure) { repairSure = true; store.toast("再点 ✓：删掉这次配对，重新配") }
+                        if (!repairSure) armed = "repair"
                         else {
-                            repairSure = false
+                            armed = null
                             if (forgetDevice(d)) store.toast("长按配对键 → 附近")
                             else systemSettings("在蓝牙设置里取消配对")
                         }
@@ -800,13 +801,18 @@ fun DeviceScreen(address: String) {
                 // Unpair: the bin, then a red check to be sure.
                 RoundAction(if (sure) Ic.Check else Ic.Trash, container = T.c.red.copy(alpha = if (sure) 0.9f else 0.16f),
                     tint = if (sure) T.c.bg else T.c.red, description = if (sure) "确定取消配对" else "取消配对") {
-                    if (!sure) { sure = true; store.toast("再点 ✓：取消配对 ${d.name ?: ""}") }
+                    if (!sure) armed = "unpair"
                     else {
                         if (forgetDevice(d)) { Haptics.done(ctx); store.toast("已取消配对") } else systemSettings("在蓝牙设置里取消配对")
-                        sure = false
+                        armed = null
                     }
                 }
             }
+        }
+        // The armed ✓'s meaning, on screen for exactly as long as it is armed.
+        if (armed != null) item {
+            Text(if (armed == "repair") "再点 ✓：删掉配对，重新配" else "再点 ✓：取消配对", style = T.t.tiny, color = T.c.red,
+                textAlign = TextAlign.Center, modifier = morph(lc.spec).fillMaxWidth().padding(top = 6.dp))
         }
         // While connecting a controller: what to do, as a picture: its power button.
         if (busy && kind == InputKind.Pad) item {
