@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -140,7 +141,11 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         if (device.bondState == BluetoothDevice.BOND_BONDING) { bondingIn = my; return }
         // Getting to a bond: no answer within 20 s is a failure like any other (the system's own dialog, once the bond
         // runs, has its own time and decides).
-        deadline = Runnable { if (my == gen && !ended && bondingIn != my) fail(my) }
+        deadline = Runnable {
+            if (my != gen || ended || bondingIn == my) return@Runnable
+            if (device.bondState == BluetoothDevice.BOND_BONDING) { bondingIn = my; return@Runnable }     // started meanwhile
+            fail(my)
+        }
         main.postDelayed(deadline!!, 20_000)
         main.postDelayed({
             if (my != gen || ended) return@postDelayed
@@ -294,9 +299,9 @@ fun DevicesScreen() {
                         val d = androidx.core.content.IntentCompat.getParcelableExtra(i, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                         val state = i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
                         val p = pairing
-                        if (d != null && p != null && d.address == p.device.address && state != BluetoothDevice.BOND_BONDING) {
-                            passkey = null
-                            p.bond(state)
+                        if (d != null && p != null && d.address == p.device.address) {
+                            if (state != BluetoothDevice.BOND_BONDING) passkey = null
+                            p.bond(state)                      // BONDING too: a bond that runs is the attempt's
                         }
                         tick++
                     }
@@ -381,33 +386,42 @@ fun DevicesScreen() {
                         p.start()
                     }
                 }
-                    // Right under the device being paired: what to do if a number comes, then the number itself, big.
-                    if (pairing?.device?.address == d.address) {
-                        val pk = passkey
-                        if (pk == null && (kind == null || kind == InputKind.Keyboard || kind == InputKind.KeyboardMouse)) item(key = "pair-hint-" + d.address) {
-                            Note("要是出现一串数字：在键盘上打出来，再按回车", morph(lc.spec))
-                        }
-                        if (pk != null) item(key = "passkey-" + d.address) {
-                            val (number, typed) = pk
-                            androidx.compose.foundation.layout.Column(morph(lc.spec).fillMaxWidth().padding(horizontal = 10.dp)
-                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(22.dp)).background(T.c.surface).padding(vertical = 10.dp),
-                                horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                                Text(if (typed) "在键盘上输入" else "两边数字一样就确认", style = T.t.tiny, color = T.c.muted)
-                                Text(number, style = T.t.title.copy(fontSize = androidx.compose.ui.unit.TextUnit(26f, androidx.compose.ui.unit.TextUnitType.Sp),
-                                    letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp)), color = T.c.accent)
-                                if (typed) Text("再按回车", style = T.t.tiny, color = T.c.muted)
-                            }
-                        }
-                    }
                 }
                 if (nearby.isEmpty()) item(key = "hint") {
                     Note(if (scanning) "让手柄、键盘或鼠标进入配对模式（多半是长按配对键，直到灯快闪）" else "没有找到", morph(lc.spec))
                 }
-                if (!scanning) item(key = "again") {
+                if (!scanning && pairing == null) item(key = "again") {
                     Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                         PillButton("再找一次", icon = Ic.Search, primary = false) { found.clear(); runCatching { adapter.startDiscovery() } }
                     }
                 }
+            }
+        }
+    }
+    // While pairing: the pairing alone, whole screen: the device, what to do, then the number in big type; 取消 ends it.
+    val p = pairing
+    if (p != null) {
+        val k = inputKind(p.device)
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().background(T.c.bg), contentAlignment = androidx.compose.ui.Alignment.Center) {
+            androidx.compose.foundation.layout.Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 24.dp)) {
+                IconDisc(k?.icon() ?: Ic.Bluetooth, T.c.accent, size = 34.dp)
+                androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+                Text(p.device.name ?: p.device.address, style = T.t.title, color = T.c.text, maxLines = 1, textAlign = TextAlign.Center)
+                androidx.compose.foundation.layout.Spacer(Modifier.size(4.dp))
+                val pk = passkey
+                if (pk != null) {
+                    Text(if (pk.second) "在键盘上输入" else "两边数字一样就确认", style = T.t.tiny, color = T.c.muted)
+                    Text(pk.first, style = T.t.title.copy(fontSize = androidx.compose.ui.unit.TextUnit(28f, androidx.compose.ui.unit.TextUnitType.Sp),
+                        letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp)), color = T.c.accent)
+                    if (pk.second) Text("再按回车", style = T.t.tiny, color = T.c.muted)
+                } else {
+                    Dots(modifier = Modifier.size(28.dp, 8.dp))
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(4.dp))
+                    Text(if (k == InputKind.Pad) "配对中…（手柄要在配对模式：配对键按住到灯快闪）" else "配对中… 要是出现一串数字：在键盘上打出来，再按回车",
+                        style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center)
+                }
+                androidx.compose.foundation.layout.Spacer(Modifier.size(10.dp))
+                PillButton("取消", primary = false) { p.cancel(); pairing = null; passkey = null }
             }
         }
     }
