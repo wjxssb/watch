@@ -612,6 +612,9 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     if (mode === "model") {
       const check = await run([GAME_CTL, "to-models", "check"], 8000)
       if (check.code !== 0) return json({ error: "busy", message: check.out.trim() || "现在不能切回本地模型" }, 409)
+      // Owed from now until the models have the cards (or games are asked for): retried if this attempt fails.
+      await run(["/usr/bin/python3", "-I", GAME_STATE, "handback", "pending"], 3000)
+      handbackTried = Date.now()
     }
     // Games wanted now: a hand-back still owed is no longer wanted; and never while a hand-back is under way (the lock
     // held by flock itself, -o: never passed on to Steam, which would keep it for as long as it stays open).

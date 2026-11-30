@@ -233,14 +233,16 @@ fun AppsScreen(sessionId: String) {
     // A hand-back the PC owes (after a game): followed while this screen is up, so the chip shows when it has landed.
     LaunchedEffect(GameHub.handback) { while (GameHub.handback) { kotlinx.coroutines.delay(5000); GameHub.gpuNow(app) } }
     fun switchGpu() {
-        val to = if (GameHub.gpu == "game") "model" else "game"
+        // An owed hand-back (the cards on their way back to the models): the switch offered is to stay with games.
+        val owed = GameHub.handback && GameHub.gpu == "game"
+        val to = if (GameHub.gpu == "game" && !owed) "model" else "game"
         if (!gpuArmed) { gpuArmed = true; armed = null; return }
         gpuArmed = false
         scope.launch {
             try {
                 app.store.api.post("/watch/game/mode", buildJsonObject { put("mode", JsonPrimitive(to)) })
                 gpuSwitching = true
-                store.toast(if (to == "model") "正在切回本地模型（1–3 分钟）" else "正在把显卡给游戏")
+                store.toast(if (to == "model") "正在切回本地模型（1–3 分钟）" else if (owed) "显卡留给游戏" else "正在把显卡给游戏")
                 // Followed until the PC says it is done (3 minutes at most: then the chip shows what the PC says).
                 var reached = false
                 for (i in 0 until 90) {
@@ -248,6 +250,7 @@ fun AppsScreen(sessionId: String) {
                     if (GameHub.gpuNow(app) == to) { reached = true; break }
                 }
                 // Not there after 3 minutes: said, never left looking as if it were still on its way.
+                if (reached && to == "game") GameHub.handback = false
                 if (!reached) store.toast(if (to == "model") "还没切回本地模型：Steam 或 Nexus 可能还开着" else "显卡还没给游戏")
             } catch (e: io.ocwatch.app.net.ApiException) {
                 store.toast(e.message ?: "现在不能切换")
@@ -349,9 +352,12 @@ fun AppsScreen(sessionId: String) {
                         val forGames = GameHub.gpu == "game"
                         Box(Modifier.size(30.dp).clip(CircleShape).background(if (gpuArmed) T.c.yellow.copy(alpha = 0.25f) else T.c.surface).focusRing(CircleShape)
                             .combinedClickable(onClick = {
-                    if (GameHub.handback && GameHub.gpu == "game") store.toast("正在切回本地模型") else if (!gpuSwitching && GameHub.gpu != "switching") switchGpu()
+                    if (!gpuSwitching && GameHub.gpu != "switching") switchGpu()
                 }), contentAlignment = Alignment.Center) {
-                            if (gpuSwitching || GameHub.gpu == "switching" || (GameHub.handback && GameHub.gpu == "game")) Dots(modifier = Modifier.size(18.dp, 5.dp))
+                            val owed = GameHub.handback && GameHub.gpu == "game"
+                            if (gpuSwitching || GameHub.gpu == "switching") Dots(modifier = Modifier.size(18.dp, 5.dp))
+                            // Owed: the models' mark in yellow (on its way back); two taps keep the cards with games instead.
+                            else if (owed) Icon(Ic.Model, "正在切回本地模型：点两下留在游戏", Modifier.size(16.dp), tint = T.c.yellow)
                             else Icon(if (forGames) Ic.Gamepad else Ic.Model, if (forGames) "显卡给了游戏：点两下切回本地模型" else "显卡给了本地模型：点两下给游戏",
                                 Modifier.size(16.dp), tint = if (forGames) T.c.purple else T.c.green)
                         }
@@ -395,9 +401,13 @@ fun AppsScreen(sessionId: String) {
             }
             if (gpuArmed) item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (GameHub.gpu == "game") Ic.Model else Ic.Gamepad, null, Modifier.size(13.dp), tint = T.c.yellow)
-                    Text(if (GameHub.gpu == "game") " 再点一次 · 切回本地模型（Steam、Nexus 会关）" else " 再点一次 · 显卡给游戏（本地模型会停）",
-                        style = T.t.tiny, color = T.c.yellow)
+                    val owed = GameHub.handback && GameHub.gpu == "game"
+                    Icon(if (GameHub.gpu == "game" && !owed) Ic.Model else Ic.Gamepad, null, Modifier.size(13.dp), tint = T.c.yellow)
+                    Text(when {
+                        owed -> " 再点一次 · 留在游戏（不切回本地模型）"
+                        GameHub.gpu == "game" -> " 再点一次 · 切回本地模型（Steam、Nexus 会关）"
+                        else -> " 再点一次 · 显卡给游戏（本地模型会停）"
+                    }, style = T.t.tiny, color = T.c.yellow)
                 }
             }
             if (armed != null) item {
