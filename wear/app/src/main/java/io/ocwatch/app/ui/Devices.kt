@@ -114,7 +114,7 @@ private fun isLive(d: BluetoothDevice, names: Set<String>): Boolean {
  * that is over (superseded, or the screen left) do nothing but close what they opened.
  */
 @SuppressLint("MissingPermission")
-internal class Pairing(private val ctx: Context, private val adapter: BluetoothAdapter, val device: BluetoothDevice, private val onEnd: (Boolean) -> Unit) {
+internal class Pairing(private val ctx: Context, private val adapter: BluetoothAdapter, val device: BluetoothDevice, private val onEnd: (Boolean?) -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private var gen = 0
     private var attempt = 0
@@ -155,10 +155,10 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
                 device.connectGatt(ctx, false, object : android.bluetooth.BluetoothGattCallback() {
                     override fun onConnectionStateChange(g: android.bluetooth.BluetoothGatt, status: Int, newState: Int) {
                         main.post {
-                            if (my != gen || ended || g !== link) { runCatching { g.close() }; return@post }
+                            if (my != gen || ended || aborting || g !== link) { runCatching { g.close() }; return@post }
                             if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
                                 main.postDelayed({
-                                    if (my == gen && !ended && device.bondState == BluetoothDevice.BOND_NONE && !askBond(my)) fail(my)
+                                    if (my == gen && !ended && !aborting && device.bondState == BluetoothDevice.BOND_NONE && !askBond(my)) fail(my)
                                 }, 600)
                             } else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED && device.bondState == BluetoothDevice.BOND_NONE) {
                                 fail(my)       // (a bond still running when the link drops is not failed here: its own news decides)
@@ -177,7 +177,10 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
     fun bond(state: Int) {
         if (ended) return
         when (state) {
-            BluetoothDevice.BOND_BONDING -> { bondingIn = gen; deadline?.let { main.removeCallbacks(it) } }
+            BluetoothDevice.BOND_BONDING -> {
+                bondingIn = gen; deadline?.let { main.removeCallbacks(it) }
+                if (aborting) stopBond()                // asked to stop before it ran: asked again now that it runs
+            }
             BluetoothDevice.BOND_BONDED -> finish(true)
             BluetoothDevice.BOND_NONE -> if (bondingIn == gen || aborting) fail(gen)      // the bond ended without pairing
         }
@@ -188,7 +191,7 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         if (attempt < 2 && !aborting) start() else finish(false)
     }
 
-    private fun finish(ok: Boolean) {
+    private fun finish(ok: Boolean?) {
         if (ended) return
         ended = true
         main.removeCallbacksAndMessages(null)
@@ -216,10 +219,14 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         aborting = true
         main.removeCallbacksAndMessages(null)
         if (bondingIn != gen && device.bondState != BluetoothDevice.BOND_BONDING) { finish(false); return true }
-        val ok = runCatching { device.javaClass.getMethod("cancelBondProcess").invoke(device) as? Boolean ?: false }.getOrDefault(false)
-        main.postDelayed({ if (!ended) finish(device.bondState == BluetoothDevice.BOND_BONDED) }, 40_000)     // never waits forever
+        val ok = stopBond()
+        // Never waits forever; with no answer the outcome is not known (said so), not "cancelled".
+        main.postDelayed({ if (!ended) finish(if (device.bondState == BluetoothDevice.BOND_BONDED) true else null) }, 40_000)
         return ok
     }
+
+    private fun stopBond(): Boolean =
+        runCatching { device.javaClass.getMethod("cancelBondProcess").invoke(device) as? Boolean ?: false }.getOrDefault(false)
 
     private fun closeLink() { runCatching { link?.disconnect(); link?.close() }; link = null }
 }
@@ -399,7 +406,8 @@ fun DevicesScreen() {
                         p = Pairing(ctx, adapter, d) { ok ->
                             if (pairing === p) pairing = null
                             passkey = null
-                            if (ok) { Haptics.done(ctx); store.toast(if (p.aborting) "已经配对上了：${d.name ?: ""}（可在它的页面取消配对）" else "已配对：${d.name ?: ""}") }
+                            if (ok == true) { Haptics.done(ctx); store.toast(if (p.aborting) "已经配对上了：${d.name ?: ""}（可在它的页面取消配对）" else "已配对：${d.name ?: ""}") }
+                            else if (ok == null) store.toast("取消没有得到确认：看看它是否已配对")
                             else if (p.aborting) store.toast("已取消")
                             else store.toast("没有配对上：让它重新进入配对模式再试")
                         }
