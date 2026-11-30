@@ -3,7 +3,7 @@
 #   running        prints the program name of a game running now (exit 0), or nothing (exit 1): any game counts
 #   has <game>     exit 0 when that game (steam:<appid> | nexus) has a process running
 #   pids <game>    the process ids of that game's Windows side, one per line
-#   stop <game> [name]   ends that game only (and cancels the launch of <name> still in its claim's life): <game> is steam:<appid> (every process Steam started for that app: the
+#   stop <game> [name] [confirmed-at]   ends that game only (and cancels the launch of <name> still in its claim's life): <game> is steam:<appid> (every process Steam started for that app: the
 #                  SteamAppId in its environment) or nexus (the games under Nexus's games folder). Cancels
 #                  a game still starting to appear (as long as a launch claim lasts, 150 s), asks it to close (TERM), and after 15 s makes it (KILL), each time
 #                  only processes that are still that game. Steam and the Nexus launcher stay. Prints what was ended.
@@ -67,7 +67,7 @@ case ${1:-} in
     case ${2:-} in steam:[0-9]*|nexus) [ -n "$(of_game "$2")" ] ;; *) exit 2 ;; esac
     ;;
   stop)
-    want=${2:-}; name=${3:-}
+    want=${2:-}; name=${3:-}; admitted=${4:-0}
     case $want in steam:[0-9]*|nexus) ;; *) echo "game-ctl.sh stop steam:<appid>|nexus [name]" >&2; exit 2 ;; esac
     claim=$RUN/opencode-watch/game-launching
     cancel=$RUN/opencode-watch/game-cancelling
@@ -75,6 +75,12 @@ case ${1:-} in
     mkdir -p "$RUN/opencode-watch"
     # One quit at a time (a second waits for the first): each owns the quit-in-progress mark for its whole run.
     exec 8>"$RUN/opencode-watch/game-stop.lock"; flock 8
+    # Waited for another quit meanwhile: a launch of this game begun after this quit was confirmed is a new one,
+    # never this quit's to end.
+    if [ "$admitted" -gt 0 ] && [ -f "$RUN/opencode-watch/game-launching" ] && [ "$(sed -n 1p "$RUN/opencode-watch/game-launching")" = "$name" ] &&
+       [ "$(stat -c %Y "$RUN/opencode-watch/game-launching")" -gt "$admitted" ]; then
+      exit 0
+    fi
     # Under the launch lock, at once: the launch of this game still in its claim's life (its token and deadline), and
     # a mark that a quit is cancelling it (game-launch.sh refuses to start this game again until it is done).
     token=""; until=$(date +%s)

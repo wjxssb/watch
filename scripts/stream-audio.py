@@ -122,7 +122,7 @@ def current():
     Sunshine's list that runs, else the desktop."""
     try:
         c = json.loads((STATE / 'current').read_text())
-        return c.get('kind', ''), c.get('ident', '')
+        return ('', '') if c.get('kind') == 'none' else (c.get('kind', ''), c.get('ident', ''))
     except (OSError, ValueError):
         pass
     try:
@@ -158,8 +158,21 @@ def run():
             copy = None
 
     def end(*_):
-        put_back()
+        for _ in range(3):                      # a restore PipeWire did not take: tried again, then kept for next time
+            put_back()
+            if not moved:
+                break
+            time.sleep(0.2)
+        if moved:
+            (STATE / 'pending').write_text(json.dumps([[k[0], k[1], v] for k, v in moved.items()]))
         sys.exit(0)
+    # Restores left over from the last run (it ended before PipeWire took them): still owed while those streams live.
+    try:
+        for node, serial, before in json.loads((STATE / 'pending').read_text()):
+            moved[(node, serial)] = before
+    except (OSError, ValueError, TypeError):
+        pass
+    (STATE / 'pending').unlink(missing_ok=True)
     signal.signal(signal.SIGTERM, end)
 
     def keep_home():
@@ -253,8 +266,11 @@ def start(kind, ident=''):
 
 
 def stop():
-    """The app ended (prep-cmd undo): nothing goes to the watch any more."""
-    (STATE / 'current').unlink(missing_ok=True)
+    """The app ended (prep-cmd undo): nothing goes to the watch any more (said so: not the same as not known)."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    tmp = STATE / 'current.new'
+    tmp.write_text(json.dumps({'kind': 'none'}))
+    tmp.replace(STATE / 'current')
 
 
 if __name__ == '__main__':
