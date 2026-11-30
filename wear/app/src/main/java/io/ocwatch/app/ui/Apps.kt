@@ -206,20 +206,22 @@ fun AppsScreen(sessionId: String) {
             // One game at a time: one playing on the watch comes back to the front; another one is refused.
             GameActivity.playing?.let { (id, name) -> if (id != g.appId) { store.toast("正在玩 $name：先退出它，再开 ${g.appName}"); return } }
             val takesGpu = GameHub.gpuApps?.contains(g.appName) ?: true
-            if (!takesGpu) { armed = null; startDesktop(g); return }
-            // A game that takes the NVIDIA cards starts without asking only when the PC says, right now, that they
-            // are already given to games; otherwise a second tap, which tells the PC (its launch script refuses
-            // without it: the local models never stop unasked). Tied to this screen: leaving cancels it.
             launching = scope.launch {
-                // A different game still open on the PC (left from an earlier stream): Sunshine would only end its
-                // launcher and the two games would run at once. Only the desktop gives way by itself.
+                // What the PC's Sunshine runs right now. A different game still open there (left from an earlier
+                // stream): starting anything else, the desktop too, would end only its launcher, and the next game
+                // would run beside it. No answer: nothing starts. The PC's launch script refuses a second game too.
                 val running = GameClient(app).runningApp()
+                if (running == null) { store.toast("电脑上的 Sunshine 没有回答，稍后再试"); armed = null; return@launch }
                 val other = GameHub.games.firstOrNull { it.appId == running }
-                if (running != 0 && running != g.appId && other != null && (GameHub.gpuApps?.contains(other.appName) ?: true)) {
-                    store.toast("电脑上还开着 ${other.appName}：点它继续玩，或在电脑上关掉它再开 ${g.appName}")
+                if (running != 0 && running != g.appId && (other == null || (GameHub.gpuApps?.contains(other.appName) ?: true))) {
+                    store.toast("电脑上还开着 ${other?.appName ?: "一个游戏"}：点它继续玩，或在电脑上关掉它再开 ${g.appName}")
                     armed = null
                     return@launch
                 }
+                if (!takesGpu) { armed = null; startDesktop(g); return@launch }
+                // A game that takes the NVIDIA cards starts without asking only when the PC says, right now, that they
+                // are already given to games; otherwise a second tap, which tells the PC (its launch script refuses
+                // without it: the local models never stop unasked). Tied to this screen: leaving cancels it.
                 if (armed == g.appId) {
                     armed = null
                     store.api.post("/watch/game/allow", buildJsonObject { put("app", JsonPrimitive(g.appName)) })

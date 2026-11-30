@@ -1093,7 +1093,10 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         }
     }
 
-    fun act(body: JsonObject) = scope.launch { runCatching { app.api.feed(body) }.onFailure { status = store.describe(it) } }
+    // Every operation on the window goes out in order, one after another (a click then a drag never arrive swapped).
+    val ops = remember(cardId) { kotlinx.coroutines.channels.Channel<JsonObject>(kotlinx.coroutines.channels.Channel.UNLIMITED) }
+    LaunchedEffect(ops) { for (body in ops) runCatching { app.api.feed(body) }.onFailure { status = store.describe(it) } }
+    fun act(body: JsonObject) { ops.trySend(body) }
     val typing = rememberTextInput { text -> act(jsonOf("op" to "text", "card" to cardId, "text" to text)) }
     val address = rememberTextInput { text ->
         val t = text.trim()
@@ -1317,6 +1320,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 .pointerInput(cardId, bw, bh, w, h) {
                     val P = androidx.compose.ui.input.pointer.PointerEventPass.Initial
                     var lastClick = 0L; var lastAt = Offset.Zero; var clicks = 0
+                    var pendingMouse: kotlinx.coroutines.Job? = null
                     awaitPointerEventScope {
                         while (true) {
                             val ev = awaitPointerEvent(P)
@@ -1347,13 +1351,23 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                     val f = fractionAt(start) ?: continue
                                     val moved = path.size > 1 && (path.last() - start).getDistance() > viewConfiguration.touchSlop
                                     if (moved && button == 1) {
+                                        pendingMouse?.let { if (it.isActive) { it.cancel(); fractionAt(lastAt)?.let { at -> pointer("click", at, mapOf("button" to 1, "clicks" to clicks.coerceAtMost(3), "take" to true)) } } }
+                                        pendingMouse = null
                                         val pts = path.mapNotNull { fractionAt(onWindow(it)) }
                                         if (pts.size > 1) pointer("drag", pts.first(), mapOf("button" to 1, "take" to true, "to" to pts.drop(1).map { listOf(it.x, it.y) }))
+                                    } else if (button != 1) {
+                                        pendingMouse?.cancel(); pendingMouse = null
+                                        pointer("click", f, mapOf("button" to button, "clicks" to 1, "take" to true))
                                     } else {
+                                        // Quick clicks in one place are one double (or triple) click on the PC: the click waits
+                                        // a moment for the next one, and only the whole of it is sent, once.
                                         val now = System.currentTimeMillis()
-                                        clicks = if (button == 1 && now - lastClick < 400 && (start - lastAt).getDistance() < 12f) clicks + 1 else 1
+                                        clicks = if (pendingMouse?.isActive == true && now - lastClick < 400 && (start - lastAt).getDistance() < 12f) clicks + 1 else 1
                                         lastClick = now; lastAt = start
-                                        pointer("click", f, mapOf("button" to button, "clicks" to if (button == 1) clicks.coerceAtMost(3) else 1, "take" to true))
+                                        pendingMouse?.cancel()
+                                        val n = clicks.coerceAtMost(3)
+                                        pendingMouse = if (n >= 3) { pointer("click", f, mapOf("button" to 1, "clicks" to 3, "take" to true)); null }
+                                        else scope.launch { kotlinx.coroutines.delay(320); pointer("click", f, mapOf("button" to 1, "clicks" to n, "take" to true)) }
                                     }
                                 }
                                 else -> {}
