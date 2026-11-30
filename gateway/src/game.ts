@@ -230,7 +230,9 @@ async function preparingApp(): Promise<string> {
     const apps = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/apps.json"), "utf8")).apps ?? []
     for (const a of apps) {
       const id = gameIdentity(String(a.name ?? ""))
-      if (id && (await run([GAME_CTL, "pids", id], 4000)).out.trim() !== "") return String(a.name)
+      if (!id) continue
+      const r = await run([GAME_CTL, "pids", id], 4000)
+      if (r.out.trim() !== "" || r.code === 3) return String(a.name)       // a process of it, or not known: shown
     }
   } catch {}
   return ""
@@ -241,7 +243,11 @@ async function gameApp(): Promise<string> {
     const apps = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/apps.json"), "utf8")).apps ?? []
     for (const a of apps) {
       const id = gameIdentity(String(a.name ?? ""))
-      if (id && (await run([GAME_CTL, "has", id], 4000)).ok) return String(a.name)
+      if (!id) continue
+      const r = await run([GAME_CTL, "has", id], 4000)
+      // Up, or not known whether it is this app's game (its shortcut cannot be read): shown, so the watch keeps a way
+      // to quit it (the quit then says plainly if it could not confirm the end).
+      if (r.ok || r.code === 3) return String(a.name)
     }
   } catch {}
   return ""

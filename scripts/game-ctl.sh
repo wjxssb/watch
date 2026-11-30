@@ -71,14 +71,20 @@ case ${1:-} in
     mkdir -p "$RUN/opencode-watch"
     # Seen as closing from the moment it is asked, also while it waits for another quit to finish (the watch judges a
     # quit only once its mark is gone, and reads its outcome then).
-    exec 9>"$lock"; flock -w 5 9 && printf '%s\n%s\n%s\n' "$name" "$(date +%s)" "$$" > "$cancel"; exec 9>&-
+    # A live mark of a quit already at work is left to it (its own outcome is judged on it); one game runs at a time,
+    # so a quit waiting behind it is for that same game.
+    exec 9>"$lock"
+    if flock -w 5 9 && ! { [ -f "$cancel" ] && kill -0 "$(sed -n 3p "$cancel" 2>/dev/null)" 2>/dev/null; }; then
+      printf '%s\n%s\n%s\n' "$name" "$(date +%s)" "$$" > "$cancel"
+    fi
+    exec 9>&-
     rm -f "$RUN/opencode-watch/game-quit-failed"
     # One quit at a time (a second waits for the first): each owns the quit-in-progress mark for its whole run.
     exec 8>"$RUN/opencode-watch/game-stop.lock"; flock 8
     # A Nexus game by name is resolved once, here, to its (profile, game) ids: it stays that game for the whole quit,
     # even if Nexus's shortcut for it goes meanwhile.
     case $want in nexus:*)
-      key=$(/usr/bin/python3 -I "$HERE/game-procs.py" nexus-key "${want#nexus:}") && [ -n "$key" ] && want="nexus-id:$key" ;;
+      key=$(/usr/bin/python3 -I "$HERE/game-procs.py" nexus-key "${want#nexus:}") && [ -n "$key" ] && want="nexus-id:$key:${want#nexus:}" ;;
     esac
 
     # Under the launch lock, at once: the launch of this game still in its claim's life (its token and deadline), and

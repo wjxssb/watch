@@ -52,6 +52,8 @@ HOME=$home "$here/game-ctl.sh" has nexus:Test-Game; check "its own program runni
 HOME=$home /usr/bin/python3 -I "$here/game-procs.py" of nexus:Twin >/dev/null; check "an ambiguous name ends nothing, not even by folder" "$?" "1"
 HOME=$home "$here/game-ctl.sh" preparing >/dev/null; check "a launcher preparing a game is seen (one game at a time)" "$?" "0"
 check "a game kept by its ids" "$(of nexus-id:dd:aaa111)" "game.exe xodus-cli "
+spawn X=1 'Z:\home\x\Games\Xodus Nexus\Test-Game\started-otherwise.exe'; sleep 0.3
+check "kept ids keep the folder for a program with no id" "$(of nexus-id:dd:aaa111:Test-Game)" "game.exe started-otherwise.exe xodus-cli "
 mv "$home/.local/share/applications/xodus-nexus-game-dd-bbb222.desktop" "$home/gone.desktop"
 HOME=$home /usr/bin/python3 -I "$here/game-procs.py" of nexus:Other-Game >/dev/null; check "its shortcut gone while a Nexus game runs: not known" "$?" "3"
 mv "$home/gone.desktop" "$home/.local/share/applications/xodus-nexus-game-dd-bbb222.desktop"

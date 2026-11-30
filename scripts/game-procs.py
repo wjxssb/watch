@@ -12,7 +12,8 @@ launcher's own preparing step (xodus-cli run: saves, content check), so a quit w
                    and a Nexus game's preparing step (xodus-cli run)
   of <game>        "pid name" of every process of that game: steam:<appid>, nexus (any Nexus game), nexus:<folder>
                    (one Nexus game, its folder name, Forza-Horizon-6: its id from Nexus's own shortcut for it)
-  nexus-key <name>   "<profile id>:<game id>" of that Nexus game (for of nexus-id:<profile>:<game>, kept by a quit)
+  nexus-key <name>   "<profile id>:<game id>" of that Nexus game (for of nexus-id:<profile>:<game>[:<folder>], kept by a
+                   quit; the folder only for its programs that carry no Nexus id)
   nexus-game <name>  "<game id> <profile dir>" of the Nexus game called <name> (Forza Horizon 6 or Forza-Horizon-6), for
                    the launcher's --launch-game; exit 1 when Nexus has no such game (or more than one by that name)
   preparing        "pid name" of each launcher still preparing a game (Steam's reaper, Nexus's xodus-cli run)
@@ -194,7 +195,7 @@ def scan(argv, out):
             return 1
         if want.startswith('nexus-id:'):
             # Ids resolved once by the caller (a quit keeps its game even if Nexus's shortcut goes): no folder fallback.
-            p_, _, g_ = want[9:].partition(':')
+            p_, g_, folder_ = (want[9:].split(':', 2) + ['', ''])[:3]
             if not (re.fullmatch(r'[0-9a-f]+', p_) and re.fullmatch(r'[0-9a-f]+', g_)):
                 return 1
             key = (p_, g_)
@@ -220,7 +221,9 @@ def scan(argv, out):
                 # a .exe under the game's own folder as well (started some other way).
                 line = b' '.join(words).decode('utf-8', 'surrogateescape')
                 if want.startswith('nexus-id:'):
-                    ok = ident == key           # those ids only
+                    # Those ids; the game's folder only for a program with no Nexus id (started some other way).
+                    ok = ident == key if ident is not None else bool(folder_) and exe and \
+                        (f'/Games/Xodus Nexus/{folder_}/' in line or f'\\Games\\Xodus Nexus\\{folder_}\\' in line)
                 elif want == 'nexus':
                     ok = ident is not None or (exe and ('/Games/Xodus Nexus/' in line or '\\Games\\Xodus Nexus\\' in line))
                 else:
