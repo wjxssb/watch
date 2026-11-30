@@ -295,13 +295,20 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     const app = game ? await gameApp() : ""
     // A launch still starting on the PC (game-launch.sh's claim, fresh for 150 s): its game is not up yet.
     let launching = ""
+    // launchRecent: a launch began less than 150 s ago, whether or not a process of it was seen (a launcher may come and
+    // go before the game's own program appears). claimKnown: the claim was read, or is known to be absent.
+    let launchRecent = false, claimKnown = true
     try {
       const claim = join(ALLOW_DIR, "game-launching")
       const lines = readFileSync(claim, "utf8").split("\n")
+      const fresh = Date.now() - statSync(claim).mtimeMs < 150_000
+      launchRecent = fresh
       // The claimed game is up: the claim is marked so (kept: a quit can still cancel that launch until it ends).
       if (game && app && lines[0] === app && lines[2] !== "up") await run([GAME_CTL, "mark-up", app], 6000)
-      else if (lines[2] !== "up" && Date.now() - statSync(claim).mtimeMs < 150_000) launching = lines[0].slice(0, 200)
-    } catch {}
+      else if (lines[2] !== "up" && fresh) launching = lines[0].slice(0, 200)
+    } catch (e: any) {
+      if (e?.code !== "ENOENT") claimKnown = false
+    }
     // The game's own window up and filling a monitor (scripts/game-shown.py): the watch's loading screen waits for it.
     // For the app the watch is loading (?app=), and only that one; null: this app's window cannot be told (not a game
     // started by game-launch.sh): the watch then lifts its loading screen when the stream runs.
@@ -318,7 +325,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     } catch {}
     // game: the Windows game program running on the PC right now ("" none): the watch keeps its starting screen until it is up.
     // gameKnown: false when the scan for a running game failed ("game" empty then means "not known", never "none").
-    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, cancelling, shown })
+    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, launchRecent, claimKnown, cancelling, shown })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)
