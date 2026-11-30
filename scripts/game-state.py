@@ -244,6 +244,17 @@ def main(argv):
                   cause=(argv[5] if len(argv) >= 6 else '')[:20], stuck=argv[6] if len(argv) == 7 else '')
             save(st)
         return 0
+    if argv[:1] == ['confirm'] and len(argv) == 3:
+        # The game confirmed on the PC's screen: running, only if the record is still the step it was read at, for that
+        # game, still launching or preparing (a quit's outcome written meanwhile is never overwritten).
+        with open(LOCK, 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            st = load()
+            if str(st.get('seq')) == argv[1] and st['app'] == argv[2] and st['phase'] in ('launching', 'preparing'):
+                event(st, 'running', argv[2], 'watch', '游戏已经在电脑屏幕上')
+                save(st)
+                return 0
+        return 1
     if argv == ['owed']:
         # What is still owed after a quit: "launcher" (a stuck Nexus launcher to close), "" nothing.
         sys.stdout.write(load().get('owed') or '')

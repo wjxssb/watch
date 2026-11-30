@@ -141,6 +141,13 @@ sleep 2.5
 check "an absence interrupted by a scan that timed out starts over (not ended yet)" "$(field phase)" "running"
 sleep 5.2
 check "…and ends after 5 s of known absence" "$(field phase)" "ended"
+# The game confirmed on screen: running, only if the record is still the step it was read at.
+set_ launching "Race Game" watch "手表点了 Race Game"; seq=$(field seq)
+/usr/bin/python3 -I "$here/game-state.py" confirm "$seq" "Race Game"; check "confirmed on screen at the same step: running" "$? $(field phase why)" "0 running 游戏已经在电脑屏幕上"
+set_ launching "Race Game" watch "手表点了 Race Game"; seq=$(field seq)
+set_ quit_failed "Race Game" pc "没能完全关掉"
+/usr/bin/python3 -I "$here/game-state.py" confirm "$seq" "Race Game"; check "a quit's outcome written meanwhile is never overwritten" "$? $(field phase)" "1 quit_failed"
+set_ ended "Race Game" watch "已关闭"
 # A real quit through game-ctl.sh: quitting, then ended (written before its mark goes).
 set_ launching "Race Game" watch "手表点了 Race Game"
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-2\race.exe'

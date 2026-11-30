@@ -368,7 +368,8 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     if (shown === true && asked) {
       const rec = await statePromise
       if (rec && rec.app === asked && (rec.phase === "launching" || rec.phase === "preparing"))
-        await run(["/usr/bin/python3", "-I", GAME_STATE, "set", "running", asked, "watch", "游戏已经在电脑屏幕上"], 3000)
+        // Only if the record is still that very step (compare-and-set under its lock): a quit's outcome meanwhile wins.
+        await run(["/usr/bin/python3", "-I", GAME_STATE, "confirm", String(rec.seq), asked], 3000)
     }
     // A quit still at work on the PC (its worker alive): that game is being closed, not failing to close.
     let cancelling = ""
