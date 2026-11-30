@@ -51,6 +51,12 @@ kill "$launcher"; sleep 0.3
 check "launcher gone but the game still up: still failed" "$(field phase)" "quit_failed"
 kill "$r4"; sleep 0.3; get >/dev/null; sleep 5.2
 check "…and ends once both are gone" "$(field phase why)" "ended Nexus 启动器已经关掉了"
+# A retry of that quit really closes the stuck launcher (the game already gone), then ends.
+"$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
+set_ quit_failed "Race Game" pc "Nexus 启动器卡住了：请在电脑上关掉 Nexus（和游戏，如果还开着）" launcher
+"$here/game-ctl.sh" stop nexus:Race-Game "Race Game" - >/dev/null; rc=$?
+kill -0 "$launcher" 2>/dev/null; check "a retry closes the stuck launcher it still owed" "$?" "1"
+check "…and the quit ends: 已关闭" "$rc $(field phase why)" "0 ended 已关闭"
 unset OCW_NEXUS_LAUNCHER_PATTERN
 set_ refused "City Game" pc "电脑上还开着 X：先关掉它"
 check "a refusal is kept with its reason" "$(field phase why)" "refused 电脑上还开着 X：先关掉它"
@@ -77,7 +83,7 @@ set_ launching "Race Game" watch "手表点了 Race Game"
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-3\race.exe'; r3=${pids[-1]}
 check "up" "$(field phase)" "running"
 kill "$r3"; sleep 0.3; get >/dev/null; sleep 3
-/usr/bin/python3 -I - "$here" <<'PY'
+/usr/bin/python3 -I - "$here" >/dev/null <<'PY'
 import sys, importlib.util, subprocess
 spec = importlib.util.spec_from_file_location('gs', sys.argv[1] + '/game-state.py'); gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
 def slow(ident, timeout):

@@ -82,6 +82,9 @@ case ${1:-} in
     rm -f "$RUN/opencode-watch/game-quit-failed"
     # The one record (scripts/game-state.py): this quit, from now, and how it ended (written before its mark goes).
     state() { /usr/bin/python3 -I "$HERE/game-state.py" set "$@" >/dev/null 2>&1 || true; }
+    # A retry of a quit that left the Nexus launcher stuck: closing that launcher is still owed (read before this quit's
+    # own step replaces the failed one).
+    owed=$(/usr/bin/python3 -I "$HERE/game-state.py" cause "${name:-$want}" 2>/dev/null)
     state quitting "${name:-$want}" watch "正在关闭"
     # One quit at a time (a second waits for the first): each owns the quit-in-progress mark for its whole run.
     exec 8>"$RUN/opencode-watch/game-stop.lock"; flock 8
@@ -116,8 +119,7 @@ case ${1:-} in
     # cleanup" and refuses every new launch until it starts afresh (2026-11-30), so the Nexus launcher is closed too
     # (the next launch starts it again). Only for a Nexus game; Steam is never closed.
     forced_chain=""; graced=" "; rounds=0
-    # A retry of a quit that left the Nexus launcher stuck: closing that launcher is still owed.
-    [ "$(/usr/bin/python3 -I "$HERE/game-state.py" cause "${name:-$want}" 2>/dev/null)" = launcher ] && forced_chain=1
+    [ "$owed" = launcher ] && forced_chain=1
     # The game's own programs not yet ended the graceful way (a bootstrap .exe may start the game's .exe after it got
     # its TERM: that one gets its own), while rounds are left (3 at most: the quit stays bounded).
     # Gone for good: a second empty scan 3 s after the first (a program handed over late is seen, not missed).
