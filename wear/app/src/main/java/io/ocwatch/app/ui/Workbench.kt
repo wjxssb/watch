@@ -636,12 +636,15 @@ fun WorkbenchScreen(sessionId: String?) {
     var pcGame by remember { mutableStateOf("") }
     var pcClosing by remember { mutableStateOf("") }      // a quit still at work on the PC (may wait out a launch)
     var pcSeenAt by remember { mutableStateOf(0L) }       // when the PC last answered (a failed poll answers nothing)
+    var pcQuitFailed by remember { mutableStateOf("") }   // a quit the PC could not confirm (the game's name)
     // Games being quit (kept for the app, not this screen: the confirmation screen comes and goes in between).
     LaunchedEffect(Unit) {
         while (isActive) {
             runCatching { app.api.get("/watch/game").obj }.getOrNull()?.let { g ->
-                pcGame = g["gameApp"].text.ifEmpty { g["launching"].text }
+                // Up, being launched from the watch, or being prepared by its launcher (started on the PC too).
+                pcGame = g["gameApp"].text.ifEmpty { g["launching"].text }.ifEmpty { g["preparing"].text }
                 pcClosing = g["cancelling"].text
+                pcQuitFailed = g["quitFailed"].text
                 pcSeenAt = android.os.SystemClock.uptimeMillis()
             }
             delay(4000)
@@ -661,6 +664,7 @@ fun WorkbenchScreen(sessionId: String?) {
         }
         GameQuits.asked.remove(name)
         if (pcGame == name) store.toast("$name 还在运行：没能关掉，可以再试一次")
+        else if (pcQuitFailed == name) store.toast("$name 没能确认关掉：请在电脑上看看")
     }
     ListScreen { ctx ->
         item { Heading("工作台", sub = shortPath(dir).ifEmpty { "~" }, modifier = morph(ctx.spec)) }

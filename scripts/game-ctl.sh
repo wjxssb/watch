@@ -105,13 +105,17 @@ case ${1:-} in
       return 2
     }
     end_them
-    # Not done (a scan failed, or something survived KILL): tried again for a while, never taken as the game being gone.
-    out=$?
-    for _ in $(seq 10); do [ $out -eq 2 ] || break; sleep 1; end_them >/dev/null; out=$?; done
     # Until that launch can no longer produce a process; never past a newer launch replacing its claim.
     while [ "$(date +%s)" -lt "$until" ]; do
       [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" != "$token" ] && break
       sleep 1; end_them >/dev/null
+    done
+    # The outcome, from the end only: done when a scan works and finds nothing of the game (whatever happened on the
+    # way); else ended again and looked at again for 10 s, and if still not, not done.
+    out=2
+    for _ in $(seq 10); do
+      left=$(of_game "$want") && [ -z "$left" ] && { out=0; break; }
+      end_them >/dev/null; sleep 1
     done
     exec 9>"$lock"
     if flock -w 5 9; then

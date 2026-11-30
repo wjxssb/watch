@@ -223,6 +223,18 @@ async function runningGame(): Promise<string> {
 const CLOSE_PY = join(import.meta.dir, "../../scripts/sunshine-close.py")
 const GAME_SHOWN = join(import.meta.dir, "../../scripts/game-shown.py")
 const PROGRAM_QUIT = join(import.meta.dir, "../../scripts/program-quit.sh")
+/** The Sunshine app whose game a launcher is still preparing (a process of it, not yet its own program), "" none:
+ * also one started in Steam or Nexus itself, so the watch shows it and can quit it. */
+async function preparingApp(): Promise<string> {
+  try {
+    const apps = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/apps.json"), "utf8")).apps ?? []
+    for (const a of apps) {
+      const id = gameIdentity(String(a.name ?? ""))
+      if (id && (await run([GAME_CTL, "pids", id], 4000)).out.trim() !== "") return String(a.name)
+    }
+  } catch {}
+  return ""
+}
 /** The Sunshine app whose game is running on the PC now ("" none). */
 async function gameApp(): Promise<string> {
   try {
@@ -293,6 +305,8 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     const [sunshine, gpu, hosts, seen] = await Promise.all([sunshineState(), gpuMode(polling), lanAddresses(), runningGameKnown()])
     const game = seen.game
     const app = game ? await gameApp() : ""
+    // Not up, but a launcher preparing one of the apps' games: named, so the watch can show and quit it.
+    const preparing = app ? "" : await preparingApp()
     // A launch still starting on the PC (game-launch.sh's claim, fresh for 150 s): its game is not up yet.
     let launching = ""
     // launchRecent: a launch began less than 150 s ago and its game has not come up yet. claimKnown: the claim was read, or is known to be absent.
@@ -330,7 +344,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       const [who, at] = readFileSync(join(ALLOW_DIR, "game-quit-failed"), "utf8").split("\n")
       if (Date.now() / 1000 - Number(at) < 600) quitFailed = who.slice(0, 200)
     } catch {}
-    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, launchRecent, claimKnown, cancelling, shown, quitFailed })
+    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, launchRecent, claimKnown, cancelling, shown, quitFailed, preparing })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)
