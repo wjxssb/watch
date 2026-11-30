@@ -635,8 +635,7 @@ fun WorkbenchScreen(sessionId: String?) {
     // A game still running on the PC (left with 离开): listed like a window, so it can be gone back to or quit.
     var pcGame by remember { mutableStateOf("") }
     var pcClosing by remember { mutableStateOf("") }      // a quit still at work on the PC (may wait out a launch)
-    // Games being quit: hidden for a while; one that is still running after that comes back (and says so).
-    var quitting by remember { mutableStateOf(mapOf<String, Long>()) }
+    // Games being quit (kept for the app, not this screen: the confirmation screen comes and goes in between).
     LaunchedEffect(Unit) {
         while (isActive) {
             runCatching { app.api.get("/watch/game").obj }.getOrNull()?.let { g ->
@@ -649,11 +648,12 @@ fun WorkbenchScreen(sessionId: String?) {
     // A game quit that has not worked after 45 s (still running): its row comes back and says so.
     // A game being quit: hidden at first, then shown as closing while the PC's quit is at work (a launch still starting
     // is waited out); once that is done and the game is still there, its row comes back and says so.
-    LaunchedEffect(quitting) {
-        val (name, at) = quitting.entries.minByOrNull { it.value }?.toPair() ?: return@LaunchedEffect
+    LaunchedEffect(GameQuits.asked.toMap()) {
+        val (name, at) = GameQuits.asked.entries.minByOrNull { it.value }?.toPair() ?: return@LaunchedEffect
         delay((15_000 - (android.os.SystemClock.uptimeMillis() - at)).coerceAtLeast(0))
         while (pcClosing == name) delay(2000)
-        quitting = quitting - name
+        delay(2500)                                            // a fresh look at the PC after the quit ended
+        GameQuits.asked.remove(name)
         if (pcGame == name) store.toast("$name 还在运行：没能关掉，可以再试一次")
     }
     ListScreen { ctx ->
@@ -679,18 +679,18 @@ fun WorkbenchScreen(sessionId: String?) {
                 Spacer(Modifier.width(9.dp))
                 Text("正在关闭 $pcClosing", style = T.t.small, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-        } else if (pcGame.isNotEmpty() && pcGame !in quitting) item(key = "pc-game") {
+        } else if (pcGame.isNotEmpty() && pcGame !in GameQuits.asked) item(key = "pc-game") {
             val g = GameHub.games.firstOrNull { it.appName == pcGame }
             val poster = g?.let { GameHub.posters[it.appId] }
             SwipeRow(label = "退出", icon = Ic.Power, modifier = morph(ctx.spec), onAction = {
                 val name = pcGame                 // the game confirmed is the one asked about, whatever changes meanwhile
                 nav.go("quitConfirm", QuitAsk(name, game = true) {
-                    quitting = quitting + (name to android.os.SystemClock.uptimeMillis())
+                    GameQuits.asked[name] = android.os.SystemClock.uptimeMillis()
                     store.act("退出游戏") {
                         try {
                             app.api.post("/watch/game/stop", jsonOf("app" to name)); store.toast("正在关闭 $name")
                         } catch (e: Exception) {
-                            quitting = quitting - name
+                            GameQuits.asked.remove(name)
                             throw e
                         }
                     }
@@ -771,6 +771,9 @@ fun WorkbenchScreen(sessionId: String?) {
         }
     }
 }
+
+/** Game quits asked from 工作台 (name -> when): the app's, so a 工作台 made anew still follows them. */
+object GameQuits { val asked = androidx.compose.runtime.mutableStateMapOf<String, Long>() }
 
 class QuitAsk(val name: String, val game: Boolean, val onYes: () -> Unit)
 
