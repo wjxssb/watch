@@ -6,7 +6,7 @@
 #   pids <game>    the process ids of that game's Windows side, one per line
 #   stop <game> [name] [token]   ends that game only (and cancels the launch of <name> still in its claim's life): <game> is steam:<appid> (every process Steam started for that app: the
 #                  SteamAppId in its environment) or nexus (the games under Nexus's games folder). Cancels
-#                  a game still starting to appear (as long as a launch claim lasts, 150 s), asks it to close (TERM), and after 15 s makes it (KILL), each time
+#                  a game still starting to appear (as long as a launch claim lasts, 150 s), asks it to close (TERM), and after 5 s makes it (KILL), each time
 #                  only processes that are still that game. Steam and the Nexus launcher stay. Prints what was ended.
 set -u
 HELPERS='xalia.exe|services.exe|winedevice.exe|plugplay.exe|explorer.exe|rpcss.exe|svchost.exe|tabtip.exe|conhost.exe|steam.exe|start.exe|wineboot.exe|winemenubuilder.exe|steamwebhelper.exe|steamservice.exe|rundll32.exe|cmd.exe'
@@ -83,7 +83,8 @@ case ${1:-} in
       [ -n "$list" ] || return 1
       printf '%s\n' "$list" | cut -d' ' -f2- | sort -u
       printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -TERM 2>/dev/null
-      for _ in $(seq 30); do
+      # 5 s to close by itself (Wine's own helpers never answer TERM; a quit waited 15 s on them, 2026-11-30).
+      for _ in $(seq 10); do
         sleep 0.5
         [ -z "$(of_game "$want")" ] && return 0
       done
@@ -91,10 +92,14 @@ case ${1:-} in
       return 0
     }
     end_them
-    # Until that launch can no longer produce a process; never past a newer launch replacing its claim.
+    # Until that launch can no longer produce a process; never past a newer launch replacing its claim. A launcher
+    # shows its run for a game within seconds (Steam's reaper, Nexus's preparing step: both carry the game's id), so
+    # 30 s after the launch began with nothing of the game left, nothing more comes: done (it held new taps for 150 s).
+    start=$(( until - 150 ))
     while [ "$(date +%s)" -lt "$until" ]; do
       [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" != "$token" ] && break
       sleep 1; end_them >/dev/null
+      [ "$(date +%s)" -ge $(( start + 30 )) ] && [ -z "$(of_game "$want")" ] && break
     done
     exec 9>"$lock"
     if flock -w 5 9; then

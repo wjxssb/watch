@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # game-launch.sh <app name> <gpu-mode command> [args] — what Sunshine runs for a game that needs the NVIDIA cards:
 #   game-launch.sh "GTA V" game steam://rungameid/3240220     (Steam)
-#   game-launch.sh "Forza Horizon 6" nexus                    (the Nexus launcher; Play is pressed there)
+#   game-launch.sh "Forza Horizon 6" nexus                    (Nexus starts that game itself: --launch-game <its id>,
+#                                                              from Nexus's own shortcut for the game of that name)
 # The cards hold the local models until the wearer confirms on the watch: the game starts at once only when they are
 # already given to games; otherwise only with the watch's confirmation for this very app, sent at most 60 s ago (the
 # gateway's /watch/game/allow). The confirmation is claimed by an atomic rename, so one launch at most uses it.
@@ -10,6 +11,19 @@ set -u
 name=${1:?app name}; how=${2:?gpu-mode command}; shift 2
 case $how in game|nexus) ;; *) echo "game-launch.sh: $how?" >&2; exit 2 ;; esac
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+# A Nexus game is started by Nexus itself, straight into the game (2026-11-30: opening the launcher alone left its page
+# with the game's Play button on the screen and nothing started). Its id and Nexus profile come from the shortcut Nexus
+# made for it; no such game in Nexus: nothing is opened.
+if [ "$how" = nexus ] && [ $# -eq 0 ]; then
+  found=$(/usr/bin/python3 -I "$(dirname "$0")/game-procs.py" nexus-game "$name") || found=""
+  gid=${found%% *}; profile=${found#* }
+  if [ -z "$found" ] || [ -z "$gid" ] || [ -z "$profile" ]; then
+    notify-send -a opencode-watch "游戏没有启动" "Nexus 里找不到 $name" 2>/dev/null
+    ( /usr/bin/python3 -I "$(dirname "$0")/sunshine-close.py" ) >/dev/null 2>&1 &
+    exit 1
+  fi
+  set -- --nexus-profile "$profile" --launch-game "$gid"
+fi
 # One game at a time on the PC: a Windows game (Proton, Wine, Nexus's games) already running means this one would run
 # beside it (Sunshine's quit ends only a launcher, never the game it started). game-ctl.sh knows what counts.
 running_game() { "$(dirname "$0")/game-ctl.sh" running; }

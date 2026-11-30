@@ -760,7 +760,8 @@ fun WorkbenchScreen(sessionId: String?) {
                                 val r = app.api.post("/watch/program/quit", jsonOf("card" to id))
                                 store.toast(when {
                                     r["program"].bool -> "已退出 ${cardName(c)}"
-                                    r["agent"].bool -> "已关闭 ${cardName(c)}"        // closed; whether its program ended was not said
+                                    r["agent"].bool && r["running"].bool -> "窗口已关；${cardName(c)} 还在运行"
+                                    r["agent"].bool -> "已关闭 ${cardName(c)}"
                                     else -> "窗口已关；${cardName(c)} 的程序在电脑上没找到"
                                 })
                             } catch (e: Exception) {

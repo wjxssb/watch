@@ -435,8 +435,11 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     if (card.owner !== "user" && card.source !== "panel") {
       try {
         const r = (await feedCall({ op: "close", card: cardId, force: true }, 15000)).reply
-        // The program counts as ended only when agent-screens says so (ended: true); else only the card is known closed.
-        return r?.closed ? json({ ok: true, card: true, program: r?.ended === true, agent: true }) : json({ error: "still_open" }, 500)
+        // agent-screens 0.9.14 (2026-11-30): {closed, ended}; ended: its program no longer runs; false: the window closed
+        // but its program runs on (not one an agent started). NO_CARD: gone already, so closed. Ended only when it says so.
+        if (r?.ok === false && r?.code === "NO_CARD") return json({ ok: true, card: true, program: false, agent: true, running: false })
+        return r?.closed ? json({ ok: true, card: true, program: r?.ended === true, agent: true, running: r?.ended === false })
+          : json({ error: r?.code === "NOT_ENDABLE" ? "not_endable" : "still_open" }, 500)
       } catch { return json({ error: "close_failed" }, 502) }
     }
     // A web page is a page, not the browser: it is closed, the user's browser stays.
