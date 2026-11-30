@@ -18,6 +18,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.animateFloat
@@ -102,6 +104,14 @@ fun StatusDot(conn: Conn, size: androidx.compose.ui.unit.Dp = 7.dp) {
     Box(Modifier.size(size).graphicsLayer { alpha = pulse }.clip(CircleShape).background(when (conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.yellow; else -> T.c.red }))
 }
 
+/**
+ * One conversation, readable at a glance (the user, 2026-11-30: the list was dense small words, thin, nothing said
+ * what each was about). Three things only:
+ *  - a big round mark: what it is about, as an icon from its title (a controller, a wrench, a globe …), else the
+ *    project's first letter; its colour is the project's, so one project's conversations look alike;
+ *  - the title, larger and bold, up to two lines; no folder path;
+ *  - one short mark on the right: waiting for you (shield), running (dots), failed (red dot), else how long ago.
+ */
 @Composable
 fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
     val store = LocalApp.current.store
@@ -109,27 +119,98 @@ fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val pending = store.pendingFor(s.id)
     val busy = store.busy.containsKey(s.id)
+    val title = s.title.trim().ifEmpty { "新会话" }
+    val project = projectName(s.directory)
+    val tint = projectColor(project)
+    val topic = topicIcon(title)
+    val ago = shortAgo(s.updated)
+    val said = listOf(title, if (pending > 0) "等你确认" else if (busy) "运行中" else if (s.outcome == "failed") "失败" else relativeTime(s.updated), project)
+        .filter { it.isNotEmpty() }.joinToString("，")
     Row(
-        modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(22.dp)).background(T.c.surface).focusRing(RoundedCornerShape(22.dp))
-            .clickable { Haptics.tick(ctx); nav.go("session", s.id) }.padding(start = 10.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+        modifier.fillMaxWidth().heightIn(min = 58.dp).clip(RoundedCornerShape(28.dp)).background(T.c.surface).focusRing(RoundedCornerShape(28.dp))
+            .semantics(mergeDescendants = true) { contentDescription = said }
+            .clickable { Haptics.tick(ctx); nav.go("session", s.id) }.padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-            when {
-                pending > 0 -> Icon(Ic.Shield, null, Modifier.size(17.dp), tint = T.c.yellow)
-                busy -> Dots(modifier = Modifier.size(20.dp, 6.dp))
-                s.outcome == "failed" -> Box(Modifier.size(7.dp).clip(CircleShape).background(T.c.red))
-                else -> Box(Modifier.size(7.dp).clip(CircleShape).background(T.c.line))
-            }
+        Box(Modifier.size(38.dp).clip(CircleShape).background(tint.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
+            if (topic != null) Icon(topic, null, Modifier.size(20.dp), tint = tint)
+            else Text(project.firstOrNull()?.uppercase() ?: "·", style = T.t.body.copy(fontWeight = FontWeight.Bold), color = tint, maxLines = 1)
         }
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text(s.title.ifEmpty { "新会话" }, style = T.t.body.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val meta = listOf(
-                if (pending > 0) "等你确认" else if (busy) "运行中" else relativeTime(s.updated),
-                shortPath(s.directory).takeIf { it.trim() != "~" }.orEmpty(),
-            ).filter { it.isNotEmpty() }.joinToString(" · ")
-            Text(meta, style = T.t.tiny, color = if (pending > 0) T.c.yellow else T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.width(10.dp))
+        Text(title, style = T.t.body.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(6.dp))
+        Box(Modifier.heightIn(min = 16.dp), contentAlignment = Alignment.Center) {
+            when {
+                pending > 0 -> Icon(Ic.Shield, null, Modifier.size(16.dp), tint = T.c.yellow)
+                busy -> Dots(modifier = Modifier.size(20.dp, 6.dp))
+                s.outcome == "failed" -> Box(Modifier.size(8.dp).clip(CircleShape).background(T.c.red))
+                else -> Text(ago, style = T.t.tiny, color = T.c.faint, maxLines = 1)
+            }
         }
     }
 }
+
+/** The project a conversation belongs to: its folder's name ("" for the home folder itself). */
+internal fun projectName(dir: String): String {
+    val p = dir.trimEnd('/').replace(Regex("^/home/[^/]+"), "")
+    if (p.isEmpty()) return ""
+    // Work packages and worktrees are named after what they are for; the project is the folder above them.
+    val parts = p.split('/').filter { it.isNotEmpty() }
+    val i = parts.indexOfFirst { it == "work" || it == "opencode-watch-wt" || it.endsWith("-wt") }
+    return (if (i > 0) parts[i - 1] else parts.firstOrNull() ?: "").ifEmpty { parts.lastOrNull() ?: "" }
+}
+
+/** A steady colour per project (the same project always the same). */
+@Composable
+internal fun projectColor(project: String): androidx.compose.ui.graphics.Color {
+    val c = T.c
+    val hues = listOf(c.blue, c.purple, c.green, c.yellow, c.cyan, c.red, c.accent)
+    if (project.isEmpty()) return c.muted
+    return hues[(project.hashCode() and 0x7fffffff) % hues.size]
+}
+
+/** What a conversation is about, as an icon, from words in its title (Chinese or English); null when nothing fits. */
+internal fun topicIcon(title: String): androidx.compose.ui.graphics.vector.ImageVector? {
+    val t = title.lowercase()
+    return TOPICS.firstOrNull { it.first.containsMatchIn(t) }?.second
+}
+
+private val TOPICS: List<Pair<Regex, androidx.compose.ui.graphics.vector.ImageVector>> = listOf(
+    Regex("手柄|游戏|gta|game|steam|controller|gamepad|xbox|sunshine|moonlight") to Ic.Gamepad,
+    Regex("手表|watch|wear") to Ic.Clock,
+    Regex("bug|修复|报错|错误|fix|crash|崩溃|卡住|卡死") to Ic.Wrench,
+    Regex("review|审查|审核|codex") to Ic.Eye,
+    Regex("视频|video|播放|音频|audio|声音") to Ic.Play,
+    Regex("图片|图像|image|截图|screenshot|视觉|vision|blender|gimp|渲染|render") to Ic.Image,
+    Regex("网页|浏览器|browser|chrome|web|网站|下载") to Ic.Globe,
+    Regex("记忆|memory|hindsight") to Ic.Book,
+    Regex("\\bui\\b|界面|设计|design|侧栏|panel|布局|样式") to Ic.Sliders,
+    Regex("git|github|pr\\b|merge|分支|branch|snapshot|快照") to Ic.Branch,
+    Regex("测试|\\btests?\\b|qualif") to Ic.Check,
+    Regex("模型|model|gpu|显卡|vllm|qwen|glm|bonsai") to Ic.Model,
+    Regex("终端|terminal|shell|ssh|命令") to Ic.Terminal,
+    Regex("文件|file|pdf|word|ppt|文档|doc|报告|report") to Ic.File,
+    Regex("考试|作业|课程|homework|exam|cs\\d|ece|math|m116") to Ic.Book,
+    Regex("安全|security|权限|sandbox|沙箱") to Ic.Shield,
+    Regex("上线|部署|deploy|release|发布|go.?live") to Ic.Bolt,
+    Regex("数据|chart|图表|统计|性能|perf") to Ic.Chart,
+)
+
+/** How long ago, in two or three characters: 刚刚, 5分, 3时, 昨天, 4天, 11/27. */
+internal fun shortAgo(ms: Long, now: Long = System.currentTimeMillis()): String {
+    if (ms <= 0) return ""
+    val s = (now - ms) / 1000
+    val days = java.util.concurrent.TimeUnit.MILLISECONDS.toDays(startOfDay(now) - startOfDay(ms))
+    return when {
+        s < 60 -> "刚刚"
+        s < 3600 -> "${s / 60}分"
+        days == 0L -> "${s / 3600}时"
+        days == 1L -> "昨天"
+        days < 7 -> "${days}天"
+        else -> java.text.SimpleDateFormat("M/d", java.util.Locale.CHINA).format(java.util.Date(ms))
+    }
+}
+
+private fun startOfDay(ms: Long): Long = java.util.Calendar.getInstance().apply {
+    timeInMillis = ms; set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+}.timeInMillis
