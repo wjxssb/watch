@@ -334,6 +334,39 @@ async function waitForWeb() {
 let switching: Promise<unknown> | null = null
 
 /** Routes under /watch/game; null when the path is not one of them. The caller has checked the device already. */
+/**
+ * Kept in line while nobody asks (the user, 2026-11-30: after a game the watch started, the cards must go back to the
+ * local models even when the game is quit on the PC with the watch away). Every 10 s the record file is read (no scan);
+ * only while a game is going or a hand-back is owed is the record brought in line with what runs (game-state.py get),
+ * and an owed hand-back tried again once a minute (game-ctl.sh to-models: it refuses by itself while a game runs or
+ * starts), for 30 minutes at most.
+ */
+let handbackTried = 0
+async function keepInLine() {
+  let st: Json
+  try { st = JSON.parse(readFileSync(join(ALLOW_DIR, "game-state.json"), "utf8")) } catch { return }
+  const going = ["launching", "preparing", "running", "quitting", "quit_failed"].includes(st.phase)
+  if (!going && st.handback !== "pending") return
+  const now = (await run(["/usr/bin/python3", "-I", GAME_STATE, "get"], 8000)).out
+  let rec: Json = {}
+  try { rec = JSON.parse(now) } catch {}
+  if (rec.handback !== "pending" || switching) return
+  if (Date.now() / 1000 - Number(rec.handback_since || 0) > 1800) {
+    await run(["/usr/bin/python3", "-I", GAME_STATE, "handback", "clear"], 3000)      // given up: the chip shows the mode
+    return
+  }
+  if (Date.now() - handbackTried < 60_000) return
+  handbackTried = Date.now()
+  gpuSeen = null
+  switching = run([GAME_CTL, "to-models"], 300_000).finally(() => { switching = null; gpuSeen = null })
+}
+let keeping = false
+setInterval(() => {
+  if (keeping) return
+  keeping = true
+  keepInLine().catch(() => {}).finally(() => { keeping = false })
+}, 10_000).unref?.()
+
 export async function gameRoute(path: string, req: Request, stateDir: string, address: string): Promise<Response | null> {
   // The record alone (4 s at most), for the loading screen: never held up by the slower checks of /watch/game.
   if (path === "/watch/game/state" && req.method === "GET") return json({ state: await gameState() })
@@ -582,7 +615,13 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       const check = await run([GAME_CTL, "to-models", "check"], 8000)
       if (check.code !== 0) return json({ error: "busy", message: check.out.trim() || "现在不能切回本地模型" }, 409)
     }
-    const cmd = mode === "game" ? [GPU_MODE, "game"] : [GAME_CTL, "to-models"]
+    // Games wanted now: a hand-back still owed is no longer wanted; and never while a hand-back is under way (the lock
+    // held by flock itself, -o: never passed on to Steam, which would keep it for as long as it stays open).
+    if (mode === "game") {
+      if ((await run(["flock", "-n", join(ALLOW_DIR, "gpu-switch.lock"), "true"], 3000)).code !== 0) return json({ error: "busy", message: "显卡正在切回本地模型" }, 409)
+      await run(["/usr/bin/python3", "-I", GAME_STATE, "handback", "clear"], 3000)
+    }
+    const cmd = mode === "game" ? ["flock", "-n", "-o", join(ALLOW_DIR, "gpu-switch.lock"), GPU_MODE, "game"] : [GAME_CTL, "to-models"]
     gpuSeen = null
     switching = run(cmd, 300_000).finally(() => { switching = null; gpuSeen = null })
     return json({ ok: true, mode }, 202)

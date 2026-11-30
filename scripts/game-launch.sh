@@ -39,13 +39,17 @@ running_game() { "$(dirname "$0")/game-ctl.sh" running; }
 refuse() {
   [ -n "${1:-}" ] && notify-send -a opencode-watch "游戏没有启动" "$1" 2>/dev/null
   state refused "$name" pc "${1:-没有启动：电脑正忙，稍后再试}"
-  ( exec 9>&-; sleep 3; /usr/bin/python3 -I "$(dirname "$0")/sunshine-close.py" ) >/dev/null 2>&1 &
+  ( exec 9>&- 6>&-; sleep 3; /usr/bin/python3 -I "$(dirname "$0")/sunshine-close.py" ) >/dev/null 2>&1 &
   exit 1
 }
 # A game being started holds the PC for a while (until its own process is up, which the check above then sees): a
 # second launch meanwhile (Sunshine ended the first one's launcher) is refused too. Check and claim under one lock.
 mkdir -p "$RUN/opencode-watch"
 RES=$RUN/opencode-watch/game-launching
+# Not while the cards are being handed back to the local models (game-ctl.sh to-models holds this lock through it);
+# held until this launch's claim is written, so a hand-back that starts after sees it and leaves the cards alone.
+exec 6>"$RUN/opencode-watch/gpu-switch.lock"
+flock -n 6 || refuse "显卡正在切回本地模型：等一会儿再开 $name"
 exec 9>"$RUN/opencode-watch/game-launch.lock"
 flock -w 5 9 || refuse ""
 mine=""
@@ -115,7 +119,7 @@ mine="$$-$(date +%s%N)"
 # so a quit can tell when this launch can no longer start anything.
 printf '%s\n%s\n\n%s\n%s\n' "$name" "$mine" "$(up)" "$$:$(awk '{sub(/.*\) /,""); print $20}' /proc/$$/stat)" > "$RES"
 state launching "$name" watch "手表点了 $name"
-exec 9>&-                # the claim is the file; the lock was only for checking and claiming at once
+exec 9>&- 6>&-                # the claim is the file; the lock was only for checking and claiming at once
 ALLOW=$RUN/opencode-watch/game-allow
 GPU=$HOME/.local/bin/gpu-mode
 mode=$("$GPU" status 2>/dev/null | sed -n 's/^模式:[[:space:]]*//p' | head -1)

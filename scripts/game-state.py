@@ -83,9 +83,15 @@ def event(st, phase, app, by, why, current=True, cause='', stuck='', new_run=Fal
             st['gen'] = int(st.get('gen', 0)) + 1
             st.pop('run_ids', None)       # a new run collects its own launcher processes
             st['run_by'] = by             # who started this run (the watch's launch, or the PC itself)
-        if phase == 'ended' and st.get('run_by') == 'watch' and st.get('phase') in ('running', 'preparing', 'quitting', 'quit_failed'):
-            # A game the watch started is over (quit in the game, or closed on the PC): the NVIDIA cards go back to the
-            # local models once the record is saved (game-ctl.sh to-models refuses while any game runs or starts).
+        if phase == 'launching':
+            st.pop('handback', None)      # games wanted again: no hand-back to the models any more
+        if phase == 'ended' and st.get('run_by') == 'watch' and \
+                st.get('phase') in ('launching', 'running', 'preparing', 'quitting', 'quit_failed'):
+            # A game the watch started is over (quit in the game, closed on the PC, or a launch that never got going):
+            # the NVIDIA cards go back to the local models. Kept as owed until done (the gateway tries again while
+            # anything refuses it for now: a game starting, a scan that failed, the switch busy), tried at once too.
+            st['handback'] = 'pending'
+            st['handback_since'] = now
             AFTER.append('to-models')
         # Durations on the monotonic clock (a PC clock set back never freezes them); the wall clock only to show.
         st.update(phase=phase, app=app, by=by, why=why, since=now, since_mono=time.monotonic(), cause=cause)
@@ -383,6 +389,19 @@ def main(argv):
             return 3
         sys.stdout.write(' '.join(sorted(runs)))
         return 0 if known else 3
+    if argv[:1] == ['handback'] and len(argv) == 2 and argv[1] in ('pending', 'clear'):
+        # The hand-back of the NVIDIA cards to the local models: owed (pending), or settled / no longer wanted (clear).
+        with open(LOCK, 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            st = load()
+            if argv[1] == 'pending':
+                st['handback'] = 'pending'; st['handback_since'] = time.time()
+            elif st.pop('handback', None) is None:
+                return 0
+            else:
+                st.pop('handback_since', None)
+            save(st)
+        return 0
     if argv[:1] == ['new-run'] and len(argv) == 2:
         # A quit found its game closed and opened again on the PC meanwhile: the record moves to a new run at once (a
         # stop still on its way for the old one is then refused), before the next look fills in the rest.

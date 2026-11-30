@@ -106,6 +106,8 @@ object GameHub {
     /** A PIN to type in Sunshine's web page (only when the gateway cannot enter it there). */
     var pin by mutableStateOf("")
     var gpu by mutableStateOf("")
+    /** The PC still owes the cards back to the local models (after a game the watch started): shown as under way. */
+    var handback by mutableStateOf(false)
     /** Apps that take the NVIDIA cards; null when the PC could not say (then every game asks first). */
     var gpuApps by mutableStateOf<Set<String>?>(null)
     var httpsPort = 47984
@@ -124,6 +126,7 @@ object GameHub {
                 s = store.api.get("/watch/game").obj
             }
             gpu = s["gpu"].text
+            handback = (s["state"] as? JsonObject)?.get("handback")?.text == "pending"
             gpuApps = (s["gpuApps"] as? JsonArray)?.map { it.text }?.toSet()
             httpsPort = s["httpsPort"].long.toInt().takeIf { it > 0 } ?: 47984
             val client = GameClient(app)
@@ -162,7 +165,10 @@ object GameHub {
         }
     }
 
-    suspend fun gpuNow(app: App): String = runCatching { app.store.api.get("/watch/game").obj["gpu"].text }.getOrDefault("").also { if (it.isNotEmpty()) gpu = it }
+    suspend fun gpuNow(app: App): String = runCatching { app.store.api.get("/watch/game").obj }.getOrNull()?.let { s ->
+        handback = (s["state"] as? JsonObject)?.get("handback")?.text == "pending"
+        s["gpu"].text.also { if (it.isNotEmpty()) gpu = it }
+    } ?: ""
 }
 
 /**
@@ -234,11 +240,13 @@ fun AppsScreen(sessionId: String) {
                 gpuSwitching = true
                 store.toast(if (to == "model") "正在切回本地模型（1–3 分钟）" else "正在把显卡给游戏")
                 // Followed until the PC says it is done (3 minutes at most: then the chip shows what the PC says).
+                var reached = false
                 for (i in 0 until 90) {
                     kotlinx.coroutines.delay(2000)
-                    val now = GameHub.gpuNow(app)
-                    if (now == to) break
+                    if (GameHub.gpuNow(app) == to) { reached = true; break }
                 }
+                // Not there after 3 minutes: said, never left looking as if it were still on its way.
+                if (!reached) store.toast(if (to == "model") "还没切回本地模型：Steam 或 Nexus 可能还开着" else "显卡还没给游戏")
             } catch (e: io.ocwatch.app.net.ApiException) {
                 store.toast(e.message ?: "现在不能切换")
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -338,8 +346,10 @@ fun AppsScreen(sessionId: String) {
                     if (GameHub.gpu in listOf("model", "game", "switching")) {
                         val forGames = GameHub.gpu == "game"
                         Box(Modifier.size(30.dp).clip(CircleShape).background(if (gpuArmed) T.c.yellow.copy(alpha = 0.25f) else T.c.surface).focusRing(CircleShape)
-                            .combinedClickable(onClick = { if (!gpuSwitching && GameHub.gpu != "switching") switchGpu() }), contentAlignment = Alignment.Center) {
-                            if (gpuSwitching || GameHub.gpu == "switching") Dots(modifier = Modifier.size(18.dp, 5.dp))
+                            .combinedClickable(onClick = {
+                    if (GameHub.handback && GameHub.gpu == "game") store.toast("正在切回本地模型") else if (!gpuSwitching && GameHub.gpu != "switching") switchGpu()
+                }), contentAlignment = Alignment.Center) {
+                            if (gpuSwitching || GameHub.gpu == "switching" || (GameHub.handback && GameHub.gpu == "game")) Dots(modifier = Modifier.size(18.dp, 5.dp))
                             else Icon(if (forGames) Ic.Gamepad else Ic.Model, if (forGames) "显卡给了游戏：点两下切回本地模型" else "显卡给了本地模型：点两下给游戏",
                                 Modifier.size(16.dp), tint = if (forGames) T.c.purple else T.c.green)
                         }

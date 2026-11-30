@@ -5,7 +5,10 @@ set -u
 here=$(cd "$(dirname "$0")/../scripts" && pwd)
 home=$(mktemp -d); pids=()
 trap 'kill "${pids[@]}" 2>/dev/null; rm -rf "$home"' EXIT
-export HOME=$home XDG_CONFIG_HOME=$home/.config XDG_RUNTIME_DIR=$home/run
+export HOME=$home XDG_CONFIG_HOME=$home/.config XDG_RUNTIME_DIR=$home/run XDG_STATE_HOME=$home/.local/state
+# Never the desktop's session bus (no notification pops up on the PC) and never the real Sunshine (its login is under
+# the scratch home, so sunshine-close.py finds none).
+unset DBUS_SESSION_BUS_ADDRESS
 mkdir -p "$home/.local/share/applications" "$home/.config/xodus-nexus/shortcuts" "$home/.config/sunshine" "$home/run"
 printf '#!/bin/sh\nexec x --nexus-profile %s --launch-game "$@"\n' "'$home/.config/xodus-nexus'" > "$home/.config/xodus-nexus/shortcuts/launch-game"
 printf '[Desktop Entry]\nName=Race Game\nExec=/bin/sh "%s" "aaa111"\nX-Xodus-Nexus-Game=aaa111\n' "$home/.config/xodus-nexus/shortcuts/launch-game" \
@@ -247,4 +250,17 @@ spawn SteamAppId=4242 'C:\city\city.exe'; c10=${pids[-1]}; : > "$home/gpu-calls"
 check "a game started on the PC itself" "$(field phase by)" "running pc"
 kill "$c10"; sleep 0.3; get >/dev/null; sleep 5.2; get >/dev/null; sleep 2
 check "…ended on the PC: the cards are left as they are" "$(grep -c '^model' "$home/gpu-calls")" "0"
+# The hand-back is owed until done: kept in the record, cleared by a new launch, settled once the cards are back.
+check "an owed hand-back is kept in the record" "$(field handback)" "pending"
+set_ launching "Race Game" watch "手表点了 Race Game"
+check "…a new launch means games again: no longer owed" "$(get | /usr/bin/python3 -I -c "import json,sys; print(json.load(sys.stdin).get('handback'))")" "None"
+/usr/bin/python3 -I "$here/game-state.py" handback pending; rm -f "$home/run/gpu-mode.gaming"
+printf '#!/bin/sh\n[ "$1" = status ] && echo "模式:      模型"\nexit 0\n' > "$home/.local/bin/gpu-mode"
+"$here/game-ctl.sh" to-models
+check "…and settled once the cards are with the models" "$(get | /usr/bin/python3 -I -c "import json,sys; print(json.load(sys.stdin).get('handback'))")" "None"
+# A launch while a hand-back holds the switch: refused, said why.
+exec 5>"$home/run/opencode-watch/gpu-switch.lock"; flock -n 5
+OCW_NEXUS_LAUNCHER_PATTERN="^$home/never( |\$)" "$here/game-launch.sh" "City Game" game steam://rungameid/4242 >/dev/null 2>&1
+check "a launch during a hand-back is refused" "$(field phase why)" "refused 显卡正在切回本地模型：等一会儿再开 City Game"
+exec 5>&-
 exit $fail

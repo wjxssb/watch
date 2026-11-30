@@ -79,10 +79,16 @@ case ${1:-} in
     # model never came back. Games and the models are switched on the watch, either way, at any time.
     GPU=$HOME/.local/bin/gpu-mode
     [ -x "$GPU" ] || { echo "没有 gpu-mode"; exit 3; }
-    [ -e "$RUN/gpu-mode.gaming" ] || [ "$("$GPU" status 2>/dev/null | sed -n 's/^模式:[[:space:]]*//p' | head -1 | grep -c 游戏)" -gt 0 ] || exit 0
     mkdir -p "$RUN/opencode-watch"
+    # One switch at a time, and no launch while it is under way: game-launch.sh takes this lock while it checks and
+    # claims; this one holds it through the whole hand-back (until gpu-mode model is done).
     exec 7>"$RUN/opencode-watch/gpu-switch.lock"
     flock -n 7 || { echo "正在切换显卡"; exit 3; }
+    if ! [ -e "$RUN/gpu-mode.gaming" ] && [ "$("$GPU" status 2>/dev/null | sed -n 's/^模式:[[:space:]]*//p' | head -1 | grep -c 游戏)" -eq 0 ]; then
+      # The cards are with the models already: a hand-back still owed is settled.
+      [ "${2:-}" = check ] || /usr/bin/python3 -I "$HERE/game-state.py" handback clear >/dev/null 2>&1
+      exit 0
+    fi
     busy() {
       local claim=$RUN/opencode-watch/game-launching c
       if [ -f "$claim" ]; then
@@ -107,7 +113,8 @@ case ${1:-} in
       signal_ids KILL $ids
     fi
     busy && exit 3          # (a game tapped meanwhile: it keeps the cards)
-    exec "$GPU" model
+    # Held here until gpu-mode is done, never passed on (Steam's shutdown helper and the services would keep it).
+    "$GPU" model 7>&-
     ;;
   stop)
     want=${2:-}; name=${3:-}; admitted=${4:--}       # the token of the launch there when the quit was confirmed (- none)
@@ -420,7 +427,10 @@ case ${1:-} in
     if [ $out -eq 2 ]; then exit 5; fi
     # A quit from the watch (it names its run) that closed its game: the cards go back to the local models (it refuses
     # by itself while another game runs or starts).
-    [ -n "$run_gen" ] && setsid -f "$0" to-models >/dev/null 2>&1 < /dev/null
+    if [ -n "$run_gen" ]; then
+      /usr/bin/python3 -I "$HERE/game-state.py" handback pending >/dev/null 2>&1      # owed until done (retried)
+      setsid -f "$0" to-models >/dev/null 2>&1 < /dev/null
+    fi
     exit 0
     ;;
   *) echo "usage: game-ctl.sh running | has|stop steam:<appid>|nexus" >&2; exit 2 ;;
