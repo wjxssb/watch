@@ -85,6 +85,17 @@ import kotlinx.serialization.json.JsonPrimitive
 
 // ---------------------------------------------------------------- row model
 
+/** What a row's height depends on: when it changes, a height measured before no longer holds. */
+private fun rowVersion(r: TRow, open: Boolean): Any = when (r) {
+    is TRow.User -> r.msg.parts.sumOf { it.text.length }
+    is TRow.Block -> r.block
+    is TRow.Say -> r.part.text.length
+    is TRow.Think -> listOf(open, r.part.text.length, r.part.done)
+    is TRow.Tools -> listOf(open, r.parts.map { it.status to it.content.size })
+    is TRow.Note -> r.msg.json
+    is TRow.Failure -> r.msg.json
+}
+
 sealed class TRow(val key: String) {
     class User(val msg: Msg) : TRow("u" + msg.id)
     class Say(val msg: Msg, val part: Part, i: Int) : TRow("t" + msg.id + i)
@@ -308,8 +319,17 @@ fun SessionScreen(sessionId: String) {
         // The rim shows one thing only: where the screen is in the whole conversation (context use is in 选项; that it
         // works shows at the end, by Stop; a question covers the screen).
         TopFade()
-        RimPosition(state, keys = remember(rows) { listOf<Any>("head") + rows.map { it.key } + "foot" }, gap = 7.dp, earlier = t.olderCursor != null)
         BottomFade()
+        // Each row with what makes its height (so a height measured once stops counting when that changes).
+        val rimRows by remember(t) {
+            derivedStateOf {
+                listOf<Pair<Any, Any>>("head" to listOf(t.olderCursor != null, t.loading, t.loaded, t.error)) +
+                    rows.map { r -> r.key to rowVersion(r, expanded.contains(r.key)) } +
+                    ("foot" to listOf(store.busy.containsKey(sessionId), t.queue, t.inbox.size))
+            }
+        }
+        // Over both fades: the rim is never dimmed at the top or the bottom of the dial.
+        RimPosition(state, keys = rimRows, gap = 7.dp, earlier = t.olderCursor != null)
         // Reply (or Stop while it works) appears when the wearer reaches the end, like the edge button did.
         FloatingAction(
             if (busy) "停止" else "回复", if (busy) Ic.Stop else Ic.Reply, visible = atEnd() && permission == null && form == null,

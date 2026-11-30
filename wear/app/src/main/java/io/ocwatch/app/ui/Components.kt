@@ -173,8 +173,8 @@ fun Bezel(
  * o'clock, drawn dashed, so the top of what is loaded never looks like the start of the conversation.
  */
 @Composable
-fun RimPosition(state: TransformingLazyColumnState, keys: List<Any>, gap: androidx.compose.ui.unit.Dp, earlier: Boolean = false, modifier: Modifier = Modifier) {
-    val heights = remember(state) { HashMap<Any, Int>() }
+fun RimPosition(state: TransformingLazyColumnState, keys: List<Pair<Any, Any>>, gap: androidx.compose.ui.unit.Dp, earlier: Boolean = false, modifier: Modifier = Modifier) {
+    val heights = remember(state) { HashMap<Any, Pair<Any, Int>>() }
     val gapPx = with(androidx.compose.ui.platform.LocalDensity.current) { gap.toPx() }
     val keysNow by androidx.compose.runtime.rememberUpdatedState(keys)
     val at by remember(state) { derivedStateOf { readSpan(state, keysNow, heights, gapPx) } }
@@ -203,18 +203,21 @@ fun RimPosition(state: TransformingLazyColumnState, keys: List<Any>, gap: androi
 /**
  * Where the screen is in the list: (start 0..1 of the free travel, share shown 0..1), or null when it all fits. Content
  * height = the list's padding + every row (measured ones by their key; the rest the average of the measured rows still
- * in the list) + the spacing between rows. [keys]: every row's key, in order (heights follow a row wherever it moves).
+ * in the list) + the spacing between rows. [keys]: every row's (key, version), in order: heights follow a row wherever it
+ * moves, and count only for the version measured (what changes a row's height changes its version).
  */
-private fun readSpan(state: TransformingLazyColumnState, keys: List<Any>, heights: HashMap<Any, Int>, gap: Float): Pair<Float, Float>? {
+private fun readSpan(state: TransformingLazyColumnState, keys: List<Pair<Any, Any>>, heights: HashMap<Any, Pair<Any, Int>>, gap: Float): Pair<Float, Float>? {
     val info = state.layoutInfo
     val items = info.visibleItems
     if (items.isEmpty() || keys.isEmpty() || (!state.canScrollBackward && !state.canScrollForward)) return null
-    for (it in items) if (it.measuredHeight > 0) heights[it.key] = it.measuredHeight
-    if (heights.size > keys.size * 2 + 16) heights.keys.retainAll(keys.toHashSet())     // rows gone from the list
-    var known = 0f; var n = 0
-    for (k in keys) heights[k]?.let { known += it; n++ }
-    val average = if (n > 0) known / n else 1f
-    fun h(i: Int) = heights[keys[i]]?.toFloat() ?: average
+    // A height holds for the row as it was measured: once its content changes (streaming, expanded) it is estimated again.
+    for (it in items) if (it.measuredHeight > 0 && it.index < keys.size && keys[it.index].first == it.key) heights[it.key] = keys[it.index].second to it.measuredHeight
+    if (heights.size > keys.size * 2 + 16) heights.keys.retainAll(keys.mapTo(HashSet()) { it.first })     // rows gone from the list
+    fun known(i: Int): Int? = heights[keys[i].first]?.takeIf { it.first == keys[i].second }?.second
+    var sum = 0f; var n = 0
+    for (i in keys.indices) known(i)?.let { sum += it; n++ }
+    val average = if (n > 0) sum / n else 1f
+    fun h(i: Int) = known(i)?.toFloat() ?: average
     val count = minOf(keys.size, info.totalItemsCount)
     var total = info.beforeContentPadding.toFloat() + info.afterContentPadding + gap * (count - 1).coerceAtLeast(0)
     for (i in 0 until count) total += h(i)
@@ -224,7 +227,9 @@ private fun readSpan(state: TransformingLazyColumnState, keys: List<Any>, height
     for (i in 0 until minOf(first.index, count)) y += h(i) + gap
     val scrolled = y - first.offset
     val view = info.viewportSize.height.toFloat()
-    val shown = (view / total.coerceAtLeast(1f)).coerceIn(0.01f, 1f)
+    // The list says it scrolls, so there is more than a screen, whatever the estimate (rows not measured yet).
+    total = maxOf(total, view * 1.1f, scrolled + view + if (state.canScrollForward) view * 0.1f else 0f)
+    val shown = (view / total).coerceIn(0.01f, 0.95f)
     val free = total - view
     val pos = when {
         !state.canScrollBackward -> 0f
