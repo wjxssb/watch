@@ -654,9 +654,11 @@ fun Modifier.turnToScroll(state: androidx.compose.foundation.gestures.Scrollable
                         last = a
                         sweep += d
                         val px = d / (2 * Math.PI).toFloat() * pxPerTurn
-                        state.dispatchRawDelta(px)
-                        recent.addLast(ch.uptimeMillis to px)
-                        while (recent.size > 1 && ch.uptimeMillis - recent.first().first > 90) recent.removeFirst()
+                        if (px != 0f) {         // only real movement counts for the fling (another finger's touch is none)
+                            state.dispatchRawDelta(px)
+                            recent.addLast(ch.uptimeMillis to px)
+                            while (recent.size > 1 && ch.uptimeMillis - recent.first().first > 90) recent.removeFirst()
+                        }
                         if (kotlin.math.abs(sweep) >= nextTick) { Haptics.tick(ctx); nextTick += tickAt }
                         arc = start to sweep
                     } else last = angleOf(ch.position)
