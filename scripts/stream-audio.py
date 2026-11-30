@@ -74,10 +74,11 @@ def set_target(node, target):
 
 
 def game_pids(ident):
+    """The game's process ids, and whether the scan was complete (False: not known; what it found is still given)."""
     if ident.startswith('pid:'):            # the tests: one process given by its id
-        return {int(ident[4:])}
-    out = subprocess.run([str(HERE / 'game-ctl.sh'), 'pids', ident], capture_output=True, text=True, timeout=10).stdout
-    return {int(p) for p in out.split() if p.isdigit()}
+        return {int(ident[4:])}, True
+    r = subprocess.run([str(HERE / 'game-ctl.sh'), 'pids', ident], capture_output=True, text=True, timeout=10)
+    return {int(p) for p in r.stdout.split() if p.isdigit()}, r.returncode == 0
 
 
 def default_sink():
@@ -307,7 +308,7 @@ def run():
             if copy:
                 copy.terminate()
                 copy = None
-            pids = game_pids(ident)
+            pids, complete = game_pids(ident)
             clients = {}
             for o in objects:
                 if o.get('type') == 'PipeWire:Interface:Client':
@@ -332,7 +333,8 @@ def run():
                     # Not taken (or not known: interrupted, timed out): the record stays; the restore, checked on a
                     # fresh graph, settles it either way (going back where it played is right whether or not it moved).
                     set_target(n['id'], SINK)
-                elif pid not in pids and key in moved:
+                elif pid not in pids and key in moved and complete:
+                    # (an incomplete scan is no proof a stream is not the game's: it stays where it is)
                     # Moved for another game (left over): it goes back where it played.
                     before = moved[key]
                     if set_target(n['id'], before if isinstance(before, str) and before and before != SINK else None):

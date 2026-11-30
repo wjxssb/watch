@@ -231,7 +231,8 @@ fun AppsScreen(sessionId: String) {
                 // Sunshine may still hold the session of a game that is gone (closed on the PC): that one gives way.
                 // Only a game really running there, or still starting, holds the PC.
                 val pc = runCatching { store.api.get("/watch/game").obj }.getOrNull()
-                val gameUp = pc == null || pc["game"].text.isNotEmpty() || pc["launching"].text.isNotEmpty()
+                // Up, launched from the watch, or still being prepared by its launcher (that one counts as running too).
+                val gameUp = pc == null || pc["game"].text.isNotEmpty() || pc["launching"].text.isNotEmpty() || pc["preparing"].text.isNotEmpty()
                 if (running != 0 && running != g.appId && gameUp && (other == null || (GameHub.gpuApps?.contains(other.appName) ?: true))) {
                     store.toast("电脑上还开着 ${other?.appName ?: "一个游戏"}：点它继续玩，或在电脑上关掉它再开 ${g.appName}")
                     armed = null
