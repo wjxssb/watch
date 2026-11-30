@@ -167,6 +167,14 @@ def launcher_alive():
 GONE_AFTER = 5               # s with nothing of a game seen before it counts as ended (a launcher may hand over)
 
 
+def present(st, seen):
+    """Whether anything of the record's game (its program, or its launcher preparing it) was seen just now; None when
+    what runs could not be told."""
+    if seen is None or not seen[2]:
+        return None
+    return bool(st.get('app')) and st['app'] in (seen[0], seen[1])
+
+
 def reconcile(st, seen):
     """The record brought in line with what was seen. Never touches a quit's own steps: the quit worker writes
     quitting and its outcome. Returns whether what runs was fully known."""
@@ -275,7 +283,7 @@ def main(argv):
                 st.pop('gone_since', None)       # the scan failed: not known, and an absence being timed starts over
             if (st.get('seq'), st.get('gone_since'), st.get('owed'), tuple(st.get('owed_procs') or [])) != before:
                 save(st)
-        out = dict(st, known=known, history=st.get('history', [])[-10:])
+        out = dict(st, known=known, history=st.get('history', [])[-10:], present=present(st, seen) if known else None)
         out.pop('gone_since', None)
         sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\n')
         return 0

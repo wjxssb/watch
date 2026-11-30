@@ -246,7 +246,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 val now = pcNow() ?: continue
                 val (phase, app) = now.phase to now.app
                 // A failed quit whose cause is only the stuck Nexus launcher: the game itself is gone; that is said.
-                val launcherOnly = app == appName && phase == "quit_failed" && now.cause == "launcher"
+                val launcherOnly = app == appName && phase == "quit_failed" && now.cause == "launcher" && now.gone
                 if (app == appName && !launcherOnly && phase in listOf("running", "preparing", "quitting", "quit_failed")) { seenRunning = true; continue }
                 val over = launcherOnly || (app == appName && phase == "ended") || (app != appName && phase in listOf("running", "preparing"))
                 // (Looked at again after the answer: a reason said meanwhile, or a stop, wins.)
@@ -305,7 +305,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                         if (shown.bool) {
                             // The first frame's allowance, then asked again: a splash that closed meanwhile keeps it covered.
                             delay(800); if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }
-                            if (shownNow()?.get("shown")?.bool == true) { if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }; break }
+                            if (shownNow()?.get("shown")?.bool == true) { if (stopped) { if (!isDesktop) pcVerdict()?.let { pcSays = it }; return@launch }; seenRunning = true; break }
                             continue
                         }
                         startNote = if (g["game"].text.isNotEmpty()) "正在加载 $appName" else "正在启动 $appName"
@@ -326,7 +326,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     @Volatile private var seenRunning = false            // (set in onCreate from the record read before the launch)
 
     /** The PC record now: phase, game, why, cause. */
-    private class PcNow(val phase: String, val app: String, val why: String, val cause: String)
+    private class PcNow(val phase: String, val app: String, val why: String, val cause: String, val gone: Boolean)
 
     /** The PC record's current state, or null when it did not answer or could not tell what runs. */
     private suspend fun pcNow(): PcNow? {
@@ -334,7 +334,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game/state").obj }.getOrNull()
         }?.get("state") as? kotlinx.serialization.json.JsonObject ?: return null
         if (rec["known"]?.toString() == "false") return null
-        return PcNow(rec["phase"].text, rec["app"].text, rec["why"].text, rec["cause"].text)
+        // gone: the PC looked just now and nothing of its game (program or launcher preparing it) runs.
+        return PcNow(rec["phase"].text, rec["app"].text, rec["why"].text, rec["cause"].text, rec["present"]?.toString() == "false")
     }
 
     private suspend fun pcVerdict(): String? {
