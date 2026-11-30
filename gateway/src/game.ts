@@ -217,8 +217,11 @@ async function gameApp(): Promise<string> {
   } catch {}
   return ""
 }
-/** Which processes are a Sunshine app's game, from how it is started (apps.json): steam:<appid>, nexus, or "" (none). */
-function gameIdentity(app: string): string {
+/**
+ * Which processes are a Sunshine app's game, from how it is started (apps.json): steam:<appid>, nexus:<folder>, "" (none:
+ * not a game started through game-launch.sh), or null when apps.json could not be read now (not known: never taken as none).
+ */
+function gameIdentity(app: string): string | null {
   try {
     const apps = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/apps.json"), "utf8")).apps ?? []
     const cmd = String((apps.find((a: Json) => a.name === app)?.detached ?? [""])[0] ?? "")
@@ -231,7 +234,9 @@ function gameIdentity(app: string): string {
       // Always this app's own (a folder that is not there is never found, so never shown): never all Nexus games.
       return "nexus:" + folder
     }
-  } catch {}
+  } catch {
+    return null
+  }
   return ""
 }
 
@@ -279,7 +284,9 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // started by game-launch.sh): the watch then lifts its loading screen when the stream runs.
     const asked = new URL(req.url).searchParams.get("app") ?? ""
     const shownId = asked ? gameIdentity(asked) : ""
-    const shown = !asked ? false : shownId ? (await run(["python3", "-I", GAME_SHOWN, shownId], 6000)).ok : null
+    // null only for an app that is not a game launched through game-launch.sh (lifted when the stream runs); an apps.json
+    // that cannot be read now is not known, so it stays covered (false).
+    const shown = !asked || shownId === null ? false : shownId ? (await run(["python3", "-I", GAME_SHOWN, shownId], 6000)).ok : null
     // A quit still at work on the PC (its worker alive): that game is being closed, not failing to close.
     let cancelling = ""
     try {
