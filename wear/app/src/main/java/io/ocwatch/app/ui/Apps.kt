@@ -217,7 +217,9 @@ fun AppsScreen(sessionId: String) {
         val apps = all.filter { (a, _, _) -> !shadowed(a, GameHub.games) && pins.pinned(appKey(a), a["name"].text) }
             .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
 
-        fun startGame(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, quality.width, quality.height, quality.kbps, fps = quality.fps)?.let { store.toast(it) }
+        // The PC record's step number just before this launch: the loading screen judges only what comes after it.
+        var stateSeq = -1L
+        fun startGame(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, quality.width, quality.height, quality.kbps, fps = quality.fps, stateSeq = stateSeq)?.let { store.toast(it) }
         // The PC's desktop (an app that takes no NVIDIA card): sharp enough to read when zoomed in on the watch.
         fun startDesktop(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, 1920, 1080, 10000, desktop = true)?.let { store.toast(it) }
         fun tapGame(g: NvApp) {
@@ -235,6 +237,7 @@ fun AppsScreen(sessionId: String) {
                 // Sunshine may still hold the session of a game that is gone (closed on the PC): that one gives way.
                 // Only a game really running there, or still starting, holds the PC.
                 val pc = runCatching { store.api.get("/watch/game").obj }.getOrNull()
+                stateSeq = (pc?.get("state") as? kotlinx.serialization.json.JsonObject)?.get("seq")?.long ?: -1L
                 // Up, launched from the watch, or still being prepared by its launcher (that one counts as running too).
                 // Not known whether a launcher prepares one: taken as up (nothing else starts on a guess).
                 val gameUp = pc == null || pc["game"].text.isNotEmpty() || pc["launching"].text.isNotEmpty() ||

@@ -6,7 +6,7 @@ import io.ocwatch.app.ui.morph
 import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.text
 import io.ocwatch.app.net.bool
-import io.ocwatch.app.net.double
+import io.ocwatch.app.net.long
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -119,7 +119,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var slow by mutableStateOf(false)
     // What the PC's game record says went wrong with this launch (refused, or ended without starting): shown at once.
     private var pcSays by mutableStateOf("")
-    private val launchedAt = System.currentTimeMillis() / 1000.0 - 5      // (a few seconds for the two clocks)
+    // The PC record's step number read right before this launch (-1: not known, then the record is not judged).
+    private val stateSeq get() = intent.getLongExtra(EXTRA_STATE_SEQ, -1L)
     private val isDesktop get() = intent.getBooleanExtra(EXTRA_DESKTOP, false)
     private val appName get() = intent.getStringExtra(EXTRA_APP_NAME) ?: ""
 
@@ -261,10 +262,17 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                         answeredAt = android.os.SystemClock.uptimeMillis()
                         // The PC's record: this game refused, or ended without starting, since this launch: said now,
                         // with 离开 (no waiting minutes for a game that is not coming).
-                        val st = g["state"] as? kotlinx.serialization.json.JsonObject
-                        if (st != null && st["app"].text == appName && st["phase"].text in listOf("refused", "ended") &&
-                            st["since"].double > launchedAt) {
-                            pcSays = st["why"].text.ifEmpty { "没有开起来" }
+                        // Its history after the step read right before this launch: a refusal or an end of this game.
+                        val hist = (g["state"] as? kotlinx.serialization.json.JsonObject)?.get("history") as? kotlinx.serialization.json.JsonArray
+                        val bad = if (stateSeq < 0) null else hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }?.lastOrNull {
+                            it["seq"].long > stateSeq && it["app"].text == appName && it["phase"].text in listOf("refused", "ended")
+                        }
+                        // Only while this game has not come up since (a later running step means it did).
+                        val upSince = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }?.any {
+                            it["seq"].long > (bad?.get("seq")?.long ?: Long.MAX_VALUE) && it["app"].text == appName && it["phase"].text == "running"
+                        } == true
+                        if (bad != null && !upSince) {
+                            pcSays = bad["why"].text.ifEmpty { "没有开起来" }
                             return@launch
                         }
                         val shown = g["shown"]
@@ -598,14 +606,14 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     companion object {
         const val EXTRA_HTTPS_PORT = "httpsPort"; const val EXTRA_APP_ID = "appId"
         const val EXTRA_APP_NAME = "appName"; const val EXTRA_WIDTH = "width"; const val EXTRA_HEIGHT = "height"
-        const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"; const val EXTRA_FPS = "fps"
+        const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"; const val EXTRA_FPS = "fps"; const val EXTRA_STATE_SEQ = "stateSeq"
         const val EXTRA_TARGET = "target"; const val EXTRA_PLAIN = "plain"; const val EXTRA_DESKTOP = "desktop"
 
         /** The stream on the watch right now (app id, name): one at a time, the dial has one screen. */
         @Volatile var playing: Pair<Int, String>? = null
 
         /** Starts [app], or brings back its stream when it is the one playing; another one playing: why not (to show). */
-        fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false, fps: Int = 60): String? {
+        fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false, fps: Int = 60, stateSeq: Long = -1): String? {
             playing?.let { (id, name) ->
                 if (id != app.appId) return "正在玩 $name：先退出它，再开 ${app.appName}"
                 ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
@@ -616,7 +624,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             ctx.startActivity(Intent(ctx, GameActivity::class.java).putExtra(EXTRA_CERT, cert.encoded)
                 .putExtra(EXTRA_TARGET, target).putExtra(EXTRA_PLAIN, plain).putExtra(EXTRA_DESKTOP, desktop).putExtra(EXTRA_HTTPS_PORT, httpsPort)
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
-                .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate).putExtra(EXTRA_FPS, fps))
+                .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate).putExtra(EXTRA_FPS, fps).putExtra(EXTRA_STATE_SEQ, stateSeq))
             return null
         }
     }

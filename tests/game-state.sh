@@ -30,13 +30,15 @@ check "its launcher prepares it: preparing, still the watch's" "$(field phase by
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-1\race.exe'; game=${pids[-1]}
 check "its own program runs: running" "$(field phase app by)" "running Race Game watch"
 kill "$game" "$prep"; sleep 0.3
-check "closed on the PC: ended, said so" "$(field phase by why)" "ended pc 在电脑上关掉了"
+check "gone for a moment only: still running (a launcher may hand over)" "$(field phase)" "running"
+sleep 5.2
+check "gone for 5 s: ended, said so" "$(field phase by why)" "ended pc 在电脑上关掉了"
 spawn SteamAppId=4242 'C:\city\city.exe'; city=${pids[-1]}
 check "a game started on the PC itself: running, by the PC" "$(field phase app by why)" "running City Game pc 在电脑上开的"
 set_ quit_failed "City Game" pc "没能完全关掉：请在电脑上关掉它"
 check "a quit that failed stays said while the game still runs" "$(field phase)" "quit_failed"
-kill "$city"; sleep 0.3
-check "…and once it is gone: ended" "$(field phase)" "ended"
+kill "$city"; sleep 0.3; get >/dev/null; sleep 5.2
+check "…and stays said after the game is gone (until the wearer acts again)" "$(field phase)" "quit_failed"
 set_ refused "City Game" pc "电脑上还开着 X：先关掉它"
 check "a refusal is kept with its reason" "$(field phase why)" "refused 电脑上还开着 X：先关掉它"
 set_ launching "Race Game" watch "手表点了 Race Game"
@@ -46,9 +48,14 @@ p = sys.argv[1]; d = json.load(open(p)); d['since'] -= 120; json.dump(d, open(p,
 PY
 check "a launch that produced nothing in 90 s: ended, not started" "$(field phase why)" "ended 没有开起来：启动器没有运行它"
 sleep 300 & pids+=($!); printf 'Race Game\n%s\n%s\n' "$(date +%s)" "${pids[-1]}" > "$home/run/opencode-watch/game-cancelling"
-check "a quit at work: quitting" "$(field phase app)" "quitting Race Game"
-rm -f "$home/run/opencode-watch/game-cancelling"
-check "the history keeps each step, newest last" "$(get | /usr/bin/python3 -I -c "import json,sys; h=json.load(sys.stdin)['history']; print(h[-1]['phase'], h[-1]['seq'] - h[-2]['seq'])")" "quitting 1"
+set_ quitting "Race Game" watch "正在关闭"
+check "a quit at work keeps its own step" "$(field phase app)" "quitting Race Game"
+set_ ended "Race Game" watch "已关闭"
+check "…and its outcome, written while its mark is still there, is never overwritten" "$(field phase why)" "ended 已关闭"
+set_ quitting "Race Game" watch "正在关闭"; kill "${pids[-1]}"; rm -f "$home/run/opencode-watch/game-cancelling"
+get >/dev/null; sleep 5.2
+check "a quit whose worker is gone without an outcome: resolved by what runs" "$(field phase why)" "ended 已不在运行（关闭的结果没有记下）"
+check "the history keeps each step, newest last" "$(get | /usr/bin/python3 -I -c "import json,sys; h=json.load(sys.stdin)['history']; print(h[-1]['phase'], h[-1]['seq'] - h[-2]['seq'])")" "ended 1"
 # A real quit through game-ctl.sh: quitting, then ended (written before its mark goes).
 set_ launching "Race Game" watch "手表点了 Race Game"
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-2\race.exe'

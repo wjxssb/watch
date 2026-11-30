@@ -87,7 +87,7 @@ OWN_HELPERS = {'xalia.exe', 'services.exe', 'winedevice.exe', 'plugplay.exe', 'e
 def scan(ident):
     """(up, any, known) of one game: its own program runs, anything of it runs (its launcher preparing it too)."""
     r = subprocess.run(['/usr/bin/python3', '-I', str(HERE / 'game-procs.py'), 'of', ident],
-                       capture_output=True, text=True, timeout=10)
+                       capture_output=True, text=True, timeout=2)
     names = [line.split(' ', 1)[1] for line in r.stdout.splitlines() if ' ' in line]
     up = any(n.lower().endswith('.exe') and n.lower() not in OWN_HELPERS for n in names)
     return up, bool(names), r.returncode == 0
@@ -103,16 +103,12 @@ def alive(pid):
         return True
 
 
-def reconcile(st):
-    """The record brought in line with the PC; False when what runs could not be told (the record is left as it is)."""
-    now = time.time()
-    # A quit at work (its worker's mark, alive): quitting, whatever the scans say meanwhile.
+def observe():
+    """What runs, scanned outside the record's lock: (up app, preparing app, all known, a quit worker alive)."""
+    quitting = False
     try:
-        who, _, pid = (RUN / 'game-cancelling').read_text().split('\n')[:3]
-        if alive(pid):
-            if st['phase'] != 'quitting' or st['app'] != who:
-                event(st, 'quitting', who, 'watch', '正在关闭')
-            return True
+        _, _, pid = (RUN / 'game-cancelling').read_text().split('\n')[:3]
+        quitting = alive(pid)
     except (OSError, ValueError):
         pass
     up = prep = ''
@@ -124,51 +120,87 @@ def reconcile(st):
             up = name
         elif a and not prep:
             prep = name
+    return up, prep, known, quitting
+
+
+GONE_AFTER = 5               # s with nothing of a game seen before it counts as ended (a launcher may hand over)
+
+
+def reconcile(st, seen):
+    """The record brought in line with what was seen. Never touches a quit's own steps: the quit worker writes
+    quitting and its outcome. Returns whether what runs was fully known."""
+    up, prep, known, quitting = seen
+    now = time.time()
     phase, app = st['phase'], st['app']
+    if quitting:
+        return known                 # a quit at work: its worker owns the record until it has written its outcome
     if up:
-        # A quit that could not finish stays said while that game still runs.
+        st.pop('gone_since', None)
         if phase == 'quit_failed' and app == up:
-            return True
+            return known             # a quit that could not finish stays said while that game still runs
         if phase != 'running' or app != up:
             ours = app == up and phase in ('launching', 'preparing')
-            event(st, 'running', up, 'watch' if ours else 'pc', '在电脑上运行' if ours else '在电脑上开的')
-        return True
+            if phase == 'quitting' and app == up:
+                event(st, 'running', up, 'pc', '还在运行：关闭没有完成')        # a quit that ended without its outcome
+            else:
+                event(st, 'running', up, 'watch' if ours else 'pc', '在电脑上运行' if ours else '在电脑上开的')
+        return known
     if prep:
+        st.pop('gone_since', None)
+        if phase == 'quit_failed' and app == prep:
+            return known
         if phase != 'preparing' or app != prep:
             ours = app == prep and phase == 'launching'
             event(st, 'preparing', prep, 'watch' if ours else 'pc', '启动器正在准备')
-        return True
+        return known
     if not known:
-        return False               # nothing seen, but not everything could be looked at: no change on a guess
-    if phase in ('running', 'preparing', 'quit_failed'):
-        event(st, 'ended', app, 'pc', '在电脑上关掉了' if phase != 'preparing' else '启动器停下了，没有开起来')
+        return False                 # nothing seen, but not everything could be looked at: no change on a guess
+    if phase in ('running', 'preparing', 'quitting'):
+        # Gone only once nothing of it has been seen for a few seconds (one empty scan is no proof).
+        since = float(st.setdefault('gone_since', now))
+        if now - since >= GONE_AFTER:
+            st.pop('gone_since', None)
+            why = {'running': '在电脑上关掉了', 'preparing': '启动器停下了，没有开起来',
+                   'quitting': '已不在运行（关闭的结果没有记下）'}[phase]
+            event(st, 'ended', app, 'pc', why)
     elif phase == 'launching' and now - float(st.get('since') or 0) > LAUNCH_GIVE_UP:
         event(st, 'ended', app, 'pc', '没有开起来：启动器没有运行它')
+    # quit_failed stays until the wearer acts again (a new launch or quit) or another game comes up.
     return True
 
 
 def main(argv):
     RUN.mkdir(parents=True, exist_ok=True)
+    if argv[:1] == ['set'] and len(argv) == 5 and argv[1] in PHASES and argv[3] in ('watch', 'pc'):
+        with open(LOCK, 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            st = load()
+            event(st, argv[1], argv[2][:200], argv[3], argv[4][:300])
+            save(st)
+        return 0
+    if argv != ['get']:
+        sys.stderr.write('usage: game-state.py set <phase> <app> <watch|pc> <why> | get\n')
+        return 2
+    # Scanned without the lock (an actor's step is never held up behind a scan), then applied under it, and only when
+    # no step was written since the scan began (a scan older than a quit's outcome never overrides it).
+    started = time.time()
+    try:
+        seen = observe()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        seen = None
     with open(LOCK, 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         st = load()
-        if argv[:1] == ['set'] and len(argv) == 5 and argv[1] in PHASES and argv[3] in ('watch', 'pc'):
-            event(st, argv[1], argv[2][:200], argv[3], argv[4][:300])
-            save(st)
-            return 0
-        if argv == ['get']:
-            before = st.get('seq')
-            try:
-                known = reconcile(st)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                known = False
-            if st.get('seq') != before:
+        known = False
+        if seen is not None and float(st.get('since') or 0) < started:
+            before = (st.get('seq'), st.get('gone_since'))
+            known = reconcile(st, seen)
+            if (st.get('seq'), st.get('gone_since')) != before:
                 save(st)
-            out = dict(st, known=known, history=st.get('history', [])[-10:])
-            sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\n')
-            return 0
-    sys.stderr.write('usage: game-state.py set <phase> <app> <watch|pc> <why> | get\n')
-    return 2
+        out = dict(st, known=known, history=st.get('history', [])[-10:])
+        out.pop('gone_since', None)
+        sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\n')
+        return 0
 
 
 if __name__ == '__main__':
