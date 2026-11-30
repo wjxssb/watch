@@ -43,27 +43,19 @@ fun Home() {
     val orphanRequests = (store.permissions + store.forms).map { it["sessionID"].text }.distinct().filter { id -> store.sessions.none { it.id == id } }
     val running = store.sessions.filter { store.busy.containsKey(it.id) && store.pendingFor(it.id) == 0 }
     val rest = store.sessions.filter { it.parentId.isEmpty() && it !in attention && it !in running }
+    val earlier = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
 
     ListScreen(
         overlay = { Bezel(attention = attention.isNotEmpty() || orphanRequests.isNotEmpty(), track = false) },
     ) { ctx ->
         item {
-            // The mark, the name and one dot: green online, a breathing amber while connecting, red offline. Which
-            // computer it is (and why it is offline) is one tap away, on the computer's page.
+            // Only the connection, as one dot (the user, 2026-11-29: no name or mark beside it, no small words): green
+            // online, a breathing amber while connecting, red offline. Which computer, and why offline, is one tap away.
             val context = LocalContext.current
-            Column(
-                morph(ctx.spec).fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { Haptics.tick(context); nav.go("computer") }.padding(vertical = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Ic.Prompt, null, Modifier.size(17.dp), tint = T.c.accent)
-                    Spacer(Modifier.width(3.dp))
-                    Text("OpenCode", style = T.t.title, color = T.c.text)
-                    Spacer(Modifier.width(6.dp))
-                    StatusDot(store.conn)
-                }
-                if (store.conn == Conn.Offline) Text("未连接", style = T.t.tiny, color = T.c.muted, maxLines = 1)
-            }
+            Box(
+                morph(ctx.spec).size(28.dp).clip(CircleShape).clickable { Haptics.tick(context); nav.go("computer") },
+                contentAlignment = Alignment.Center,
+            ) { StatusDot(store.conn, size = 9.dp) }
         }
         item {
             // Three marks, no words: the computer's windows, a new session (the main action, larger), everything else.
@@ -80,17 +72,24 @@ fun Home() {
             Item("待处理的请求", icon = Ic.Shield, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", orphanRequests[i]) }
         }
         items(running.size, key = { "r" + running[it].id }) { i -> SessionRow(running[i], morph(ctx.spec)) }
-        items(rest.size, key = { "s" + rest[it].id }) { i -> SessionRow(rest[i], morph(ctx.spec)) }
+        // The three latest; the earlier ones only when the wearer scrolls down and opens them.
+        val shown = if (earlier.value) rest else rest.take(RECENT)
+        items(shown.size, key = { "s" + shown[it].id }) { i -> SessionRow(shown[i], morph(ctx.spec)) }
+        if (!earlier.value && (rest.size > RECENT || store.sessionsCursor != null)) item {
+            Item("更早的对话", icon = Ic.Clock, tint = T.c.muted, modifier = morph(ctx.spec)) { earlier.value = true }
+        }
         if (store.sessionsLoaded && store.sessions.isEmpty()) item {
             Icon(Ic.Chat, "还没有会话", morph(ctx.spec).padding(16.dp).size(26.dp), tint = T.c.faint)
         }
         if (!store.sessionsLoaded && store.conn != Conn.Offline) item { Dots(modifier = morph(ctx.spec).padding(12.dp)) }
-        if (store.sessionsCursor != null) item {
+        if (earlier.value && store.sessionsCursor != null) item {
             Item("更早", icon = Ic.Clock, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act { store.moreSessions() } }
         }
         item { RoundAction(Ic.Search, morph(ctx.spec).padding(top = 2.dp), size = 36.dp, description = "搜索会话", container = T.c.surface, tint = T.c.muted) { nav.go("search") } }
     }
 }
+
+private const val RECENT = 3
 
 /** The connection as one dot: green, amber breathing while connecting, red. */
 @Composable
