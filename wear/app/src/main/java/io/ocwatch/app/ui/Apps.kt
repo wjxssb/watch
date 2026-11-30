@@ -155,12 +155,17 @@ class AppPins(ctx: Context) {
         else chosen?.contains(key) ?: (DEFAULTS.containsMatchIn(name) || DEFAULTS.containsMatchIn(key))
 
     fun set(key: String, name: String, on: Boolean, all: List<Pair<String, String>>) {
-        // The first change of any kind turns the default programs into an explicit choice; later ones edit it.
+        if (key.startsWith("game:")) {
+            // Games are their own list; the programs' choice (or their defaults) is left as it is.
+            hiddenGames = if (on) hiddenGames - key else hiddenGames + key
+            prefs.edit().putStringSet("hiddenGames", hiddenGames).apply()
+            return
+        }
+        // The first change of a program turns the default programs (in the list the wearer sees) into an explicit choice.
         val now = (chosen ?: all.filter { (k, n) -> !k.startsWith("game:") && pinned(k, n) }.map { it.first }.toSet()).toMutableSet()
-        if (key.startsWith("game:")) hiddenGames = if (on) hiddenGames - key else hiddenGames + key
-        else if (on) now += key else now -= key
+        if (on) now += key else now -= key
         chosen = now
-        prefs.edit().putStringSet("pinned", now).putStringSet("hiddenGames", hiddenGames).apply()
+        prefs.edit().putStringSet("pinned", now).apply()
     }
 
     companion object {
