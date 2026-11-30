@@ -635,12 +635,14 @@ fun WorkbenchScreen(sessionId: String?) {
     // A game still running on the PC (left with 离开): listed like a window, so it can be gone back to or quit.
     var pcGame by remember { mutableStateOf("") }
     var pcClosing by remember { mutableStateOf("") }      // a quit still at work on the PC (may wait out a launch)
+    var pcSeenAt by remember { mutableStateOf(0L) }       // when the PC last answered (a failed poll answers nothing)
     // Games being quit (kept for the app, not this screen: the confirmation screen comes and goes in between).
     LaunchedEffect(Unit) {
         while (isActive) {
             runCatching { app.api.get("/watch/game").obj }.getOrNull()?.let { g ->
                 pcGame = g["gameApp"].text.ifEmpty { g["launching"].text }
                 pcClosing = g["cancelling"].text
+                pcSeenAt = android.os.SystemClock.uptimeMillis()
             }
             delay(4000)
         }
@@ -651,8 +653,12 @@ fun WorkbenchScreen(sessionId: String?) {
     LaunchedEffect(GameQuits.asked.toMap()) {
         val (name, at) = GameQuits.asked.entries.minByOrNull { it.value }?.toPair() ?: return@LaunchedEffect
         delay((15_000 - (android.os.SystemClock.uptimeMillis() - at)).coerceAtLeast(0))
-        while (pcClosing == name) delay(2000)
-        delay(2500)                                            // a fresh look at the PC after the quit ended
+        // Judged only on an answer from the PC given after its quit was seen to have ended (no answer: still waiting).
+        while (true) {
+            val asked = android.os.SystemClock.uptimeMillis()
+            while (pcSeenAt <= asked) delay(1000)
+            if (pcClosing != name) break
+        }
         GameQuits.asked.remove(name)
         if (pcGame == name) store.toast("$name 还在运行：没能关掉，可以再试一次")
     }
