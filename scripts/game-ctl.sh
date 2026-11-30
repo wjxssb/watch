@@ -147,6 +147,8 @@ case ${1:-} in
         done
       fi
       list=$(of_game "$want")
+      # The game's own program among what is about to be ended (it came up since the first look): the graceful way.
+      if [ -z "$graceful_done" ] && [ -n "$(printf '%s\n' "$list" | own_programs)" ]; then end_them; return $?; fi
       printf '%s\n' "$list" | grep -qE ' (xodus-cli|reaper)$' && forced_chain=1
       printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -TERM 2>/dev/null
       # 5 s to close by itself (Wine's own helpers never answer TERM; a quit waited 15 s on them, 2026-11-30).
