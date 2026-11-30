@@ -324,7 +324,13 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     } catch {}
     // game: the Windows game program running on the PC right now ("" none): the watch keeps its starting screen until it is up.
     // gameKnown: false when the scan for a running game failed ("game" empty then means "not known", never "none").
-    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, launchRecent, claimKnown, cancelling, shown })
+    // A quit that could not be confirmed (game-ctl.sh stop exit 5), for 10 minutes: which game.
+    let quitFailed = ""
+    try {
+      const [who, at] = readFileSync(join(ALLOW_DIR, "game-quit-failed"), "utf8").split("\n")
+      if (Date.now() / 1000 - Number(at) < 600) quitFailed = who.slice(0, 200)
+    } catch {}
+    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, launchRecent, claimKnown, cancelling, shown, quitFailed })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)
@@ -408,7 +414,10 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // Only the game that was confirmed, and only while it runs (or is still starting): anything else is refused.
     let starting = false
     try { starting = readFileSync(join(ALLOW_DIR, "game-launching"), "utf8").split("\n")[0] === app && Date.now() - statSync(join(ALLOW_DIR, "game-launching")).mtimeMs < 150_000 } catch {}
-    if (!id || !(starting || (await run([GAME_CTL, "has", id], 4000)).ok)) return json({ error: "not_running" }, 409)
+    // Running, or still being prepared by its launcher (also one started in Steam or Nexus itself): any process of it;
+    // a scan that failed is not "none": the quit is tried (it ends only what is that game's).
+    const procs = id ? await run([GAME_CTL, "pids", id], 4000) : null
+    if (!id || !(starting || !procs!.ok || procs!.out.trim() !== "")) return json({ error: "not_running" }, 409)
     // Done here, whatever the watch does next (it may sleep or leave): only that game's processes; one still
     // starting is waited for. Sunshine's session is left alone (the watch lets a session whose game is gone give way).
     // The worker takes the launch it cancels under the launch lock at once (and marks the quit, so this game does not

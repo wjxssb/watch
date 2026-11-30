@@ -49,7 +49,8 @@ case ${1:-} in
     if [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "${2:-}" ]; then sed -n 2p "$claim"; else echo -; fi
     ;;
   pids)
-    case ${2:-} in steam:[0-9]*|nexus|nexus:*) of_game "$2" | cut -d' ' -f1 ;; *) exit 2 ;; esac
+    # Exit 3 when the scan failed (what it found is still printed).
+    case ${2:-} in steam:[0-9]*|nexus|nexus:*) found=$(of_game "$2"); rc=$?; [ -n "$found" ] && printf '%s\n' "$found" | cut -d' ' -f1; exit $rc ;; *) exit 2 ;; esac
     ;;
   has)
     # 0: running; 1: the scan worked and found none; 3: the scan failed and found none (not known).
@@ -99,11 +100,14 @@ case ${1:-} in
         left=$(of_game "$want") && [ -z "$left" ] && return 0
       done
       of_game "$want" | cut -d' ' -f1 | xargs -r kill -KILL 2>/dev/null     # still that game: made to close
-      return 0
+      # Done only on a scan that worked and found nothing left (a failed scan or a survivor: not done).
+      for _ in 1 2 3 4 5 6; do sleep 0.5; left=$(of_game "$want") && [ -z "$left" ] && return 0; done
+      return 2
     }
     end_them
-    # The scan failed: tried again for a few seconds (never taken as the game being gone).
-    for _ in 1 2 3 4 5; do [ $? -eq 2 ] || break; sleep 1; end_them; done
+    # Not done (a scan failed, or something survived KILL): tried again for a while, never taken as the game being gone.
+    out=$?
+    for _ in $(seq 10); do [ $out -eq 2 ] || break; sleep 1; end_them >/dev/null; out=$?; done
     # Until that launch can no longer produce a process; never past a newer launch replacing its claim.
     while [ "$(date +%s)" -lt "$until" ]; do
       [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" != "$token" ] && break
@@ -115,6 +119,13 @@ case ${1:-} in
       [ "$(sed -n 3p "$cancel" 2>/dev/null)" = "$$" ] && rm -f "$cancel"
     fi
     exec 9>&-
+    # Still not done: said on the PC and kept for the watch to read (game-quit-failed: the game, when), exit 5.
+    if [ $out -eq 2 ]; then
+      printf '%s\n%s\n' "${name:-$want}" "$(date +%s)" > "$RUN/opencode-watch/game-quit-failed"
+      notify-send -a opencode-watch "游戏没能完全关掉" "${name:-$want}：请在电脑上关掉它" 2>/dev/null
+      exit 5
+    fi
+    rm -f "$RUN/opencode-watch/game-quit-failed"
     ;;
   *) echo "usage: game-ctl.sh running | has|stop steam:<appid>|nexus" >&2; exit 2 ;;
 esac

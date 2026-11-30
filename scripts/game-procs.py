@@ -208,7 +208,9 @@ def scan(argv, out):
                     ok = ident is not None or (exe and ('/Games/Xodus Nexus/' in line or '\\Games\\Xodus Nexus\\' in line))
                 else:
                     folder = want[6:]
-                    ok = (key is not None and ident == key) or \
+                    # The id decides when there is one (another game run from this folder is never this one); the
+                    # folder only for a program with no Nexus id (started some other way).
+                    ok = (key is not None and ident == key) if ident is not None else \
                         (exe and (f'/Games/Xodus Nexus/{folder}/' in line or f'\\Games\\Xodus Nexus\\{folder}\\' in line))
             if ok:
                 out.append(f'{pid} {base}')

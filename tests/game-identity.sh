@@ -39,7 +39,7 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2] 
 of() { HOME=$home /usr/bin/python3 -I "$here/game-procs.py" of "$1" | awk '{print $2}' | sort | tr '\n' ' '; }
 check "a Nexus game from a temporary folder, with its preparing step" "$(of nexus:Test-Game)" "game.exe xodus-cli "
 check "another Nexus game is not counted" "$(of nexus:Other-Game)" "other.exe "
-check "any Nexus game (never the browser started from one)" "$(of nexus)" "game.exe game.exe other.exe xodus-cli xodus-cli "
+check "any Nexus game (never the browser started from one)" "$(of nexus)" "game.exe game.exe other.exe twin.exe xodus-cli xodus-cli "
 check "a Steam game from its reaper on" "$(of steam:4242)" "reaper "
 check "an unknown Nexus game has nothing" "$(of nexus:No-Such)" ""
 check "the launch id of a Nexus game" "$(HOME=$home /usr/bin/python3 -I "$here/game-procs.py" nexus-game 'Test Game')" "aaa111 $home/.config/xodus-nexus"
