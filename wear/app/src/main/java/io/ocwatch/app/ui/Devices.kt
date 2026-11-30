@@ -160,7 +160,7 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
                                 main.postDelayed({
                                     if (my == gen && !ended && !aborting && device.bondState == BluetoothDevice.BOND_NONE && !askBond(my)) fail(my)
                                 }, 600)
-                            } else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED && device.bondState == BluetoothDevice.BOND_NONE) {
+                            } else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED && device.bondState == BluetoothDevice.BOND_NONE && bondingIn != my) {
                                 fail(my)       // (a bond still running when the link drops is not failed here: its own news decides)
                             }
                         }
