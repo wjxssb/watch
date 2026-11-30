@@ -65,7 +65,9 @@ enum class GameQuality(val label: String, val width: Int, val height: Int, val k
     Smooth("流畅", 640, 360, 3500),
     Sharp("清晰", 960, 540, 6000),
     // The user, 2026-11-30: GTA V and Forza at 1920x1080, to see the details (the desktop already streams at that size).
-    Full("1080P", 1920, 1080, 15000);
+    // 8 Mbps (about 5.8 Mbps of HEVC video): at 15 Mbps (11 Mbps of video, five times 流畅's) the watch showed 网络不稳:
+    // its Wi-Fi links at 72 Mbps and every packet is decrypted by the app's own Tailscale node on the watch's CPU.
+    Full("1080P", 1920, 1080, 8000);
 
     companion object {
         /** The chosen quality; 1080P unless another was picked (a new key: everyone moved to 1080P once). */

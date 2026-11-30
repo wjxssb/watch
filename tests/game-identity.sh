@@ -13,7 +13,7 @@ for g in "Test Game:aaa111" "Other Game:bbb222"; do
   printf '[Desktop Entry]\nName=%s\nExec=/bin/sh "%s" "%s"\nX-Xodus-Nexus-Game=%s\n' "$n" "$home/.config/xodus-nexus/shortcuts/launch-game" "$id" "$id" \
     > "$home/.local/share/applications/xodus-nexus-game-dd-$id.desktop"
 done
-for g in "游戏甲:ccc333" "游戏乙:ddd444" "Twin:eee555" "Twin:fff666"; do
+for g in "游戏甲:ccc333" "游戏乙:ddd444" "Twin:eee555" "Twin:fff666" "Boot Game:abc999"; do
   n=${g%%:*}; id=${g#*:}
   printf '[Desktop Entry]\nName=%s\nExec=/bin/sh "%s" "%s"\nX-Xodus-Nexus-Game=%s\n' "$n" "$home/.config/xodus-nexus/shortcuts/launch-game" "$id" "$id" \
     > "$home/.local/share/applications/xodus-nexus-game-dd-$id.desktop"
@@ -78,6 +78,24 @@ sleep 0.5; t0=$(date +%s)
 HOME=$home XDG_RUNTIME_DIR=$run "$here/game-ctl.sh" stop nexus:游戏乙 "游戏乙" - >/dev/null; check "a clean quit: done" "$?" "0"
 check "a clean quit waits only for the launcher's own cleanup (< 10 s)" "$(( $(date +%s) - t0 < 10 ))" "1"
 kill -0 "$nexus_pid" 2>/dev/null; check "a clean quit leaves the launcher open" "$?" "0"
+# A bootstrap program that starts the game's real program as it is closed (GTA's launcher, then GTA5.exe): both get
+# the graceful way, and the launcher, finishing by itself once the real one is gone, is never forced.
+mkdir -p "$home/bin"
+cat > "$home/bin/boot.sh" <<'BOOT'
+trap 'bash -c "exec -a real.exe sleep 300" & echo $! > "$REALPID"; exit 0' TERM
+while :; do sleep 0.2; done
+BOOT
+cat > "$home/bin/prep.sh" <<'PREP'
+while [ ! -s "$REALPID" ] || kill -0 "$(cat "$REALPID")" 2>/dev/null; do sleep 0.2; done; sleep 1
+PREP
+env WINE_APPLICATION_ID=xodus-nexus-game-dd-abc999 REALPID=$home/real.pid bash -c "exec -a boot.exe bash $home/bin/boot.sh" & pids+=($!)
+env WINE_APPLICATION_ID=xodus-nexus-game-dd-abc999 REALPID=$home/real.pid bash -c "exec -a xodus-cli bash $home/bin/prep.sh" & pids+=($!)
+"$fake/xodus-nexus.bin" 600 & pids+=($!); nexus_pid=$!
+sleep 0.5; t0=$(date +%s)
+HOME=$home XDG_RUNTIME_DIR=$run "$here/game-ctl.sh" stop nexus:Boot-Game "Boot Game" - >/dev/null; check "a bootstrap then its real program: done" "$?" "0"
+real=$(cat "$home/real.pid" 2>/dev/null); kill -0 "$real" 2>/dev/null; check "the real program started at the close was ended too" "$?" "1"
+check "…the graceful way, without forcing the launcher (< 25 s)" "$(( $(date +%s) - t0 < 25 ))" "1"
+kill -0 "$nexus_pid" 2>/dev/null; check "…and the launcher left open" "$?" "0"
 check "退出 ended the game and its preparing step" "$(of nexus:Test-Game)" ""
 alive=0; for p in "${pids[@]}"; do [ "$( (tr '\0' '\n' < /proc/$p/cmdline) 2>/dev/null | head -n 1)" = chrome ] && alive=1; done
 check "退出 left the browser that inherited the id" "$alive" "1"

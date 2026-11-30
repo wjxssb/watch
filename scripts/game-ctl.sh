@@ -109,7 +109,10 @@ case ${1:-} in
     # Its launcher's chain was ended by force (Nexus's run cut short): Nexus then holds the game as "still finishing
     # cleanup" and refuses every new launch until it starts afresh (2026-11-30), so the Nexus launcher is closed too
     # (the next launch starts it again). Only for a Nexus game; Steam is never closed.
-    forced_chain=""; graceful_done=""
+    forced_chain=""; graced=" "; rounds=0
+    # The game's own programs not yet ended the graceful way (a bootstrap .exe may start the game's .exe after it got
+    # its TERM: that one gets its own), while rounds are left (3 at most: the quit stays bounded).
+    new_own() { [ "$rounds" -lt 3 ] || return 0; own_programs | while read -r p; do case "$graced" in *" $p "*) ;; *) echo "$p" ;; esac; done; }
     # 0: closed or nothing to close; 1: still there, or could not be checked.
     close_nexus_if_forced() {
       case $want in nexus*) ;; *) return 0 ;; esac
@@ -133,13 +136,14 @@ case ${1:-} in
       list=$(of_game "$want"); rc=$?
       [ -n "$list" ] || return $(( rc == 0 ? 1 : 2 ))
       printf '%s\n' "$list" | cut -d' ' -f2- | sort -u
-      own=$(printf '%s\n' "$list" | own_programs)
-      if [ -z "$graceful_done" ] && [ -n "$own" ]; then
-        graceful_done=1
+      own=$(printf '%s\n' "$list" | new_own)
+      if [ -n "$own" ]; then
+        rounds=$(( rounds + 1 )); graced="$graced$(printf '%s ' $own)"
         printf '%s\n' "$own" | xargs -r kill -TERM 2>/dev/null
-        for _ in $(seq 20); do          # its own programs gone (10 s at most) …
+        for _ in $(seq 20); do          # its own programs gone (10 s at most; a new one started meanwhile: its turn next) …
           sleep 0.5
           left=$(of_game "$want") && [ -z "$(printf '%s\n' "$left" | own_programs)" ] && break
+          [ -n "$(printf '%s\n' "$left" | new_own)" ] && { end_them; return $?; }
         done
         for _ in $(seq 60); do          # … then the launcher finishes by itself (30 s at most)
           left=$(of_game "$want") && [ -z "$left" ] && return 0
@@ -148,7 +152,7 @@ case ${1:-} in
       fi
       list=$(of_game "$want")
       # The game's own program among what is about to be ended (it came up since the first look): the graceful way.
-      if [ -z "$graceful_done" ] && [ -n "$(printf '%s\n' "$list" | own_programs)" ]; then end_them; return $?; fi
+      if [ -n "$(printf '%s\n' "$list" | new_own)" ]; then end_them; return $?; fi
       printf '%s\n' "$list" | grep -qE ' (xodus-cli|reaper)$' && forced_chain=1
       printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -TERM 2>/dev/null
       # 5 s to close by itself (Wine's own helpers never answer TERM; a quit waited 15 s on them, 2026-11-30).
@@ -158,7 +162,7 @@ case ${1:-} in
       done
       list=$(of_game "$want")
       # Its own program came up meanwhile (a launch that was being cancelled got there): the graceful way first.
-      if [ -z "$graceful_done" ] && [ -n "$(printf '%s\n' "$list" | own_programs)" ]; then end_them; return $?; fi
+      if [ -n "$(printf '%s\n' "$list" | new_own)" ]; then end_them; return $?; fi
       printf '%s\n' "$list" | grep -qE ' (xodus-cli|reaper)$' && forced_chain=1
       printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -KILL 2>/dev/null     # still that game: made to close
       # Done only on a scan that worked and found nothing left (a failed scan or a survivor: not done).
