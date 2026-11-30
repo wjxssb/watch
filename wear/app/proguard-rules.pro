@@ -19,7 +19,11 @@
 -dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement
 -dontwarn okio.**
 
-# BouncyCastle
+# BouncyCastle: its provider names its classes by string (asymmetric.x509.CertificateFactory and the like), so the
+# whole library stays — a sub-package left out broke reading Sunshine's certificate in the release build (11-29).
+-keep class org.bouncycastle.** {*;}
+# Moonlight (moonlight-android) reached from the native core and by reflection: all of it.
+-keep class com.limelight.** {*;}
 -keep class org.bouncycastle.jcajce.provider.asymmetric.* {*;}
 -keep class org.bouncycastle.jcajce.provider.asymmetric.util.* {*;}
 -keep class org.bouncycastle.jcajce.provider.asymmetric.rsa.* {*;}
