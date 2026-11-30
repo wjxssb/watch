@@ -363,6 +363,13 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // null only for an app that is not a game launched through game-launch.sh (lifted when the stream runs); an apps.json
     // that cannot be read now is not known, so it stays covered (false).
     const shown = !asked || shownId === null ? false : shownId ? (await run(["python3", "-I", GAME_SHOWN, shownId], 6000)).ok : null
+    // The game confirmed on the PC's screen: the record says it runs from now (a crash right after then ends it the
+    // usual way, never left as a launch that "never started").
+    if (shown === true && asked) {
+      const rec = await statePromise
+      if (rec && rec.app === asked && (rec.phase === "launching" || rec.phase === "preparing"))
+        await run(["/usr/bin/python3", "-I", GAME_STATE, "set", "running", asked, "watch", "游戏已经在电脑屏幕上"], 3000)
+    }
     // A quit still at work on the PC (its worker alive): that game is being closed, not failing to close.
     let cancelling = ""
     try {
