@@ -229,11 +229,20 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             val shownNow = suspend {
                 runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game?app=" + java.net.URLEncoder.encode(appName, "UTF-8")).obj }.getOrNull()
             }
+            // The PC not answering at all (since the stream runs) is "cannot be told", like shown null: after 20 s the
+            // picture is shown rather than a loading screen that never ends (2026-11-29: a check that failed every time
+            // kept GTA covered for four minutes while it was on the screen).
+            var unanswered = 0L
             while (starting) {
                 if (stopped) return@launch                        // failed: the loading screen says why (and offers 离开)
                 if (connected && isDesktop) { delay(400); if (stopped) return@launch; break }
                 if (!isDesktop && connected) {
                     val g = shownNow()
+                    if (g == null) {
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (unanswered == 0L) unanswered = now
+                        else if (now - unanswered > 20_000) { if (stopped) return@launch; break }
+                    } else unanswered = 0L
                     if (g != null) {
                         val shown = g["shown"]
                         if (shown is kotlinx.serialization.json.JsonNull) { delay(400); if (stopped) return@launch; break }      // cannot be told: as soon as it runs

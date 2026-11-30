@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""game-shown.py <game>   (steam:<appid> | nexus) — exit 0 when that game's own window is up on the PC's screen: a
-window of the game itself (not its launchers or helpers) that is the topmost window filling the streamed (primary)
-monitor: nothing over it. The watch keeps its loading screen until then, as a console does. Read only."""
+"""game-shown.py <game>   (steam:<appid> | nexus:<folder>) — exit 0 when a program is full-screen on the PC's streamed
+(primary) monitor, on top: the watch then lifts its loading screen and shows the picture, as a console does once the game
+is there. Full-screen = the window covers the whole monitor (the top bar too, so a maximized window is not it) or says
+_NET_WM_STATE_FULLSCREEN; never the desktop's own window, a launcher or a helper (Rockstar's, Steam's, Nexus's, Wine's).
+The game must be running (its processes known by game-ctl.sh), but the full-screen window need not be one of them (the
+user, 2026-11-29: GTA full-screen is enough). The desktop's X display is found from the desktop session (the gateway that
+runs this starts at boot, before the session, without DISPLAY). Read only."""
 import os
 import re
 import subprocess
@@ -14,6 +18,30 @@ LAUNCHERS = re.compile(r'launcher|playgtav|rockstar|socialclub|errorhandler|cras
 WINE = re.compile(r'(explorer|cmd|conhost|services|winedevice|plugplay|rpcss|svchost|start|winemenubuilder|wineboot|tabtip|'
                   r'rundll32|regedit|msiexec|iexplore|winedbg)\.exe|wineserver|wine(64)?(-preloader)?|pressure-vessel.*|srt-bwrap|'
                   r'reaper|proton|python3?(\.\d+)?|bwrap|sh|bash', re.I)
+
+
+def program_name(pid):
+    """The file name a process was started as (Windows paths too), '' when gone."""
+    try:
+        return Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')[0].decode('utf-8', 'replace').replace('\\', '/').rsplit('/', 1)[-1]
+    except OSError:
+        return ''
+
+
+def desktop_display():
+    """The desktop session's DISPLAY and XAUTHORITY: this process's own, else the ones GNOME gives the user's systemd
+    manager at login (systemctl --user show-environment); None without a desktop session."""
+    env = {k: os.environ[k] for k in ('DISPLAY', 'XAUTHORITY') if os.environ.get(k)}
+    if 'DISPLAY' not in env:
+        try:
+            out = subprocess.run(['systemctl', '--user', 'show-environment'], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ''
+        for row in out.splitlines():
+            key, _, value = row.partition('=')
+            if key in ('DISPLAY', 'XAUTHORITY') and value and not value.startswith("$'"):
+                env[key] = value
+    return env if env.get('DISPLAY') else None
 
 
 def main(ident):
@@ -31,9 +59,14 @@ def main(ident):
             pids.add(int(p))
     if not pids:
         return 1
+    desk = desktop_display()
+    if desk is None:
+        return 1
+    if desk.get('XAUTHORITY'):
+        os.environ['XAUTHORITY'] = desk['XAUTHORITY']
     from Xlib import X, display
     from Xlib.ext import randr
-    d = display.Display(os.environ.get('DISPLAY') or ':1')
+    d = display.Display(desk['DISPLAY'])
     try:
         root = d.screen().root
         # The monitor that is streamed: the primary one (Sunshine captures it), else the first.
@@ -63,7 +96,18 @@ def main(ident):
                 pass
             return None
 
-        # From the top down: the first window that fills most of that monitor must be the game's (nothing over it).
+        type_atom, desktop_type = d.intern_atom('_NET_WM_WINDOW_TYPE'), d.intern_atom('_NET_WM_WINDOW_TYPE_DESKTOP')
+        wm_state, fullscreen_atom = d.intern_atom('_NET_WM_STATE'), d.intern_atom('_NET_WM_STATE_FULLSCREEN')
+
+        def atoms(w, prop):
+            try:
+                v = w.get_full_property(prop, X.AnyPropertyType)
+                return set(v.value) if v else set()
+            except Exception:  # noqa: BLE001
+                return set()
+
+        # From the top down: the first large window (most of that monitor) decides. A program full-screen there that is
+        # not a launcher or helper: shown. The desktop itself, a maximized window or a launcher on top: not yet.
         for w in windows:
             try:
                 attrs = w.get_attributes()
@@ -77,16 +121,23 @@ def main(ident):
             ox = max(0, min(x + ww, mx + mw) - max(x, mx))
             oy = max(0, min(y + hh, my + mh) - max(y, my))
             if ox * oy < 0.8 * mw * mh:
-                continue
+                continue            # notifications, dialogs, small windows over the game do not decide
+            c = client(w) or w
+            if desktop_type in atoms(c, type_atom):
+                return 1            # the desktop itself is the top large window: nothing covers it yet
+            whole = x <= mx and y <= my and x + ww >= mx + mw and y + hh >= my + mh
+            if not (whole or fullscreen_atom in atoms(c, wm_state)):
+                return 1            # a maximized program (the top bar still shows): not a game picture
             p = None
-            for x in (w, client(w)):
+            for x_ in (c, w):
                 try:
-                    p = x.get_full_property(pid_atom, X.AnyPropertyType) if x is not None else None
+                    p = x_.get_full_property(pid_atom, X.AnyPropertyType)
                 except Exception:  # noqa: BLE001
                     p = None
                 if p:
                     break
-            return 0 if p and int(p.value[0]) in pids else 1
+            name = program_name(int(p.value[0])) if p else ''
+            return 1 if name and (LAUNCHERS.search(name) or WINE.fullmatch(name)) else 0
         return 1
     finally:
         d.close()

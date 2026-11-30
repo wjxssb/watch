@@ -226,6 +226,31 @@ async function refreshTailscale() {
   }
 }
 
+/**
+ * The watch's Tailscale starts afresh each time the app opens, and finds a direct path to this PC only lazily: until then
+ * everything (a game stream too) goes through a DERP relay far away (2026-11-29: 180 MB of a stream via Los Angeles,
+ * with the watch on the same home Wi-Fi). When an approved watch talks to us over Tailscale and its path is relayed, a
+ * `tailscale ping` (until direct) is started in the background: the direct path is there seconds after the app opens.
+ * At most once a minute per address; never blocks the request.
+ */
+const directNudged = new Map<string, number>()
+function nudgeDirect(ip: string) {
+  if (!isTailnet(ip)) return
+  const now = Date.now()
+  if (now - (directNudged.get(ip) ?? 0) < 60_000) return
+  directNudged.set(ip, now)
+  void (async () => {
+    const st = await run(["tailscale", "status", "--json"], 5000)
+    let relayed = false
+    try {
+      const peers = Object.values((JSON.parse(st.out).Peer ?? {}) as Record<string, any>)
+      const peer = peers.find((p) => Array.isArray(p.TailscaleIPs) && p.TailscaleIPs.includes(ip))
+      relayed = !!peer && !peer.CurAddr
+    } catch {}
+    if (relayed) await run(["tailscale", "ping", "--until-direct", "-c", "20", "--timeout", "3s", ip], 70_000)
+  })()
+}
+
 const whoisCache = new Map<string, { at: number; userID?: number; node?: string; tags?: string[] }>()
 async function whois(ip: string) {
   const hit = whoisCache.get(ip)
@@ -1160,6 +1185,7 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
   // Everything below needs an approved device.
   const device = authorizedDevice(req, address)
   if (!device) return json({ error: "unauthorized" }, 401)
+  if (!local) nudgeDirect(address)
 
   if (path === "/watch/status" && req.method === "GET") {
     let opencode: unknown = null
