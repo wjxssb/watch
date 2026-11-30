@@ -105,44 +105,115 @@ private fun isLive(d: BluetoothDevice, names: Set<String>): Boolean {
 }
 
 /**
- * Pairs one device. A controller like Xbox's pairs over Bluetooth LE, and its bond goes through reliably only on a link
- * that is already up (asked for straight from discovery, the link timed out at once on the watch: "LE authentication
- * failed with reason 105", 2026-11-29): discovery is stopped first, the LE link opened, then the bond asked for on it.
- * Classic devices bond directly. [link] keeps the LE link until the bond is decided (closed by [done]).
+ * Pairs one device, start to end, one attempt at a time. A controller like Xbox's pairs over Bluetooth LE and its bond
+ * goes through reliably only on a link that is already up (asked for straight from discovery, the link timed out at
+ * once on the watch: "LE authentication failed with reason 105", 2026-11-29): discovery is stopped first, the LE link
+ * opened, then the bond asked for on it; classic devices bond directly. Every way it can fail (refused, the link lost,
+ * no answer within 20 s, the bond refused) comes to one place: one retry, then the end. Work and callbacks of an attempt
+ * that is over (superseded, or the screen left) do nothing but close what they opened.
  */
 @SuppressLint("MissingPermission")
-internal class Pairing(val device: BluetoothDevice, var attempt: Int = 1) {
-    var link: android.bluetooth.BluetoothGatt? = null
-    fun done() { runCatching { link?.disconnect(); link?.close() }; link = null }
-}
+internal class Pairing(private val ctx: Context, private val adapter: BluetoothAdapter, val device: BluetoothDevice, private val onEnd: (Boolean) -> Unit) {
+    private val main = Handler(Looper.getMainLooper())
+    private var gen = 0
+    private var attempt = 0
+    private var ended = false
+    private var link: android.bluetooth.BluetoothGatt? = null
+    private var bondingIn = -1                // the attempt that asked for the bond (its news counts, no other's)
 
-@SuppressLint("MissingPermission")
-internal fun startPairing(ctx: Context, adapter: BluetoothAdapter, p: Pairing, failed: () -> Unit) {
-    runCatching { adapter.cancelDiscovery() }
-    val le = p.device.type == BluetoothDevice.DEVICE_TYPE_LE || p.device.type == BluetoothDevice.DEVICE_TYPE_DUAL
-    val main = Handler(Looper.getMainLooper())
-    // A moment for the radio to leave discovery, then the link (LE) or the bond (classic).
-    main.postDelayed({
-        if (!le) { if (runCatching { p.device.createBond() }.getOrDefault(false) != true) failed(); return@postDelayed }
-        p.link = runCatching {
-            p.device.connectGatt(ctx, false, object : android.bluetooth.BluetoothGattCallback() {
-                override fun onConnectionStateChange(g: android.bluetooth.BluetoothGatt, status: Int, newState: Int) {
-                    if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
-                        main.postDelayed({ if (p.device.bondState == BluetoothDevice.BOND_NONE && runCatching { p.device.createBond() }.getOrDefault(false) != true) failed() }, 600)
-                    } else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED && p.device.bondState == BluetoothDevice.BOND_NONE) {
-                        main.post { failed() }
+    fun start() { attempt++; run() }
+
+    private fun askBond(my: Int): Boolean {
+        val ok = runCatching { device.createBond() }.getOrDefault(false) == true
+        if (ok) bondingIn = my
+        return ok
+    }
+
+    private fun run() {
+        val my = ++gen
+        main.removeCallbacksAndMessages(null)
+        closeLink()
+        runCatching { adapter.cancelDiscovery() }
+        val le = device.type == BluetoothDevice.DEVICE_TYPE_LE || device.type == BluetoothDevice.DEVICE_TYPE_DUAL
+        main.postDelayed({ if (my == gen && !ended) fail(my) }, 20_000)          // no answer: a failure like any other
+        main.postDelayed({
+            if (my != gen || ended) return@postDelayed
+            if (!le) { if (!askBond(my)) fail(my); return@postDelayed }
+            val opened = runCatching {
+                device.connectGatt(ctx, false, object : android.bluetooth.BluetoothGattCallback() {
+                    override fun onConnectionStateChange(g: android.bluetooth.BluetoothGatt, status: Int, newState: Int) {
+                        main.post {
+                            if (my != gen || ended || g !== link) { runCatching { g.close() }; return@post }
+                            if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
+                                main.postDelayed({
+                                    if (my == gen && !ended && device.bondState == BluetoothDevice.BOND_NONE && !askBond(my)) fail(my)
+                                }, 600)
+                            } else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED && device.bondState != BluetoothDevice.BOND_BONDED) {
+                                fail(my)
+                            }
+                        }
                     }
-                }
-            }, BluetoothDevice.TRANSPORT_LE)
-        }.getOrNull()
-        if (p.link == null) failed()
-    }, 500)
+                }, BluetoothDevice.TRANSPORT_LE)
+            }.getOrNull()
+            if (my != gen || ended) { runCatching { opened?.close() }; return@postDelayed }
+            link = opened
+            if (opened == null) fail(my)
+        }, 500)
+    }
+
+    /** The bond's news for this device (from the screen's receiver). */
+    fun bond(state: Int) {
+        if (ended) return
+        when (state) {
+            BluetoothDevice.BOND_BONDED -> finish(true)
+            BluetoothDevice.BOND_NONE -> if (bondingIn == gen) fail(gen)      // an earlier attempt's news: not this one's
+        }
+    }
+
+    private fun fail(my: Int) {
+        if (my != gen || ended) return
+        if (attempt < 2) start() else finish(false)
+    }
+
+    private fun finish(ok: Boolean) {
+        if (ended) return
+        ended = true
+        main.removeCallbacksAndMessages(null)
+        closeLink()
+        onEnd(ok)
+    }
+
+    /** The screen is left: nothing more happens, and what is open is closed. */
+    fun cancel() {
+        ended = true
+        main.removeCallbacksAndMessages(null)
+        closeLink()
+    }
+
+    private fun closeLink() { runCatching { link?.disconnect(); link?.close() }; link = null }
 }
 
 /** Unpairs (the watch's own settings do the same); false when the system does not let an app do it. */
 @SuppressLint("MissingPermission")
 internal fun forgetDevice(d: BluetoothDevice): Boolean =
     runCatching { d.javaClass.getMethod("removeBond").invoke(d) as? Boolean ?: false }.getOrDefault(false)
+
+/** Asks the input device to connect (the HID host); [done] false when the system keeps that to itself. */
+@SuppressLint("MissingPermission")
+internal fun connectDevice(ctx: Context, adapter: BluetoothAdapter, d: BluetoothDevice, done: (Boolean) -> Unit) {
+    val hidHost = 4
+    val asked = runCatching {
+        adapter.getProfileProxy(ctx, object : android.bluetooth.BluetoothProfile.ServiceListener {
+            override fun onServiceConnected(profile: Int, proxy: android.bluetooth.BluetoothProfile) {
+                val ok = runCatching { proxy.javaClass.getMethod("connect", BluetoothDevice::class.java).invoke(proxy, d) as? Boolean ?: false }.getOrDefault(false)
+                runCatching { adapter.closeProfileProxy(hidHost, proxy) }
+                done(ok)
+            }
+            override fun onServiceDisconnected(profile: Int) {}
+        }, hidHost)
+    }.getOrDefault(false)
+    if (!asked) done(false)
+}
 
 /** Disconnects an input device (it stays paired); [done] false when the system keeps that to itself. */
 @SuppressLint("MissingPermission")
@@ -208,11 +279,8 @@ fun DevicesScreen() {
                         val state = i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
                         val p = pairing
                         if (d != null && p != null && d.address == p.device.address && state != BluetoothDevice.BOND_BONDING) {
-                            p.done()
                             passkey = null
-                            if (state == BluetoothDevice.BOND_BONDED) { pairing = null; Haptics.done(c); store.toast("已配对：${d.name}") }
-                            else if (p.attempt < 2) { p.attempt++; startPairing(c, adapter, p) { p.done(); pairing = null; store.toast("没有配对上：让它重新进入配对模式再试") } }
-                            else { pairing = null; store.toast("没有配对上：让它重新进入配对模式再试") }
+                            p.bond(state)
                         }
                         tick++
                     }
@@ -235,7 +303,7 @@ fun DevicesScreen() {
         im?.registerInputDeviceListener(inputs, Handler(Looper.getMainLooper()))
         runCatching { adapter.startDiscovery() }
         onDispose {
-            pairing?.done()
+            pairing?.cancel()
             runCatching { ctx.unregisterReceiver(receiver) }
             im?.unregisterInputDeviceListener(inputs)
             runCatching { adapter.cancelDiscovery() }
@@ -295,12 +363,18 @@ fun DevicesScreen() {
                 }
                 for ((d, kind) in nearby) item(key = "n-" + d.address) {
                     val busy = pairing?.device?.address == d.address
-                    Item(d.name ?: d.address, sub = if (busy) "配对中…" else kind?.let { it.label + " · " + it.use } ?: "点一下配对",
+                    Item(d.name ?: d.address, sub = if (busy) (if (kind == InputKind.Keyboard || kind == InputKind.KeyboardMouse) "配对中：手表显示的数字在键盘上打出来，再按回车" else "配对中…")
+                        else kind?.let { it.label + " · " + it.use } ?: "点一下配对",
                         icon = kind?.icon() ?: Ic.Bluetooth, tint = if (kind != null) T.c.accent else T.c.muted, modifier = morph(lc.spec)) {
                         if (pairing != null) return@Item
-                        val p = Pairing(d)
+                        lateinit var p: Pairing
+                        p = Pairing(ctx, adapter, d) { ok ->
+                            if (pairing === p) pairing = null
+                            passkey = null
+                            if (ok) { Haptics.done(ctx); store.toast("已配对：${d.name ?: ""}") } else store.toast("没有配对上：让它重新进入配对模式再试")
+                        }
                         pairing = p
-                        startPairing(ctx, adapter, p) { p.done(); pairing = null; store.toast("没有配对上：让它重新进入配对模式再试") }
+                        p.start()
                     }
                 }
                 if (nearby.isEmpty()) item(key = "hint") {
@@ -355,6 +429,15 @@ fun DeviceScreen(address: String) {
                 androidx.compose.foundation.layout.Box(Modifier.padding(end = 6.dp).size(7.dp).clip(androidx.compose.foundation.shape.CircleShape)
                     .background(if (connected) T.c.green else T.c.faint))
                 Text(if (connected) "已连接" else "未连接 · 开机或按一下它的键就会连上", style = T.t.tiny, color = T.c.muted)
+            }
+        }
+        if (!connected) item {
+            Item("连接", sub = "或开机、按一下它的键", icon = Ic.Bluetooth, modifier = morph(lc.spec)) {
+                connectDevice(ctx, adapter, d) { ok ->
+                    Handler(Looper.getMainLooper()).post {
+                        if (ok) store.toast("正在连接…") else systemSettings("在蓝牙设置里点它连接，或开机、按一下它的键")
+                    }
+                }
             }
         }
         if (connected) item {
