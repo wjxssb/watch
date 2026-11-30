@@ -54,12 +54,13 @@ def save(st):
     os.replace(tmp, STATE)
 
 
-def event(st, phase, app, by, why):
-    """One step: the record moves to it and keeps it in its history."""
+def event(st, phase, app, by, why, current=True):
+    """One step: kept in the history, and (unless [current] is False) what the record says now."""
     now = time.time()
-    st.pop('gone_since', None)          # an absence is timed for the state it was seen in, never carried into a new one
     st['seq'] = int(st.get('seq', 0)) + 1
-    st.update(phase=phase, app=app, by=by, why=why, since=now)
+    if current:
+        st.pop('gone_since', None)      # an absence is timed for the state it was seen in, never carried into a new one
+        st.update(phase=phase, app=app, by=by, why=why, since=now)
     st['history'] = (st.get('history') or [])[-(HISTORY - 1):] + [
         {'seq': st['seq'], 't': now, 'phase': phase, 'app': app, 'by': by, 'why': why}]
 
@@ -105,6 +106,13 @@ def alive(pid):
         return False
     except PermissionError:
         return True
+
+
+def quit_alive():
+    try:
+        return alive((RUN / 'game-cancelling').read_text().split('\n')[2])
+    except (OSError, ValueError, IndexError):
+        return False
 
 
 def observe():
@@ -184,7 +192,10 @@ def main(argv):
         with open(LOCK, 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             st = load()
-            event(st, argv[1], argv[2][:200], argv[3], argv[4][:300])
+            # A launch refused while a quit is at work: kept in the history (the loading screen reads it there), the
+            # record still says the quit (its worker owns it until it writes its outcome).
+            busy = st['phase'] == 'quitting' and argv[1] == 'refused' and quit_alive()
+            event(st, argv[1], argv[2][:200], argv[3], argv[4][:300], current=not busy)
             save(st)
         return 0
     if argv != ['get']:

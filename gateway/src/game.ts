@@ -317,6 +317,8 @@ let switching: Promise<unknown> | null = null
 
 /** Routes under /watch/game; null when the path is not one of them. The caller has checked the device already. */
 export async function gameRoute(path: string, req: Request, stateDir: string, address: string): Promise<Response | null> {
+  // The record alone (4 s at most), for the loading screen: never held up by the slower checks of /watch/game.
+  if (path === "/watch/game/state" && req.method === "GET") return json({ state: await gameState() })
   if (path === "/watch/game" && req.method === "GET") {
     const statePromise = gameState()          // the record, read first and beside everything else (4 s at most)
     // The web login the gateway enters pairing PINs with is made before any pairing starts: Sunshine reads its

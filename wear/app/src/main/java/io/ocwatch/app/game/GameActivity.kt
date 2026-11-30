@@ -258,28 +258,33 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 if (stopped) return@launch                        // failed: the loading screen says why (and offers 离开)
                 if (connected && isDesktop) { delay(400); if (stopped) return@launch; break }
                 if (!isDesktop && connected) {
+                    // Its history after the step read right before this launch: a refusal or an end of this game.
+                    // Asked on its own (the record answers within 4 s, whatever the slower checks do).
+                    val rec = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                        runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game/state").obj }.getOrNull()
+                    }?.get("state") as? kotlinx.serialization.json.JsonObject
+                    val hist = rec?.get("history") as? kotlinx.serialization.json.JsonArray
+                    val evs = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty().filter { it["seq"].long > stateSeq && it["app"].text == appName }
+                    // A refusal answers a launch; an end is this attempt's only after its own launching step (the
+                    // previous run of the same game ending meanwhile is not this launch failing).
+                    val bad = if (stateSeq < 0) null else evs.lastOrNull { e ->
+                        e["phase"].text == "refused" ||
+                            (e["phase"].text == "ended" && evs.any { it["phase"].text == "launching" && it["seq"].long < e["seq"].long })
+                    }
+                    // Only while this game has not come up since (a later running step means it did).
+                    val upSince = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }?.any {
+                        it["seq"].long > (bad?.get("seq")?.long ?: Long.MAX_VALUE) && it["app"].text == appName && it["phase"].text == "running"
+                    } == true
+                    if (bad != null && !upSince) {
+                        pcSays = bad["why"].text.ifEmpty { "没有开起来" }
+                        return@launch
+                    }
                     val g = shownNow()
                     if (g != null) {
                         answeredAt = android.os.SystemClock.uptimeMillis()
                         // The PC's record: this game refused, or ended without starting, since this launch: said now,
                         // with 离开 (no waiting minutes for a game that is not coming).
-                        // Its history after the step read right before this launch: a refusal or an end of this game.
-                        val hist = (g["state"] as? kotlinx.serialization.json.JsonObject)?.get("history") as? kotlinx.serialization.json.JsonArray
-                        val evs = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty().filter { it["seq"].long > stateSeq && it["app"].text == appName }
-                        // A refusal answers a launch; an end is this attempt's only after its own launching step (the
-                        // previous run of the same game ending meanwhile is not this launch failing).
-                        val bad = if (stateSeq < 0) null else evs.lastOrNull { e ->
-                            e["phase"].text == "refused" ||
-                                (e["phase"].text == "ended" && evs.any { it["phase"].text == "launching" && it["seq"].long < e["seq"].long })
-                        }
-                        // Only while this game has not come up since (a later running step means it did).
-                        val upSince = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }?.any {
-                            it["seq"].long > (bad?.get("seq")?.long ?: Long.MAX_VALUE) && it["app"].text == appName && it["phase"].text == "running"
-                        } == true
-                        if (bad != null && !upSince) {
-                            pcSays = bad["why"].text.ifEmpty { "没有开起来" }
-                            return@launch
-                        }
+
                         val shown = g["shown"]
                         if (shown is kotlinx.serialization.json.JsonNull) { delay(400); if (stopped) return@launch; break }      // cannot be told: as soon as it runs
                         if (shown.bool) {
