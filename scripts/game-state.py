@@ -161,16 +161,20 @@ def quit_alive():
     return bool(start) and proc_id(pid) == f'{pid}:{start}' if pid.isdigit() else False
 
 
-def launch_worker_alive(app):
+def launch_worker_alive(app, cancelled=False):
     """The launch claim of [app] names its worker (line 5, "pid:start": game-launch.sh, then gpu-mode) and that very
-    process still runs: the launch can still start the game."""
+    process still runs: the launch can still start the game. With [cancelled]: also a claim a quit marked cancelled
+    whose quit still watches it (line 6, that quit worker), until it has ended what that launch handed over."""
     try:
         lines = (RUN / 'game-launching').read_text().split('\n')
     except OSError:
         return False
-    if len(lines) < 5 or lines[0] != app or not PROC_ID.fullmatch(lines[4]):
+    if len(lines) < 5 or lines[0] != app:
         return False
-    return proc_id(lines[4].split(':')[0]) == lines[4]
+    alive = lambda i: bool(PROC_ID.fullmatch(i)) and proc_id(i.split(':')[0]) == i
+    if alive(lines[4]):
+        return True
+    return cancelled and lines[1].startswith('cancelled-') and len(lines) > 5 and alive(lines[5])
 
 
 def observe():
@@ -290,7 +294,7 @@ def reconcile(st, seen):
         return False
     # A quit whose game is gone but whose stuck Nexus launcher could not be closed: said until that launcher is gone
     # (the next launch would be refused by it), then ended.
-    if phase == 'quit_failed' and st.get('cause') == 'launch' and launch_worker_alive(app):
+    if phase == 'quit_failed' and st.get('cause') == 'launch' and launch_worker_alive(app, cancelled=True):
         return True                  # a launch that could not be stopped yet: uncertain while its worker can still start it
     if phase == 'quit_failed' and st.get('cause') == 'launcher':
         # The game is gone (had anything of it run, the branches above kept it). Said while the stuck launcher is still
@@ -324,7 +328,10 @@ def main(argv):
             st = load()
             # A launch refused while a quit is at work: kept in the history (the loading screen reads it there), the
             # record still says the quit (its worker owns it until it writes its outcome).
-            busy = st['phase'] == 'quitting' and argv[1] == 'refused' and quit_alive()
+            busy = argv[1] == 'refused' and (
+                (st['phase'] == 'quitting' and quit_alive()) or
+                # (Nor while a launch a quit could not stop yet is still said: it can still start its game.)
+                (st['phase'] == 'quit_failed' and st.get('cause') == 'launch' and launch_worker_alive(st['app'], cancelled=True)))
             event(st, argv[1], argv[2][:200], argv[3], argv[4][:300], current=not busy,
                   cause=(argv[5] if len(argv) >= 6 else '')[:20], stuck=argv[6] if len(argv) == 7 else '')
             save(st)

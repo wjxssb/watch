@@ -83,8 +83,16 @@ case ${1:-} in
     # again on the PC meanwhile), never this quit's to end. (Without a run named, as on the PC: those running now.)
     bound=""; other_run=""
     if [ -n "$run_gen" ]; then
-      bound=$(/usr/bin/python3 -I "$HERE/game-state.py" is-run "$run_epoch" "$run_gen" "$name" 2>/dev/null); rc=$?
+      # (A scan that could not tell is tried again; still not: this quit ends nothing and says so, never guessing.)
+      for _ in 1 2 3; do
+        bound=$(/usr/bin/python3 -I "$HERE/game-state.py" is-run "$run_epoch" "$run_gen" "$name" 2>/dev/null); rc=$?
+        [ $rc -ne 3 ] && break; sleep 1
+      done
       [ $rc -eq 1 ] && exit 0
+      if [ $rc -ne 0 ]; then
+        /usr/bin/python3 -I "$HERE/game-state.py" set quit_failed "$name" pc "电脑上的游戏查不清楚，没有关：请再试一次" >/dev/null 2>&1
+        exit 5
+      fi
     elif [ -n "$name" ]; then
       bound=$(/usr/bin/python3 -I "$HERE/game-state.py" run-ids "$name" 2>/dev/null)
     fi
@@ -327,7 +335,9 @@ case ${1:-} in
         if [ -n "$launch_pending" ]; then
           # Kept, marked cancelled, while its worker lives: no new launch replaces it, the launch itself never starts
           # at its last check (its token is no longer its own), and the record tells its worker by it.
-          { sed -n 1p "$claim"; echo "cancelled-$token"; sed -n 3,5p "$claim"; } > "$claim.new" && mv "$claim.new" "$claim"
+          # (Line 6: this quit, which keeps watching it below.)
+          { sed -n 1p "$claim"; echo "cancelled-$token"; sed -n 3,5p "$claim"; echo "$$:$self_start"; } > "$claim.new" && mv "$claim.new" "$claim"
+          token="cancelled-$token"
         else
           rm -f "$claim"
         fi
@@ -335,6 +345,30 @@ case ${1:-} in
       [ "$(sed -n 3p "$cancel" 2>/dev/null)" = "$$" ] && rm -f "$cancel"
     fi
     exec 9>&-
+    if [ -n "$launch_pending" ]; then
+      # Said as not done (uncertain) already; this quit still watches that launch: until its worker is gone, then 60 s
+      # for what it handed over, ending whatever of the game comes up (the wearer asked for it closed). Then the outcome.
+      while worker_alive; do sleep 2; done
+      until=$(( $(up) + 60 ))
+      while [ -z "$other_run" ] && [ "$(up)" -lt "$until" ]; do
+        [ "$(sed -n 2p "$claim" 2>/dev/null)" != "$token" ] && break      # (its claim taken by another quit or launch)
+        sleep 1; end_them >/dev/null
+      done
+      out=2
+      for _ in $(seq 10); do
+        [ -n "$other_run" ] && break
+        left=$(of_game "$want") && [ -z "$left" ] && quiet && { out=0; break; }
+        end_them >/dev/null; sleep 1
+      done
+      exec 9>"$lock"
+      if flock -w 5 9; then
+        [ "$(sed -n 2p "$claim" 2>/dev/null)" = "$token" ] && rm -f "$claim"
+      fi
+      exec 9>&-
+      if [ -n "$other_run" ]; then /usr/bin/python3 -I "$HERE/game-state.py" new-run "$name" >/dev/null 2>&1
+      elif [ $out -eq 0 ]; then state ended "${name:-$want}" watch "已关闭（启动停下了）"
+      else state quit_failed "${name:-$want}" pc "没能完全关掉：请在电脑上关掉它"; fi
+    fi
     if [ $out -eq 2 ]; then exit 5; fi
     exit 0
     ;;

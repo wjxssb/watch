@@ -200,6 +200,17 @@ sleep 300 & victim=$!; pids+=($victim)
 kill -0 "$victim" 2>/dev/null; check "signal: a pid now another process (start time differs) is left alone" "$?" "0"
 vid=$(pid_id $victim)
 check "signal: that very process is signalled" "$(/usr/bin/python3 -I "$here/game-state.py" signal TERM "$vid")" "$vid"
+# A launch a quit could not stop yet (its worker alive, its claim marked cancelled): said as uncertain while it can still
+# start its game, a refused launch meanwhile does not replace that, and once it is over the record ends as usual.
+sleep 300 & w9=$!; pids+=($w9)
+printf '%s\n%s\n\n%s\n%s\n' "Race Game" "cancelled-t9" "$(cut -d. -f1 /proc/uptime)" "$(pid_id $w9)" > "$home/run/opencode-watch/game-launching"
+set_ quit_failed "Race Game" pc "启动还没停下" launch; get >/dev/null; sleep 5.2
+check "a launch that may still start stays uncertain (no game seen for 5 s)" "$(field phase cause)" "quit_failed launch"
+set_ refused "City Game" pc "Race Game 的启动还没停下"
+check "…a refused launch meanwhile is kept in the history only" "$(field phase app)" "quit_failed Race Game"
+kill "$w9"; sleep 0.3; get >/dev/null; sleep 5.2
+check "…its worker gone: ended" "$(field phase)" "ended"
+rm -f "$home/run/opencode-watch/game-launching"
 # A real quit through game-ctl.sh: quitting, then ended (written before its mark goes).
 set_ launching "Race Game" watch "手表点了 Race Game"
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-2\race.exe'

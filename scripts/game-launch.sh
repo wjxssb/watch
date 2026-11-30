@@ -60,9 +60,11 @@ if [ -f "$RES" ] && [ "$(sed -n 3p "$RES")" = up ]; then
 fi
 # A claim's worker (line 5, "pid:start") still that very process: its launch can still start its game, whatever the
 # claim's age (a GPU switch can take minutes), so the claim still holds the PC.
+# (Also a claim marked cancelled whose quit, line 6, still watches what that launch may yet start.)
+is_proc() { local s; case $1 in [0-9]*:[0-9]*) ;; *) return 1 ;; esac; s=$(awk '{sub(/.*\) /,""); print $20}' "/proc/${1%%:*}/stat" 2>/dev/null); [ "${1%%:*}:$s" = "$1" ]; }
 claim_worker_alive() {
-  local w s; w=$(sed -n 5p "$RES" 2>/dev/null); case $w in [0-9]*:[0-9]*) ;; *) return 1 ;; esac
-  s=$(awk '{sub(/.*\) /,""); print $20}' "/proc/${w%%:*}/stat" 2>/dev/null); [ "${w%%:*}:$s" = "$w" ]
+  is_proc "$(sed -n 5p "$RES" 2>/dev/null)" && return 0
+  case $(sed -n 2p "$RES" 2>/dev/null) in cancelled-*) is_proc "$(sed -n 6p "$RES" 2>/dev/null)" ;; *) return 1 ;; esac
 }
 if [ -f "$RES" ] && { [ "$(age_of "$RES" 4)" -lt 150 ] || claim_worker_alive; }; then
   was=$(head -n 1 "$RES" | head -c 200)

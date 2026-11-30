@@ -265,8 +265,11 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     val nowSays = when {
                         mine && now.phase == "running" -> "$appName 又在电脑上运行了"
                         mine && now.phase == "preparing" -> "启动器正在准备 $appName"
+                        mine && now.phase == "launching" -> "$appName 正在电脑上启动"
+                        mine && now.phase == "quitting" -> "$appName 正在关闭"
                         mine && now.phase == "ended" -> "$appName 已在电脑上关掉了"
-                        !mine && now.phase in listOf("running", "preparing") -> "电脑上开着的是 ${now.app}"
+                        mine && now.phase in listOf("quit_failed", "refused") -> now.why.ifEmpty { "$appName：电脑上没有完成" }
+                        !mine && now.phase in listOf("running", "preparing", "launching") -> "电脑上开着的是 ${now.app}"
                         else -> null
                     }
                     if (newer && nowSays != null && nowSays != pcSays) say(nowSays)
