@@ -170,7 +170,12 @@ def run():
             copy.terminate()
             copy = None
 
-    def end(*_):
+    stopping = []
+
+    def asked_to_stop(*_):
+        stopping.append(True)               # handled between steps, never in the middle of a move
+
+    def end():
         for _ in range(3):                      # a restore PipeWire did not take: tried again, then kept for next time
             put_back()
             if not moved:
@@ -185,7 +190,7 @@ def run():
             moved[(node, serial)] = before
     except (OSError, ValueError, TypeError):
         pass
-    signal.signal(signal.SIGTERM, end)
+    signal.signal(signal.SIGTERM, asked_to_stop)
 
     def keep_home():
         # The default output, as it changes (no polling): the PC's own is remembered; the sink made the default by
@@ -213,10 +218,17 @@ def run():
     home = default_sink() if default_sink() != SINK else ''
     import threading
     threading.Thread(target=keep_home, daemon=True).start()
+    def pause(seconds):
+        end_at = time.monotonic() + seconds
+        while time.monotonic() < end_at and not stopping:
+            time.sleep(0.05)
+
     while True:
+        if stopping:
+            end()
         objects = dump()
         if objects is None:                    # not read this time: nothing is decided on it
-            time.sleep(1)
+            pause(1)
             continue
         if node_id(objects, SINK) is None:
             ensure_sink()
@@ -264,6 +276,8 @@ def run():
                 except (TypeError, ValueError):
                     continue
                 key = (n['id'], props.get('object.serial'))
+                if pid in pids and key in moved and targets(objects).get(n['id']) != SINK:
+                    set_target(n['id'], SINK)          # written down but not done (or undone): done now
                 if pid in pids and key not in moved:
                     # Where it played by its own choice is written down first, then it is moved (a crash in between
                     # leaves a restore owed, never a stream on the watch with nowhere to go back to).
@@ -278,7 +292,7 @@ def run():
                     if set_target(n['id'], before if isinstance(before, str) and before and before != SINK else None):
                         del moved[key]
                         save()
-        time.sleep(1)
+        pause(1)
 
 
 def start(kind, ident=''):
