@@ -98,6 +98,9 @@ case ${1:-} in
     # A launch of this game other than the one there when the quit was confirmed is a new one (begun since, perhaps
     # while this quit waited for another): never this quit's to end.
     if [ -n "$name" ] && [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "$name" ] && [ "$(sed -n 2p "$claim")" != "$admitted" ]; then
+      # The record goes back to that newer launch (this quit's own step was written before it was known).
+      state launching "$name" watch "又点开了 $name：这次关闭不作数"
+      [ "$(sed -n 3p "$cancel" 2>/dev/null)" = "$$" ] && rm -f "$cancel"
       exit 0
     fi
     if [ -n "$name" ] && [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "$name" ]; then
