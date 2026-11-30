@@ -54,10 +54,6 @@ CANCEL=$RUN/opencode-watch/game-cancelling
 if [ -f "$CANCEL" ] && /usr/bin/python3 -I "$(dirname "$0")/game-state.py" quit-alive 2>/dev/null; then     # its worker still at work (that very process)
   refuse "$(sed -n 1p "$CANCEL") 正在关闭：稍等一下再开 $name"
 fi
-# A claim whose game came up and is gone again (closed on the PC) no longer holds it.
-if [ -f "$RES" ] && [ "$(sed -n 3p "$RES")" = up ]; then
-  running_game >/dev/null; [ $? -eq 1 ] && rm -f "$RES"     # only when the scan worked and found none (3: not known)
-fi
 # A claim's worker (line 5, "pid:start") still that very process: its launch can still start its game, whatever the
 # claim's age (a GPU switch can take minutes), so the claim still holds the PC.
 # (Also a claim marked cancelled whose quit, line 6, still watches what that launch may yet start.)
@@ -66,6 +62,11 @@ claim_worker_alive() {
   is_proc "$(sed -n 5p "$RES" 2>/dev/null)" && return 0
   case $(sed -n 2p "$RES" 2>/dev/null) in cancelled-*) is_proc "$(sed -n 6p "$RES" 2>/dev/null)" ;; *) return 1 ;; esac
 }
+# A claim whose game came up and is gone again (closed on the PC) no longer holds it (one whose worker, or the quit
+# watching it, still lives does: that launch can still start something).
+if [ -f "$RES" ] && [ "$(sed -n 3p "$RES")" = up ] && ! claim_worker_alive; then
+  running_game >/dev/null; [ $? -eq 1 ] && rm -f "$RES"     # only when the scan worked and found none (3: not known)
+fi
 if [ -f "$RES" ] && { [ "$(age_of "$RES" 4)" -lt 150 ] || claim_worker_alive; }; then
   was=$(head -n 1 "$RES" | head -c 200)
   # A launch a quit could not stop yet (its claim marked cancelled): nothing starts until it is over.

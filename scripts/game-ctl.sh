@@ -48,7 +48,7 @@ case ${1:-} in
     claim=$RUN/opencode-watch/game-launching
     exec 9>"$RUN/opencode-watch/game-launch.lock"
     if flock -w 5 9 && [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "${2:-}" ] && [ -z "$(sed -n 3p "$claim")" ]; then
-      { sed -n 1,2p "$claim"; echo up; sed -n 4,5p "$claim"; } > "$claim.new" && touch -r "$claim" "$claim.new" && mv "$claim.new" "$claim"
+      { sed -n 1,2p "$claim"; echo up; sed -n '4,$p' "$claim"; } > "$claim.new" && touch -r "$claim" "$claim.new" && mv "$claim.new" "$claim"
     fi
     ;;
   token)
@@ -82,6 +82,13 @@ case ${1:-} in
     # run was checked on: before every signal, a game whose run processes are all others is a new run (closed and opened
     # again on the PC meanwhile), never this quit's to end. (Without a run named, as on the PC: those running now.)
     bound=""; other_run=""
+    # A quit already watching a launch it could not stop yet (its claim marked cancelled, line 6 that quit): it ends
+    # what that launch starts and writes the outcome; this one adds nothing (nor a "quitting" it would never settle).
+    if [ -n "$name" ] && [ "$(sed -n 1p "$claim" 2>/dev/null)" = "$name" ]; then
+      case $(sed -n 2p "$claim" 2>/dev/null) in cancelled-*)
+        [ -n "$(alive_ids "$(sed -n 6p "$claim" 2>/dev/null)")" ] && exit 0 ;;
+      esac
+    fi
     if [ -n "$run_gen" ]; then
       # (A scan that could not tell is tried again; still not: this quit ends nothing and says so, never guessing.)
       for _ in 1 2 3; do
@@ -348,15 +355,16 @@ case ${1:-} in
     if [ -n "$launch_pending" ]; then
       # Said as not done (uncertain) already; this quit still watches that launch: until its worker is gone, then 60 s
       # for what it handed over, ending whatever of the game comes up (the wearer asked for it closed). Then the outcome.
-      while worker_alive; do sleep 2; done
+      # Its claim no longer this quit's (taken by another quit or launch): nothing more is signalled or said by it.
+      owned() { [ "$(sed -n 2p "$claim" 2>/dev/null)" = "$token" ]; }
+      while worker_alive && owned; do sleep 2; done
       until=$(( $(up) + 60 ))
-      while [ -z "$other_run" ] && [ "$(up)" -lt "$until" ]; do
-        [ "$(sed -n 2p "$claim" 2>/dev/null)" != "$token" ] && break      # (its claim taken by another quit or launch)
-        sleep 1; end_them >/dev/null
-      done
+      while [ -z "$other_run" ] && [ "$(up)" -lt "$until" ] && owned; do sleep 1; owned && end_them >/dev/null; done
+      owned || exit 0
       out=2
       for _ in $(seq 10); do
         [ -n "$other_run" ] && break
+        owned || exit 0
         left=$(of_game "$want") && [ -z "$left" ] && quiet && { out=0; break; }
         end_them >/dev/null; sleep 1
       done
