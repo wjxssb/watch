@@ -230,6 +230,8 @@ fun AppsScreen(sessionId: String) {
     // happen, a second one does it). After a switch the chip follows the PC until it has finished.
     var gpuArmed by remember { mutableStateOf(false) }
     var gpuSwitching by remember { mutableStateOf(false) }
+    // A hand-back the PC owes (after a game): followed while this screen is up, so the chip shows when it has landed.
+    LaunchedEffect(GameHub.handback) { while (GameHub.handback) { kotlinx.coroutines.delay(5000); GameHub.gpuNow(app) } }
     fun switchGpu() {
         val to = if (GameHub.gpu == "game") "model" else "game"
         if (!gpuArmed) { gpuArmed = true; armed = null; return }

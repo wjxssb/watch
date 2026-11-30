@@ -338,8 +338,7 @@ let switching: Promise<unknown> | null = null
  * Kept in line while nobody asks (the user, 2026-11-30: after a game the watch started, the cards must go back to the
  * local models even when the game is quit on the PC with the watch away). Every 10 s the record file is read (no scan);
  * only while a game is going or a hand-back is owed is the record brought in line with what runs (game-state.py get),
- * and an owed hand-back tried again once a minute (game-ctl.sh to-models: it refuses by itself while a game runs or
- * starts), for 30 minutes at most.
+ * and an owed hand-back tried again (game-ctl.sh to-models: it refuses by itself while a game runs or starts) until done.
  */
 let handbackTried = 0
 async function keepInLine() {
@@ -351,11 +350,10 @@ async function keepInLine() {
   let rec: Json = {}
   try { rec = JSON.parse(now) } catch {}
   if (rec.handback !== "pending" || switching) return
-  if (Date.now() / 1000 - Number(rec.handback_since || 0) > 1800) {
-    await run(["/usr/bin/python3", "-I", GAME_STATE, "handback", "clear"], 3000)      // given up: the chip shows the mode
-    return
-  }
-  if (Date.now() - handbackTried < 60_000) return
+  // Owed until the cards are with the models or games are asked for again (never dropped): once a minute for the first
+  // 30 minutes, then every 5 (a game running for hours keeps refusing it, and that costs a scan each time).
+  const late = Date.now() / 1000 - Number(rec.handback_since || 0) > 1800
+  if (Date.now() - handbackTried < (late ? 300_000 : 60_000)) return
   handbackTried = Date.now()
   gpuSeen = null
   switching = run([GAME_CTL, "to-models"], 300_000).finally(() => { switching = null; gpuSeen = null })

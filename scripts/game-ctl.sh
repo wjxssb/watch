@@ -84,10 +84,16 @@ case ${1:-} in
     # claims; this one holds it through the whole hand-back (until gpu-mode model is done).
     exec 7>"$RUN/opencode-watch/gpu-switch.lock"
     flock -n 7 || { echo "正在切换显卡"; exit 3; }
-    if ! [ -e "$RUN/gpu-mode.gaming" ] && [ "$("$GPU" status 2>/dev/null | sed -n 's/^模式:[[:space:]]*//p' | head -1 | grep -c 游戏)" -eq 0 ]; then
-      # The cards are with the models already: a hand-back still owed is settled.
-      [ "${2:-}" = check ] || /usr/bin/python3 -I "$HERE/game-state.py" handback clear >/dev/null 2>&1
-      exit 0
+    mode=$("$GPU" status 2>/dev/null | sed -n 's/^模式:[[:space:]]*//p' | head -1)
+    if ! [ -e "$RUN/gpu-mode.gaming" ]; then
+      case $mode in
+        *游戏*) ;;
+        *模型*)
+          # The cards are with the models already (said so by gpu-mode itself): a hand-back still owed is settled.
+          [ "${2:-}" = check ] || /usr/bin/python3 -I "$HERE/game-state.py" handback clear >/dev/null 2>&1
+          exit 0 ;;
+        *) echo "显卡现在的用途查不清楚"; exit 3 ;;      # (not proof of anything: an owed hand-back stays owed)
+      esac
     fi
     busy() {
       local claim=$RUN/opencode-watch/game-launching c

@@ -260,7 +260,15 @@ printf '#!/bin/sh\n[ "$1" = status ] && echo "模式:      模型"\nexit 0\n' > 
 check "…and settled once the cards are with the models" "$(get | /usr/bin/python3 -I -c "import json,sys; print(json.load(sys.stdin).get('handback'))")" "None"
 # A launch while a hand-back holds the switch: refused, said why.
 exec 5>"$home/run/opencode-watch/gpu-switch.lock"; flock -n 5
-OCW_NEXUS_LAUNCHER_PATTERN="^$home/never( |\$)" "$here/game-launch.sh" "City Game" game steam://rungameid/4242 >/dev/null 2>&1
-check "a launch during a hand-back is refused" "$(field phase why)" "refused 显卡正在切回本地模型：等一会儿再开 City Game"
+OCW_NEXUS_LAUNCHER_PATTERN="^$home/never( |\$)" "$here/game-launch.sh" "City Game" game steam://rungameid/4242 >/dev/null 2>&1 5>&-
+check "a launch during a hand-back is refused (said in the history; the launch going on stays the record's)" \
+  "$(get | /usr/bin/python3 -I -c "import json,sys; d=json.load(sys.stdin); e=d['history'][-1]; print(d['phase'], e['phase'], e['why'])")" \
+  "launching refused 显卡正在切回本地模型：等一会儿再开 City Game"
 exec 5>&-
+# A gpu-mode whose status cannot be read is no proof: an owed hand-back stays owed.
+/usr/bin/python3 -I "$here/game-state.py" handback pending
+printf '#!/bin/sh\nexit 1\n' > "$home/.local/bin/gpu-mode"
+msg=$("$here/game-ctl.sh" to-models); rc=$?
+check "to-models with an unreadable gpu-mode: not settled, said why" "$msg $rc $(field handback)" "显卡现在的用途查不清楚 3 pending"
+
 exit $fail

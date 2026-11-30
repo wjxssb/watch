@@ -344,6 +344,9 @@ def main(argv):
             # record still says the quit (its worker owns it until it writes its outcome).
             busy = argv[1] == 'refused' and (
                 (st['phase'] == 'quitting' and quit_alive()) or
+                # A refusal while a run is going (another client's launch, a second tap): that run stays what the record
+                # says; the refusal is history only (the loading screen reads it there).
+                st['phase'] in ('launching', 'preparing', 'running', 'quit_failed') or
                 # (Nor while a launch a quit could not stop yet is still said: it can still start its game.)
                 (st['phase'] == 'quit_failed' and st.get('cause') == 'launch' and launch_worker_alive(st['app'], cancelled=True)))
             event(st, argv[1], argv[2][:200], argv[3], argv[4][:300], current=not busy,
