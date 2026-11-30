@@ -18,7 +18,7 @@ for g in "游戏甲:ccc333" "游戏乙:ddd444" "Twin:eee555" "Twin:fff666"; do
   printf '[Desktop Entry]\nName=%s\nExec=/bin/sh "%s" "%s"\nX-Xodus-Nexus-Game=%s\n' "$n" "$home/.config/xodus-nexus/shortcuts/launch-game" "$id" "$id" \
     > "$home/.local/share/applications/xodus-nexus-game-dd-$id.desktop"
 done
-spawn() { local envset=$1 name=$2; env $envset bash -c "exec -a '$name' sleep 60" & pids+=($!); }
+spawn() { local envset=$1 name=$2; env $envset bash -c "exec -a '$name' sleep 300" & pids+=($!); }
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\home\x\Games\Xodus Nexus\.xodus-chain-q1\game.exe'
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'xodus-cli'
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-bbb222 'Z:\home\x\Games\Xodus Nexus\Other-Game\other.exe'
@@ -59,7 +59,25 @@ HOME=$home /usr/bin/python3 -I "$here/game-procs.py" of nexus:Other-Game >/dev/n
 mv "$home/gone.desktop" "$home/.local/share/applications/xodus-nexus-game-dd-bbb222.desktop"
 # 退出 itself, in a scratch runtime folder: the game and its preparing step end; what only inherited its id stays.
 run=$(mktemp -d); trap 'kill "${pids[@]}" 2>/dev/null; rm -rf "$home" "$run"' EXIT
+# Nexus's launcher stand-in (only it may be closed by these tests: never the real one).
+fake=$home/fakebin; mkdir -p "$fake"; ln -s "$(command -v sleep)" "$fake/xodus-nexus.bin"
+"$fake/xodus-nexus.bin" 600 & pids+=($!); nexus_pid=$!
+export OCW_NEXUS_LAUNCHER_PATTERN="^$fake/xodus-nexus\\.bin( |\$)"
+t0=$(date +%s)
 HOME=$home XDG_RUNTIME_DIR=$run "$here/game-ctl.sh" stop nexus:Test-Game "Test Game" - >/dev/null; check "退出 finishes cleanly" "$?" "0"
+# Its preparing step never ended by itself here: after the game's program, 30 s for it, then by force, and the
+# launcher (its stand-in) closed so it starts afresh.
+check "退出 gave the launcher its time to finish (>= 30 s)" "$(( $(date +%s) - t0 >= 30 ))" "1"
+kill -0 "$nexus_pid" 2>/dev/null; check "a launcher forced to stop is closed (Nexus starts afresh)" "$?" "1"
+# A game whose launcher finishes by itself once the game's program ends: quit without force, launcher left open.
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-ddd444 'Z:\home\x\Games\Xodus Nexus\.xodus-chain-q2\yi.exe'
+jia=${pids[-1]}
+env WINE_APPLICATION_ID=xodus-nexus-game-dd-ddd444 bash -c "exec -a xodus-cli bash -c 'while kill -0 $jia 2>/dev/null; do sleep 0.2; done; sleep 2'" & pids+=($!)
+"$fake/xodus-nexus.bin" 600 & pids+=($!); nexus_pid=$!
+sleep 0.5; t0=$(date +%s)
+HOME=$home XDG_RUNTIME_DIR=$run "$here/game-ctl.sh" stop nexus:游戏乙 "游戏乙" - >/dev/null; check "a clean quit: done" "$?" "0"
+check "a clean quit waits only for the launcher's own cleanup (< 10 s)" "$(( $(date +%s) - t0 < 10 ))" "1"
+kill -0 "$nexus_pid" 2>/dev/null; check "a clean quit leaves the launcher open" "$?" "0"
 check "退出 ended the game and its preparing step" "$(of nexus:Test-Game)" ""
 alive=0; for p in "${pids[@]}"; do [ "$( (tr '\0' '\n' < /proc/$p/cmdline) 2>/dev/null | head -n 1)" = chrome ] && alive=1; done
 check "退出 left the browser that inherited the id" "$alive" "1"

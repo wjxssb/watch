@@ -6,7 +6,8 @@
 #   pids <game>    the process ids of that game's Windows side, one per line
 #   stop <game> [name] [token]   ends that game only (and cancels the launch of <name> still in its claim's life): <game> is steam:<appid> (every process Steam started for that app: the
 #                  SteamAppId in its environment) or nexus (the games under Nexus's games folder). Cancels
-#                  a game still starting to appear (as long as a launch claim lasts, 150 s), asks it to close (TERM), and after 5 s makes it (KILL), each time
+#                  a game still starting to appear (as long as a launch claim lasts, 150 s); a running game's own programs first,
+#                  then up to 30 s for its launcher to finish (saves), then what is left: TERM, 5 s, KILL, each time
 #                  only processes that are still that game. Steam and the Nexus launcher stay. Prints what was ended.
 set -u
 HELPERS='xalia.exe|services.exe|winedevice.exe|plugplay.exe|explorer.exe|rpcss.exe|svchost.exe|tabtip.exe|conhost.exe|steam.exe|start.exe|wineboot.exe|winemenubuilder.exe|steamwebhelper.exe|steamservice.exe|rundll32.exe|cmd.exe'
@@ -103,11 +104,44 @@ case ${1:-} in
     printf '%s\n%s\n%s\n' "$name" "$until" "$$" > "$cancel"      # held while this worker lives (its pid)
     exec 9>&-
     # A scan that failed (exit 3) is never "nothing left": what it found is still ended, and the wait goes on.
+    # The game's own programs: the .exe processes of it that are not Wine's or Steam's helpers ("pid name" lines in).
+    own_programs() { grep -E '\.[eE][xX][eE]$' | awk -v h="^($HELPERS)\$" '{n=$0; sub(/^[0-9]+ /,"",n); if (tolower(n) !~ h) print $1}'; }
+    # Its launcher's chain was ended by force (Nexus's run cut short): Nexus then holds the game as "still finishing
+    # cleanup" and refuses every new launch until it starts afresh (2026-11-30), so the Nexus launcher is closed too
+    # (the next launch starts it again). Only for a Nexus game; Steam is never closed.
+    forced_chain=""
+    close_nexus_if_forced() {
+      case $want in nexus*) ;; *) return ;; esac
+      [ -n "$forced_chain" ] || return
+      local pat=${OCW_NEXUS_LAUNCHER_PATTERN:-'/xodus-nexus\.bin( |$)'}     # (the tests give their own stand-in's)
+      pkill -TERM -u "$(id -u)" -f "$pat" 2>/dev/null
+      for _ in $(seq 20); do pgrep -u "$(id -u)" -f "$pat" >/dev/null || return; sleep 0.5; done
+      pkill -KILL -u "$(id -u)" -f "$pat" 2>/dev/null
+    }
+    # Ended as its launcher expects (2026-11-30: Forza's run cut short by force left Nexus stuck, and a launcher saves
+    # to the cloud on the way out): the game's own programs first, then up to 30 s for the launcher to finish by itself
+    # (saves, presence), and only what is left after that by force (TERM, 5 s, KILL). A game still being prepared (no
+    # program of its own yet) is a launch being cancelled: its chain is ended at once. [graceful] is for the first call.
+    # A scan that failed (exit 3) is never "nothing left": what it found is still ended, and the wait goes on.
     end_them() {
-      local list rc
+      local list rc own
       list=$(of_game "$want"); rc=$?
       [ -n "$list" ] || return $(( rc == 0 ? 1 : 2 ))
       printf '%s\n' "$list" | cut -d' ' -f2- | sort -u
+      own=$(printf '%s\n' "$list" | own_programs)
+      if [ "${1:-}" = graceful ] && [ -n "$own" ]; then
+        printf '%s\n' "$own" | xargs -r kill -TERM 2>/dev/null
+        for _ in $(seq 20); do          # its own programs gone (10 s at most) …
+          sleep 0.5
+          left=$(of_game "$want") && [ -z "$(printf '%s\n' "$left" | own_programs)" ] && break
+        done
+        for _ in $(seq 60); do          # … then the launcher finishes by itself (30 s at most)
+          left=$(of_game "$want") && [ -z "$left" ] && return 0
+          sleep 0.5
+        done
+      fi
+      list=$(of_game "$want")
+      printf '%s\n' "$list" | grep -qE ' (xodus-cli|reaper)$' && forced_chain=1
       printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -TERM 2>/dev/null
       # 5 s to close by itself (Wine's own helpers never answer TERM; a quit waited 15 s on them, 2026-11-30).
       for _ in $(seq 10); do
@@ -119,7 +153,7 @@ case ${1:-} in
       for _ in 1 2 3 4 5 6; do sleep 0.5; left=$(of_game "$want") && [ -z "$left" ] && return 0; done
       return 2
     }
-    end_them
+    end_them graceful
     # Until that launch can no longer produce a process; never past a newer launch replacing its claim.
     while [ "$(date +%s)" -lt "$until" ]; do
       [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" != "$token" ] && break
@@ -132,6 +166,7 @@ case ${1:-} in
       left=$(of_game "$want") && [ -z "$left" ] && { out=0; break; }
       end_them >/dev/null; sleep 1
     done
+    close_nexus_if_forced
     # Not done: said on the PC, and written down for the watch (game-quit-failed: the game, when) BEFORE the closing
     # mark goes, so no poll in between sees neither.
     if [ $out -eq 2 ]; then
