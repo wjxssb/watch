@@ -224,6 +224,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             }
         })
         GameNet.hold(this); heldWifi = true
+        lifecycleScope.launch { while (!stopped) { delay(5_000); GameNet.keepLock(this@GameActivity) } }
         GameNet.useRelay(); heldRelay = true
         // The stream sets the relay up itself (the list may have been left long ago, the node paused and resumed).
         val relayError = GameNet.relay(intent.getStringExtra(EXTRA_TARGET) ?: "", intent.getBooleanExtra(EXTRA_PLAIN, false))

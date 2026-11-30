@@ -47,6 +47,17 @@ object GameNet {
         }
     }
 
+    /** While a stream holds it: the lock taken if it is not (a failed acquire is tried again during play). */
+    fun keepLock(ctx: Context) {
+        synchronized(this) {
+            if (holders == 0 || wifiLock != null) return
+            wifiLock = runCatching {
+                ctx.applicationContext.getSystemService(WifiManager::class.java).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "ocw:game")
+                    .apply { setReferenceCounted(false); acquire() }
+            }.getOrNull()
+        }
+    }
+
     fun release() {
         synchronized(this) {
             if (holders == 0 || --holders > 0) return
