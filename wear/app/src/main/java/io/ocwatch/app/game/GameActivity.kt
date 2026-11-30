@@ -498,6 +498,12 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 val trouble = stopped || slow || pcSays.isNotEmpty()
                 Text(if (pcSays.isNotEmpty()) pcSays else if (status.isNotEmpty() && status != "连接中…") status else if (slow) "还没加载好" else startNote, color = ACCENT.copy(alpha = glow), fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 36.dp))
+                // The PC has not answered for a while: what is said above is the last thing known, never asserted as now.
+                if (pcUnsure && !stopped) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(if (pcSays.isNotEmpty()) "电脑没有回答 · 这是上次的结果" else "电脑没有回答 · 游戏状态不确定", color = Color(0xFFB8B0A8), fontSize = 11.sp,
+                        textAlign = TextAlign.Center, maxLines = 2, modifier = Modifier.padding(horizontal = 36.dp))
+                }
                 if (trouble) {
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {

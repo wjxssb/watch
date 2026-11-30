@@ -169,6 +169,27 @@ kill -0 "$r8" 2>/dev/null; check "a stop for an older run ends nothing" "$?" "0"
 check "…and writes nothing (the record still on the running game)" "$(field phase seq)" "running $seq0"
 OCW_NEXUS_LAUNCHER_PATTERN="^$home/never( |\$)" "$here/game-ctl.sh" stop nexus:Race-Game "Race Game" - "$ep" "$gn" >/dev/null
 kill -0 "$r8" 2>/dev/null; check "a stop for the run itself ends it" "$?" "1"
+# Closed and started again on the PC between two looks: a new run by its launcher's run process (a stop for the old
+# one is refused), never by the game's own programs coming and going inside one run.
+spawn SteamAppId=4242 reaper; ra=${pids[-1]}; spawn SteamAppId=4242 'C:\city\city.exe'; ca=${pids[-1]}
+check "a Steam game on the PC: running" "$(field phase app)" "running City Game"
+ep=$(field epoch); g1=$(field gen)
+kill "$ca"; spawn SteamAppId=4242 'C:\city\city-real.exe'; cb=${pids[-1]}
+check "its program handed over inside the same run (same reaper): the same run" "$(field phase gen)" "running $g1"
+kill "$ra" "$cb"; spawn SteamAppId=4242 reaper; rb=${pids[-1]}; spawn SteamAppId=4242 'C:\city\city.exe'; cc=${pids[-1]}
+check "closed and opened again with no look between: a new run, said so" "$(field phase why) $(( $(field gen) > g1 ))" "running 又开了一局 1"
+/usr/bin/python3 -I "$here/game-state.py" is-run "$ep" "$g1" "City Game"; check "…a stop meant for the old run is not this one" "$?" "1"
+kill "$rb" "$cc"; sleep 0.3; get >/dev/null; sleep 5.2; get >/dev/null
+# A quit while a launch's worker still runs (a GPU switch that stalled past the claim's 150 s): the quit waits for that
+# worker to be gone (it may still start the game), never kills it, and is not over before.
+sleep 3 & worker=$!; pids+=($worker)
+printf '%s\n%s\n\n%s\n%s\n' "Race Game" "tok-old" "$(( $(cut -d. -f1 /proc/uptime) - 200 ))" "$(pid_id $worker)" > "$home/run/opencode-watch/game-launching"
+set_ launching "Race Game" watch "手表点了 Race Game"
+t0=$(cut -d. -f1 /proc/uptime)
+OCW_NEXUS_LAUNCHER_PATTERN="^$home/never( |\$)" "$here/game-ctl.sh" stop nexus:Race-Game "Race Game" tok-old >/dev/null
+t1=$(cut -d. -f1 /proc/uptime)
+kill -0 "$worker" 2>/dev/null; check "a stalled launch's worker is waited for, never killed" "$? $(( t1 - t0 >= 3 ))" "1 1"
+check "…the claim goes, and the quit is over only after it" "$([ -f "$home/run/opencode-watch/game-launching" ]; echo $?) $(field phase)" "1 ended"
 # A real quit through game-ctl.sh: quitting, then ended (written before its mark goes).
 set_ launching "Race Game" watch "手表点了 Race Game"
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-2\race.exe'

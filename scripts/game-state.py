@@ -67,7 +67,7 @@ def save(st):
     os.replace(tmp, STATE)
 
 
-def event(st, phase, app, by, why, current=True, cause='', stuck=''):
+def event(st, phase, app, by, why, current=True, cause='', stuck='', new_run=False):
     """One step: kept in the history, and (unless [current] is False) what the record says now. [cause]: what a
     quit_failed is about ("launcher": the game is gone but the Nexus launcher could not be closed; "": the game)."""
     now = time.time()
@@ -76,8 +76,9 @@ def event(st, phase, app, by, why, current=True, cause='', stuck=''):
         st.pop('gone_since', None)      # an absence is timed for the state it was seen in, never carried into a new one
         # A new run of a game: a launch, or a game seen starting while none of it was going on before.
         going = st.get('phase') in ('launching', 'preparing', 'running', 'quitting', 'quit_failed')
-        if phase == 'launching' or (phase in ('preparing', 'running') and (not going or st.get('app') != app)):
+        if new_run or phase == 'launching' or (phase in ('preparing', 'running') and (not going or st.get('app') != app)):
             st['gen'] = int(st.get('gen', 0)) + 1
+            st.pop('run_ids', None)       # a new run collects its own launcher processes
         # Durations on the monotonic clock (a PC clock set back never freezes them); the wall clock only to show.
         st.update(phase=phase, app=app, by=by, why=why, since=now, since_mono=time.monotonic(), cause=cause)
     if cause == 'launcher':
@@ -114,12 +115,29 @@ SCAN_BUDGET = 3.0            # s for all scans together: under the gateway's 4 s
 
 
 def scan(ident, timeout):
-    """(up, any, known) of one game: its own program runs, anything of it runs (its launcher preparing it too)."""
+    """(up, any, known, run ids) of one game: its own program runs, anything of it runs (its launcher preparing it
+    too), and its launcher's run processes as "pid:start" (a different set is a different run)."""
     r = subprocess.run(['/usr/bin/python3', '-I', str(HERE / 'game-procs.py'), 'of', ident],
                        capture_output=True, text=True, timeout=timeout)
-    names = [line.split(' ', 1)[1] for line in r.stdout.splitlines() if ' ' in line]
+    rows = [line.split(' ', 1) for line in r.stdout.splitlines() if ' ' in line]
+    names = [n for _, n in rows]
     up = any(n.lower().endswith('.exe') and n.lower() not in OWN_HELPERS for n in names)
-    return up, bool(names), r.returncode == 0
+    runs = {i for i in (proc_id(p) for p, n in rows if run_process(p, n)) if i}
+    return up, bool(names), r.returncode == 0, runs
+
+
+def run_process(pid, name):
+    """A launcher's own process for one run of a game: Steam's reaper, Nexus's "xodus-cli run" (its other commands are
+    short errands, not a run)."""
+    low = name.lower()
+    if low == 'reaper':
+        return True
+    if low != 'xodus-cli':
+        return False
+    try:
+        return Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')[1:2] == [b'run']
+    except OSError:
+        return False
 
 
 def alive(pid):
@@ -148,18 +166,20 @@ def observe():
     quitting = quit_alive()
     up = prep = ''
     known = True
+    runs = {}
     deadline = time.monotonic() + SCAN_BUDGET
     for name, ident in apps():
         left = deadline - time.monotonic()
         if left < 0.1:
             raise TimeoutError('scans took too long')     # not known (the absence timer starts over)
-        u, a, k = scan(ident, left)
+        u, a, k, r = scan(ident, left)
         known = known and k
+        runs[name] = r
         if u and not up:
             up = name
         elif a and not prep:
             prep = name
-    return up, prep, known, quitting, launcher_alive()
+    return up, prep, known, quitting, launcher_alive(), runs
 
 
 def proc_id(pid):
@@ -183,6 +203,24 @@ def launcher_alive():
 GONE_AFTER = 5               # s with nothing of a game seen before it counts as ended (a launcher may hand over)
 
 
+def same_run(st, app, runs):
+    """Whether what runs now for [app] is still the record's run: False when its launcher's run processes are all
+    different from those seen in this run (closed and started again between two looks); the record keeps them."""
+    now = set(runs.get(app) or ())
+    before = set(st.get('run_ids') or ())
+    going = st.get('phase') in ('preparing', 'running', 'quit_failed')
+    if going and st.get('app') == app and before and now and not (before & now):
+        return False
+    return True
+
+
+def note_run(st, app, runs):
+    # The run's launcher processes seen now (those that ended are no proof of anything any more).
+    now = set(runs.get(app) or ())
+    if now and st.get('app') == app:
+        st['run_ids'] = sorted(now)[:8]
+
+
 def present(st, seen):
     """Whether anything of the record's game (its program, or its launcher preparing it) was seen just now; None when
     what runs could not be told."""
@@ -194,7 +232,7 @@ def present(st, seen):
 def reconcile(st, seen):
     """The record brought in line with what was seen. Never touches a quit's own steps: the quit worker writes
     quitting and its outcome. Returns whether what runs was fully known."""
-    up, prep, known, quitting, launcher = seen
+    up, prep, known, quitting, launcher, runs = seen
     now = time.time()
     phase, app = st['phase'], st['app']
     # The owed close of a stuck Nexus launcher is settled once no launcher runs (closed on the PC, or by a launch),
@@ -205,6 +243,13 @@ def reconcile(st, seen):
         return known                 # a quit at work: its worker owns the record until it has written its outcome
     if up:
         st.pop('gone_since', None)
+        if not same_run(st, up, runs):
+            # Closed and started again between two looks: a new run (a stop meant for the old one is refused).
+            st.pop('run_ids', None)
+            event(st, 'running', up, 'pc', '又开了一局', new_run=True)
+            note_run(st, up, runs)
+            return known
+        note_run(st, up, runs)
         if phase == 'quit_failed' and app == up:
             return known             # a quit that could not finish stays said while that game still runs
         if phase != 'running' or app != up:
@@ -216,6 +261,12 @@ def reconcile(st, seen):
         return known
     if prep:
         st.pop('gone_since', None)
+        if not same_run(st, prep, runs):
+            st.pop('run_ids', None)
+            event(st, 'preparing', prep, 'pc', '又开了一局', new_run=True)
+            note_run(st, prep, runs)
+            return known
+        note_run(st, prep, runs)
         if phase == 'quit_failed' and app == prep:
             return known
         if phase != 'preparing' or app != prep:
@@ -315,15 +366,17 @@ def main(argv):
         st = load()
         known = False
         if st.get('seq') == started:
-            before = (st.get('seq'), st.get('gone_since'), st.get('owed'), tuple(st.get('owed_procs') or []))
+            def mark(): return (st.get('seq'), st.get('gone_since'), st.get('owed'), tuple(st.get('owed_procs') or []),
+                                tuple(st.get('run_ids') or []))
+            before = mark()
             if seen is not None:
                 known = reconcile(st, seen)
             else:
                 st.pop('gone_since', None)       # the scan failed: not known, and an absence being timed starts over
-            if (st.get('seq'), st.get('gone_since'), st.get('owed'), tuple(st.get('owed_procs') or [])) != before:
+            if mark() != before:
                 save(st)
         out = dict(st, known=known, history=st.get('history', [])[-10:], present=present(st, seen) if known else None)
-        out.pop('gone_since', None)
+        out.pop('gone_since', None); out.pop('run_ids', None)
         sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\n')
         return 0
 

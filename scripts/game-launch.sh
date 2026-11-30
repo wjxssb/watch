@@ -97,19 +97,29 @@ if [ "$how" = nexus ] && [ "$(/usr/bin/python3 -I "$(dirname "$0")/game-state.py
   /usr/bin/python3 -I "$(dirname "$0")/game-state.py" paid >/dev/null 2>&1
 fi
 mine="$$-$(date +%s%N)"
-printf '%s\n%s\n\n%s\n' "$name" "$mine" "$(up)" > "$RES"      # name, token, (up), uptime at claim
+# name, token, (up), uptime at claim, and this launch worker as a process (pid:start: it becomes gpu-mode, same pid),
+# so a quit can tell when this launch can no longer start anything.
+printf '%s\n%s\n\n%s\n%s\n' "$name" "$mine" "$(up)" "$$:$(awk '{sub(/.*\) /,""); print $20}' /proc/$$/stat)" > "$RES"
 state launching "$name" watch "手表点了 $name"
 exec 9>&-                # the claim is the file; the lock was only for checking and claiming at once
 ALLOW=$RUN/opencode-watch/game-allow
 GPU=$HOME/.local/bin/gpu-mode
 mode=$("$GPU" status 2>/dev/null | sed -n 's/^模式:[[:space:]]*//p' | head -1)
-case $mode in *游戏*) exec "$GPU" "$how" "$@" ;; esac
+# Right before starting: this launch is still its claim's and no quit is cancelling it (a quit confirmed while the
+# checks above took their time); else nothing starts. (A quit after this point watches this very process.)
+go() {
+  if [ "$(sed -n 2p "$RES" 2>/dev/null)" != "$mine" ] || /usr/bin/python3 -I "$(dirname "$0")/game-state.py" quit-alive 2>/dev/null; then
+    refuse "启动前已被取消：$name 没有开"
+  fi
+  exec "$GPU" "$how" "$@"
+}
+case $mode in *游戏*) go "$@" ;; esac
 claim=$ALLOW.$$
 if mv "$ALLOW" "$claim" 2>/dev/null; then
   age=$(age_of "$claim" 2)
   for_app=$(sed -n 1p "$claim" | head -c 200)
   rm -f "$claim"
-  if [ "$age" -le 60 ] && [ "$for_app" = "$name" ]; then exec "$GPU" "$how" "$@"; fi
+  if [ "$age" -le 60 ] && [ "$for_app" = "$name" ]; then go "$@"; fi
 fi
 # Nothing starts: this launch's own claim (only that one, checked under the lock) is given up.
 if [ -n "$mine" ]; then

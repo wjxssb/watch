@@ -44,7 +44,7 @@ case ${1:-} in
     claim=$RUN/opencode-watch/game-launching
     exec 9>"$RUN/opencode-watch/game-launch.lock"
     if flock -w 5 9 && [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "${2:-}" ] && [ -z "$(sed -n 3p "$claim")" ]; then
-      { sed -n 1,2p "$claim"; echo up; sed -n 4p "$claim"; } > "$claim.new" && touch -r "$claim" "$claim.new" && mv "$claim.new" "$claim"
+      { sed -n 1,2p "$claim"; echo up; sed -n 4,5p "$claim"; } > "$claim.new" && touch -r "$claim" "$claim.new" && mv "$claim.new" "$claim"
     fi
     ;;
   token)
@@ -129,7 +129,10 @@ case ${1:-} in
       cu=$(sed -n 4p "$claim")
       case $cu in ''|*[!0-9]*) cu=$(( $(up) - ($(date +%s) - $(stat -c %Y "$claim")) )) ;; esac
       deadline=$(( cu + 150 ))
-      if [ "$deadline" -gt "$(up)" ]; then token=$(sed -n 2p "$claim"); until=$deadline; fi
+      # Its token whatever its age: a launch older than its 150 s whose worker still lives (a GPU switch that stalled)
+      # can still start the game, so it is watched below all the same.
+      token=$(sed -n 2p "$claim")
+      [ "$deadline" -gt "$(up)" ] && until=$deadline
     fi
     printf '%s\n%s\n%s\n%s\n' "$name" "$until" "$$" "$self_start" > "$cancel"      # held while this worker lives
     exec 9>&-
@@ -213,10 +216,23 @@ case ${1:-} in
       return 2
     }
     end_them
-    # Until that launch can no longer produce a process; never past a newer launch replacing its claim.
-    while [ "$(up)" -lt "$until" ]; do
+    # Until that launch can no longer produce a process; never past a newer launch replacing its claim. Its worker (the
+    # claim's line 5: game-launch.sh, then gpu-mode, one pid) still alive may still start the game (a GPU switch can take
+    # minutes): watched until it is gone (10 minutes at most), then 30 s more for what it handed over to appear. It is
+    # never killed: a GPU switch cut off midway could leave the local models stopped.
+    worker=""; [ -n "$token" ] && worker=$(sed -n 5p "$claim" 2>/dev/null)
+    worker_alive() {
+      [ -n "$worker" ] || return 1
+      local p=${worker%%:*} s=${worker#*:}
+      [ "$(awk '{sub(/.*\) /,""); print $20}' /proc/$p/stat 2>/dev/null)" = "$s" ]
+    }
+    cap=$(( $(up) + 600 ))
+    while [ "$(up)" -lt "$until" ] || { worker_alive && [ "$(up)" -lt "$cap" ]; }; do
       [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" != "$token" ] && break
       sleep 1; end_them >/dev/null
+      if [ -n "$worker" ] && ! worker_alive; then
+        worker=""; [ "$until" -lt $(( $(up) + 30 )) ] && until=$(( $(up) + 30 ))   # gone: 30 s for what it started
+      fi
     done
     # The outcome, from the end only: done when a scan works and finds nothing of the game (whatever happened on the
     # way); else ended again and looked at again for 10 s, and if still not, not done.

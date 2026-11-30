@@ -721,16 +721,18 @@ fun WorkbenchScreen(sessionId: String?) {
         } else if (pcGame.isNotEmpty() && pcGame !in GameQuits.asked) item(key = "pc-game") {
             val g = GameHub.games.firstOrNull { it.appName == pcGame }
             val poster = g?.let { GameHub.posters[it.appId] }
-            SwipeRow(label = "退出", icon = Ic.Power, modifier = morph(ctx.spec), onAction = {
-                val name = pcGame                 // the game confirmed is the one asked about, whatever changes meanwhile
+            var unsure by remember { mutableStateOf(0) }
+            SwipeRow(label = "退出", icon = Ic.Power, modifier = morph(ctx.spec), resetKey = unsure.takeIf { it > 0 }, onAction = {
+                // The game and its run as the row showed them when swiped (whatever polls change while the confirmation
+                // is open): the PC refuses the stop if that very run is over.
+                val name = pcGame
+                val rec = pcState?.takeIf { it["app"].text == name }
+                val gen = rec?.get("gen")?.long; val epoch = rec?.get("epoch")?.text
+                if (gen == null || epoch.isNullOrEmpty()) { unsure++; store.toast("电脑的游戏状态不确定，稍后再试"); return@SwipeRow }
                 nav.go("quitConfirm", QuitAsk(name, game = true) {
                     GameQuits.asked[name] = android.os.SystemClock.uptimeMillis()
                     store.act("退出游戏") {
                         try {
-                            // The run shown when the wearer confirmed it: the PC refuses the stop if that run is over.
-                            val rec = pcState?.takeIf { it["app"].text == name }
-                            val gen = rec?.get("gen")?.long; val epoch = rec?.get("epoch")?.text
-                            if (gen == null || epoch.isNullOrEmpty()) { GameQuits.asked.remove(name); store.toast("电脑的游戏状态不确定，稍后再试"); return@act }
                             app.api.post("/watch/game/stop", jsonOf("app" to name, "gen" to gen, "epoch" to epoch))
                             store.toast("正在关闭 $name")
                         } catch (e: io.ocwatch.app.net.ApiException) {
