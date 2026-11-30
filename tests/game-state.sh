@@ -278,4 +278,14 @@ printf '#!/bin/sh\n[ "$1" = status ] && echo "模式:      模型"\nexit 0\n' > 
 check "games asked for during a switch stay wanted after the models got the cards" "$(field handback)" "games"
 /usr/bin/python3 -I "$here/game-state.py" handback settled-games
 check "…settled only once the cards are with games" "$(get | /usr/bin/python3 -I -c "import json,sys; print(json.load(sys.stdin).get('handback'))")" "None"
+# Games chosen by the wearer during a run: its end (a quit's or the game's own) gives no automatic hand-back.
+touch "$home/run/gpu-mode.gaming"; printf '#!/bin/sh\necho "$*" >> "%s/gpu-calls"\n[ "$1" = status ] && echo "模式:      游戏"\nexit 0\n' "$home" > "$home/.local/bin/gpu-mode"
+set_ launching "Race Game" watch "手表点了 Race Game"
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-11\race.exe'; r11=${pids[-1]}
+check "a watch run going" "$(field phase)" "running"
+/usr/bin/python3 -I "$here/game-state.py" handback games; : > "$home/gpu-calls"
+/usr/bin/python3 -I "$here/game-state.py" handback auto; check "a watch quit's hand-back gives way to the wearer's games choice" "$? $(field handback)" "1 games"
+kill "$r11"; sleep 0.3; get >/dev/null; sleep 5.2; get >/dev/null; sleep 2
+check "…and so does the game's own end" "$(field phase handback) $(grep -c '^model' "$home/gpu-calls")" "ended games 0"
+/usr/bin/python3 -I "$here/game-state.py" handback clear
 exit $fail

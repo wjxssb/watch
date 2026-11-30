@@ -90,9 +90,11 @@ def event(st, phase, app, by, why, current=True, cause='', stuck='', new_run=Fal
             # A game the watch started is over (quit in the game, closed on the PC, or a launch that never got going):
             # the NVIDIA cards go back to the local models. Kept as owed until done (the gateway tries again while
             # anything refuses it for now: a game starting, a scan that failed, the switch busy), tried at once too.
-            st['handback'] = 'pending'
-            st['handback_since'] = now
-            AFTER.append('to-models')
+            # Unless the wearer chose games during this very run (latest explicit choice wins over the automatic one).
+            if st.get('keep_games_gen') != st.get('gen'):
+                st['handback'] = 'pending'
+                st['handback_since'] = now
+                AFTER.append('to-models')
         # Durations on the monotonic clock (a PC clock set back never freezes them); the wall clock only to show.
         st.update(phase=phase, app=app, by=by, why=why, since=now, since_mono=time.monotonic(), cause=cause)
     if cause == 'launcher':
@@ -392,16 +394,29 @@ def main(argv):
             return 3
         sys.stdout.write(' '.join(sorted(runs)))
         return 0 if known else 3
-    if argv[:1] == ['handback'] and len(argv) == 2 and argv[1] in ('pending', 'games', 'clear', 'settled', 'settled-games'):
+    if argv[:1] == ['handback'] and len(argv) == 2 and argv[1] in ('pending', 'auto', 'games', 'clear', 'settled', 'settled-games'):
         # Where the NVIDIA cards are wanted, kept until they are there (the gateway works towards it, also after a
         # restart): pending (back to the local models), games (to games once the switch under way is done); clear (no
         # longer wanted); settled (the models have them: only an owed "pending" goes).
         with open(LOCK, 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             st = load()
+            # The wearer's own choice (pending: models; games) is the latest word: games also holds for the run going on
+            # now (its end gives no automatic hand-back), models lifts that. auto: the hand-back after a watch quit, only
+            # while no games choice holds for that run.
+            if argv[1] == 'auto':
+                if st.get('keep_games_gen') == st.get('gen'):
+                    return 1              # (said by its exit: no hand-back is started)
+                argv[1] = 'pending'
+            elif argv[1] == 'games':
+                st['keep_games_gen'] = st.get('gen')
+            elif argv[1] == 'pending':
+                st.pop('keep_games_gen', None)
             if argv[1] in ('pending', 'games'):
                 if st.get('handback') != argv[1]:
                     st['handback'] = argv[1]; st['handback_since'] = time.time()
+                save(st)
+                return 0
             elif argv[1] == 'settled' and st.get('handback') != 'pending':
                 return 0
             elif argv[1] == 'settled-games' and st.get('handback') != 'games':

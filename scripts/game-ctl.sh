@@ -434,8 +434,8 @@ case ${1:-} in
     # A quit from the watch (it names its run) that closed its game: the cards go back to the local models (it refuses
     # by itself while another game runs or starts).
     if [ -n "$run_gen" ]; then
-      /usr/bin/python3 -I "$HERE/game-state.py" handback pending >/dev/null 2>&1      # owed until done (retried)
-      setsid -f "$0" to-models >/dev/null 2>&1 < /dev/null
+      # Owed until done (retried), unless the wearer chose games during this run (then nothing is started).
+      /usr/bin/python3 -I "$HERE/game-state.py" handback auto >/dev/null 2>&1 && setsid -f "$0" to-models >/dev/null 2>&1 < /dev/null
     fi
     exit 0
     ;;
