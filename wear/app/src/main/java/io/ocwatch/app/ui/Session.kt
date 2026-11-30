@@ -87,11 +87,11 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /** What a row's height depends on: when it changes, a height measured before no longer holds. */
 private fun rowVersion(r: TRow, open: Boolean, t: Transcript): Any = when (r) {
-    is TRow.User -> listOf(r.msg.json, r.msg.parts.sumOf { it.text.length })
+    is TRow.User -> listOf(r.msg.json, r.msg.parts.map { it.text })
     is TRow.Block -> r.block
-    is TRow.Say -> r.part.text.length
-    is TRow.Think -> listOf(open, r.part.text.length, r.part.done)
-    is TRow.Tools -> listOf(open, r.parts.map { it.status to it.content.size })
+    is TRow.Say -> r.part.text
+    is TRow.Think -> listOf(open, r.part.text, r.part.done)
+    is TRow.Tools -> listOf(open, r.parts.map { listOf(it.name, it.status, it.inputText, it.input, it.content, it.error, it.metadata) })
     is TRow.Note -> listOf(r.msg.json, r.msg.type == "shell" &&      // a shell result waiting in the inbox adds its actions
         t.inbox.any { isShellResult(it) && it.path("payload", "metadata", "shellID").text == r.msg.json["shellID"].text })
     is TRow.Failure -> r.msg.json
@@ -324,9 +324,11 @@ fun SessionScreen(sessionId: String) {
         // Each row with what makes its height (so a height measured once stops counting when that changes).
         val rimRows by remember(t) {
             derivedStateOf {
-                listOf<Pair<Any, Any>>("head" to listOf(t.olderCursor != null, t.loading, t.loaded, t.error)) +
+                val info = store.session(sessionId)
+                listOf<Pair<Any, Any>>("head" to listOf(info?.title, info?.directory, t.olderCursor != null, t.loading, t.loaded, t.error)) +
                     rows.map { r -> r.key to rowVersion(r, expanded.contains(r.key), t) } +
-                    ("foot" to listOf(store.busy.containsKey(sessionId), t.queue, t.inbox.size))
+                    ("foot" to listOf(store.busy.containsKey(sessionId), t.queue, t.inbox.count { isShellResult(it) }, t.inbox.size,
+                        info?.modelId, info?.variant, info?.agent))
             }
         }
         // Over both fades: the rim is never dimmed at the top or the bottom of the dial.
