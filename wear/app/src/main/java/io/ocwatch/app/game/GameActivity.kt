@@ -243,11 +243,18 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             while (!stopped) {
                 delay(5_000)
                 if (pcSays.isNotEmpty()) continue
-                val (phase, app) = pcNow() ?: continue
-                if (app == appName && phase in listOf("running", "preparing", "quitting", "quit_failed")) { seenRunning = true; continue }
-                val over = (app == appName && phase == "ended") || (app != appName && phase in listOf("running", "preparing"))
+                val now = pcNow() ?: continue
+                val (phase, app) = now.phase to now.app
+                // A failed quit whose cause is only the stuck Nexus launcher: the game itself is gone; that is said.
+                val launcherOnly = app == appName && phase == "quit_failed" && now.cause == "launcher"
+                if (app == appName && !launcherOnly && phase in listOf("running", "preparing", "quitting", "quit_failed")) { seenRunning = true; continue }
+                val over = launcherOnly || (app == appName && phase == "ended") || (app != appName && phase in listOf("running", "preparing"))
                 // (Looked at again after the answer: a reason said meanwhile, or a stop, wins.)
-                if (seenRunning && over && pcSays.isEmpty() && !stopped) { seenRunning = false; pcSays = "$appName 已在电脑上关掉了"; starting = true }
+                if (seenRunning && over && pcSays.isEmpty() && !stopped) {
+                    seenRunning = false
+                    pcSays = if (launcherOnly) now.why.ifEmpty { "$appName 已在电脑上关掉了" } else "$appName 已在电脑上关掉了"
+                    starting = true
+                }
             }
         }
         // The PC not answering at all is "cannot be told", like shown null: 20 s after the stream runs (or after its
@@ -318,13 +325,16 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     /** This game seen running in the PC's record since the stream (or the last 看画面) began. */
     @Volatile private var seenRunning = false            // (set in onCreate from the record read before the launch)
 
-    /** The PC record's current (phase, game), or null when it did not answer or could not tell what runs. */
-    private suspend fun pcNow(): Pair<String, String>? {
+    /** The PC record now: phase, game, why, cause. */
+    private class PcNow(val phase: String, val app: String, val why: String, val cause: String)
+
+    /** The PC record's current state, or null when it did not answer or could not tell what runs. */
+    private suspend fun pcNow(): PcNow? {
         val rec = kotlinx.coroutines.withTimeoutOrNull(5_000) {
             runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game/state").obj }.getOrNull()
         }?.get("state") as? kotlinx.serialization.json.JsonObject ?: return null
         if (rec["known"]?.toString() == "false") return null
-        return rec["phase"].text to rec["app"].text
+        return PcNow(rec["phase"].text, rec["app"].text, rec["why"].text, rec["cause"].text)
     }
 
     private suspend fun pcVerdict(): String? {
