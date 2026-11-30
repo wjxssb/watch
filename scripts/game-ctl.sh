@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # game-ctl.sh running | stop <game>  — the Windows game on the PC (Proton, Wine, Nexus's games), one at a time.
-#   running        prints the program name of a game running now (exit 0), or nothing (exit 1): any game counts
+#   running        prints the program name of a game running now (exit 0), or nothing (exit 1): any game counts;
+#                  exit 3 when the process scan itself failed
 #   has <game>     exit 0 when that game (steam:<appid> | nexus) has a process running
 #   pids <game>    the process ids of that game's Windows side, one per line
 #   stop <game> [name] [token]   ends that game only (and cancels the launch of <name> still in its claim's life): <game> is steam:<appid> (every process Steam started for that app: the
@@ -21,7 +22,9 @@ of_game() { /usr/bin/python3 -I "$HERE/game-procs.py" of "$1"; }
 
 case ${1:-} in
   running)
-    first=$(games | head -n 1)
+    # Exit 1 only when the scan worked and found none; a scan that failed is 3 (not known: never "no game").
+    all=$(games) || exit 3
+    first=$(printf '%s\n' "$all" | head -n 1)
     [ -n "$first" ] || exit 1
     printf '%s\n' "${first#* }"
     ;;

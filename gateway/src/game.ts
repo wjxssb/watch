@@ -21,14 +21,15 @@ const WEB_PORT = 47990
 type Json = Record<string, unknown>
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 
-async function run(cmd: string[], timeoutMs = 4000): Promise<{ ok: boolean; out: string; code: number }> {
+async function run(cmd: string[], timeoutMs = 4000): Promise<{ ok: boolean; out: string; code: number; timedOut?: boolean }> {
   try {
     const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", stdin: "ignore" })
-    const timer = setTimeout(() => p.kill(), timeoutMs)
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; p.kill() }, timeoutMs)
     const out = await new Response(p.stdout).text()
     const code = await p.exited
     clearTimeout(timer)
-    return { ok: code === 0, out, code }
+    return { ok: code === 0 && !timedOut, out, code, timedOut }
   } catch {
     return { ok: false, out: "", code: -1 }
   }
@@ -63,11 +64,11 @@ async function sunshineState(): Promise<"missing" | "running" | "stopped"> {
 /** gpu-mode status: which way the NVIDIA cards are used now ("model", "game", or "switching"). */
 /**
  * The mode is read with `gpu-mode status` (about 0.35 s); the watch asks every 1.2 s while a game loads. The last answer
- * is reused for 3 s, never while a switch (asked here, or reported by gpu-mode) is under way.
+ * is reused for 3 s by those polls only (a launch is decided on a fresh one), never while a switch (asked here, or reported by gpu-mode) is under way.
  */
 let gpuSeen: { at: number; value: { mode: string; gameRunning: boolean } } | null = null
-async function gpuMode(): Promise<{ mode: string; gameRunning: boolean }> {
-  if (gpuSeen && switching === null && gpuSeen.value.mode !== "switching" && Date.now() - gpuSeen.at < 3000) return gpuSeen.value
+async function gpuMode(reuse = false): Promise<{ mode: string; gameRunning: boolean }> {
+  if (reuse && gpuSeen && switching === null && gpuSeen.value.mode !== "switching" && Date.now() - gpuSeen.at < 3000) return gpuSeen.value
   const value = await gpuModeNow()
   gpuSeen = { at: Date.now(), value }
   return value
@@ -287,7 +288,9 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // The web login the gateway enters pairing PINs with is made before any pairing starts: Sunshine reads its
     // login only when it starts, so it is restarted once, right after the login is made.
     if ((await sunshineState()) === "running" && !webCredentials(stateDir)) await prepare(stateDir, false)
-    const [sunshine, gpu, hosts, seen] = await Promise.all([sunshineState(), gpuMode(), lanAddresses(), runningGameKnown()])
+    // The loading screen's polls (?app=) may reuse a GPU mode up to 3 s old; anything a launch is decided on reads it fresh.
+    const polling = new URL(req.url).searchParams.has("app")
+    const [sunshine, gpu, hosts, seen] = await Promise.all([sunshineState(), gpuMode(polling), lanAddresses(), runningGameKnown()])
     const game = seen.game
     const app = game ? await gameApp() : ""
     // A launch still starting on the PC (game-launch.sh's claim, fresh for 150 s): its game is not up yet.
