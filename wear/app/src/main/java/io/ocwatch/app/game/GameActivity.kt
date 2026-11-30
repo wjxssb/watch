@@ -288,7 +288,11 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 }
                 delay(1200)
             }
-            if (!stopped) starting = false               // a failure keeps the loading screen, with what went wrong and 离开
+            // Uncovered only with no reason from the PC, asked once more right now (a refusal read meanwhile wins).
+            if (!stopped && pcSays.isEmpty()) {
+                val said = if (!isDesktop) pcVerdict() else null
+                if (said != null) pcSays = said else if (!stopped && pcSays.isEmpty()) starting = false
+            }                                            // a failure keeps the loading screen, with what went wrong and 离开
         }
     }
 

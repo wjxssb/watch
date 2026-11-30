@@ -172,17 +172,17 @@ def reconcile(st, seen):
     if not known:
         st.pop('gone_since', None)   # not everything could be looked at: no change on a guess, and the absence starts over
         return False
-    if phase in ('running', 'preparing', 'quitting'):
-        # Gone only once nothing of it has been seen for a few seconds (one empty scan is no proof).
+    if phase in ('running', 'preparing', 'quitting', 'quit_failed'):
+        # Gone only once nothing of it has been seen for a few seconds (one empty scan is no proof). A quit that could
+        # not finish ends too once its game is gone (closed on the PC, as asked): its failure stays in the history.
         since = float(st.setdefault('gone_since', now))
         if now - since >= GONE_AFTER:
             st.pop('gone_since', None)
             why = {'running': '在电脑上关掉了', 'preparing': '启动器停下了，没有开起来',
-                   'quitting': '已不在运行（关闭的结果没有记下）'}[phase]
+                   'quitting': '已不在运行（关闭的结果没有记下）', 'quit_failed': '已经关掉了（在电脑上）'}[phase]
             event(st, 'ended', app, 'pc', why)
     elif phase == 'launching' and now - float(st.get('since') or 0) > LAUNCH_GIVE_UP:
         event(st, 'ended', app, 'pc', '没有开起来：启动器没有运行它')
-    # quit_failed stays until the wearer acts again (a new launch or quit) or another game comes up.
     return True
 
 

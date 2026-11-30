@@ -38,7 +38,7 @@ check "a game started on the PC itself: running, by the PC" "$(field phase app b
 set_ quit_failed "City Game" pc "没能完全关掉：请在电脑上关掉它"
 check "a quit that failed stays said while the game still runs" "$(field phase)" "quit_failed"
 kill "$city"; sleep 0.3; get >/dev/null; sleep 5.2
-check "…and stays said after the game is gone (until the wearer acts again)" "$(field phase)" "quit_failed"
+check "…and once it is gone for 5 s (closed on the PC, as asked): ended, the failure kept in the history" "$(field phase why)" "ended 已经关掉了（在电脑上）"
 set_ refused "City Game" pc "电脑上还开着 X：先关掉它"
 check "a refusal is kept with its reason" "$(field phase why)" "refused 电脑上还开着 X：先关掉它"
 set_ launching "Race Game" watch "手表点了 Race Game"
