@@ -191,13 +191,18 @@ case ${1:-} in
       left=$(of_game "$want") && [ -z "$left" ] && quiet && { out=0; break; }
       end_them >/dev/null; sleep 1
     done
-    close_nexus_if_forced || out=2           # a launcher still stuck: the next launch would be refused
+    launcher_stuck=""
+    close_nexus_if_forced || { out=2; launcher_stuck=1; }      # a launcher still stuck: the next launch would be refused
     # Not done: said on the PC, and written down for the watch (game-quit-failed: the game, when) BEFORE the closing
     # mark goes, so no poll in between sees neither.
     if [ $out -eq 2 ]; then
       printf '%s\n%s\n' "${name:-$want}" "$(date +%s)" > "$RUN/opencode-watch/game-quit-failed"
       notify-send -a opencode-watch "游戏没能完全关掉" "${name:-$want}：请在电脑上关掉它" 2>/dev/null
-      state quit_failed "${name:-$want}" pc "没能完全关掉：请在电脑上关掉它"
+      if [ -n "$launcher_stuck" ] && [ -z "$(of_game "$want")" ]; then
+        state quit_failed "${name:-$want}" pc "游戏关了，但 Nexus 启动器卡住了：请在电脑上关掉 Nexus" launcher
+      else
+        state quit_failed "${name:-$want}" pc "没能完全关掉：请在电脑上关掉它"
+      fi
     else
       state ended "${name:-$want}" watch "已关闭"
     fi

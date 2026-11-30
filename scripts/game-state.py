@@ -54,13 +54,14 @@ def save(st):
     os.replace(tmp, STATE)
 
 
-def event(st, phase, app, by, why, current=True):
-    """One step: kept in the history, and (unless [current] is False) what the record says now."""
+def event(st, phase, app, by, why, current=True, cause=''):
+    """One step: kept in the history, and (unless [current] is False) what the record says now. [cause]: what a
+    quit_failed is about ("launcher": the game is gone but the Nexus launcher could not be closed; "": the game)."""
     now = time.time()
     st['seq'] = int(st.get('seq', 0)) + 1
     if current:
         st.pop('gone_since', None)      # an absence is timed for the state it was seen in, never carried into a new one
-        st.update(phase=phase, app=app, by=by, why=why, since=now)
+        st.update(phase=phase, app=app, by=by, why=why, since=now, cause=cause)
     st['history'] = (st.get('history') or [])[-(HISTORY - 1):] + [
         {'seq': st['seq'], 't': now, 'phase': phase, 'app': app, 'by': by, 'why': why}]
 
@@ -136,7 +137,16 @@ def observe():
             up = name
         elif a and not prep:
             prep = name
-    return up, prep, known, quitting
+    return up, prep, known, quitting, launcher_alive()
+
+
+def launcher_alive():
+    """The Nexus launcher runs (its program is …/xodus-nexus.bin; the tests give their own stand-in's pattern)."""
+    pat = os.environ.get('OCW_NEXUS_LAUNCHER_PATTERN') or r'^[^ ]*/xodus-nexus\.bin( |$)'
+    r = subprocess.run(['pgrep', '-u', str(os.getuid()), '-f', pat], capture_output=True, timeout=2)
+    if r.returncode not in (0, 1):
+        raise OSError('pgrep failed')
+    return r.returncode == 0
 
 
 GONE_AFTER = 5               # s with nothing of a game seen before it counts as ended (a launcher may hand over)
@@ -145,7 +155,7 @@ GONE_AFTER = 5               # s with nothing of a game seen before it counts as
 def reconcile(st, seen):
     """The record brought in line with what was seen. Never touches a quit's own steps: the quit worker writes
     quitting and its outcome. Returns whether what runs was fully known."""
-    up, prep, known, quitting = seen
+    up, prep, known, quitting, launcher = seen
     now = time.time()
     phase, app = st['phase'], st['app']
     if quitting:
@@ -172,6 +182,12 @@ def reconcile(st, seen):
     if not known:
         st.pop('gone_since', None)   # not everything could be looked at: no change on a guess, and the absence starts over
         return False
+    # A quit whose game is gone but whose stuck Nexus launcher could not be closed: said until that launcher is gone
+    # (the next launch would be refused by it), then ended.
+    if phase == 'quit_failed' and st.get('cause') == 'launcher':
+        if not launcher:
+            event(st, 'ended', app, 'pc', 'Nexus 启动器已经关掉了')
+        return True
     if phase in ('running', 'preparing', 'quitting', 'quit_failed'):
         # Gone only once nothing of it has been seen for a few seconds (one empty scan is no proof). A quit that could
         # not finish ends too once its game is gone (closed on the PC, as asked): its failure stays in the history.
@@ -188,14 +204,14 @@ def reconcile(st, seen):
 
 def main(argv):
     RUN.mkdir(parents=True, exist_ok=True)
-    if argv[:1] == ['set'] and len(argv) == 5 and argv[1] in PHASES and argv[3] in ('watch', 'pc'):
+    if argv[:1] == ['set'] and len(argv) in (5, 6) and argv[1] in PHASES and argv[3] in ('watch', 'pc'):
         with open(LOCK, 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             st = load()
             # A launch refused while a quit is at work: kept in the history (the loading screen reads it there), the
             # record still says the quit (its worker owns it until it writes its outcome).
             busy = st['phase'] == 'quitting' and argv[1] == 'refused' and quit_alive()
-            event(st, argv[1], argv[2][:200], argv[3], argv[4][:300], current=not busy)
+            event(st, argv[1], argv[2][:200], argv[3], argv[4][:300], current=not busy, cause=(argv[5] if len(argv) == 6 else '')[:20])
             save(st)
         return 0
     if argv != ['get']:

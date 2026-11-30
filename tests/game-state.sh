@@ -39,6 +39,15 @@ set_ quit_failed "City Game" pc "没能完全关掉：请在电脑上关掉它"
 check "a quit that failed stays said while the game still runs" "$(field phase)" "quit_failed"
 kill "$city"; sleep 0.3; get >/dev/null; sleep 5.2
 check "…and once it is gone for 5 s (closed on the PC, as asked): ended, the failure kept in the history" "$(field phase why)" "ended 已经关掉了（在电脑上）"
+# The game is gone but its stuck Nexus launcher could not be closed: said until that launcher is gone.
+mkdir -p "$home/fake"; ln -sf "$(command -v sleep)" "$home/fake/xodus-nexus.bin"; "$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
+export OCW_NEXUS_LAUNCHER_PATTERN="^$home/fake/xodus-nexus\\.bin( |\$)"
+set_ quit_failed "Race Game" pc "游戏关了，但 Nexus 启动器卡住了：请在电脑上关掉 Nexus" launcher
+get >/dev/null; sleep 5.2
+check "a stuck launcher's failure stays while it runs" "$(field phase)" "quit_failed"
+kill "$launcher"; sleep 0.3
+check "…and ends once the launcher is gone" "$(field phase why)" "ended Nexus 启动器已经关掉了"
+unset OCW_NEXUS_LAUNCHER_PATTERN
 set_ refused "City Game" pc "电脑上还开着 X：先关掉它"
 check "a refusal is kept with its reason" "$(field phase why)" "refused 电脑上还开着 X：先关掉它"
 set_ launching "Race Game" watch "手表点了 Race Game"
