@@ -57,6 +57,7 @@ def save(st):
 def event(st, phase, app, by, why):
     """One step: the record moves to it and keeps it in its history."""
     now = time.time()
+    st.pop('gone_since', None)          # an absence is timed for the state it was seen in, never carried into a new one
     st['seq'] = int(st.get('seq', 0)) + 1
     st.update(phase=phase, app=app, by=by, why=why, since=now)
     st['history'] = (st.get('history') or [])[-(HISTORY - 1):] + [
@@ -154,7 +155,8 @@ def reconcile(st, seen):
             event(st, 'preparing', prep, 'watch' if ours else 'pc', '启动器正在准备')
         return known
     if not known:
-        return False                 # nothing seen, but not everything could be looked at: no change on a guess
+        st.pop('gone_since', None)   # not everything could be looked at: no change on a guess, and the absence starts over
+        return False
     if phase in ('running', 'preparing', 'quitting'):
         # Gone only once nothing of it has been seen for a few seconds (one empty scan is no proof).
         since = float(st.setdefault('gone_since', now))

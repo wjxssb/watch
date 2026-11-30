@@ -224,7 +224,8 @@ const CLOSE_PY = join(import.meta.dir, "../../scripts/sunshine-close.py")
 // The one record of what a game on the PC is doing and why (scripts/game-state.py), brought in line with what runs.
 const GAME_STATE = join(import.meta.dir, "../../scripts/game-state.py")
 async function gameState(): Promise<Json | null> {
-  const r = await run(["/usr/bin/python3", "-I", GAME_STATE, "get"], 6000)
+  // 4 s at most: the loading screen gives the whole /watch/game answer 5 s (it runs beside the other checks).
+  const r = await run(["/usr/bin/python3", "-I", GAME_STATE, "get"], 4000)
   if (!r.ok) return null
   try { return JSON.parse(r.out) as Json } catch { return null }
 }
@@ -322,6 +323,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     if ((await sunshineState()) === "running" && !webCredentials(stateDir)) await prepare(stateDir, false)
     // The loading screen's polls (?app=) may reuse a GPU mode up to 3 s old; anything a launch is decided on reads it fresh.
     const polling = new URL(req.url).searchParams.has("app")
+    const statePromise = gameState()          // the record, read beside everything else
     const [sunshine, gpu, hosts, seen] = await Promise.all([sunshineState(), gpuMode(polling), lanAddresses(), runningGameKnown()])
     const game = seen.game
     const app = game ? await gameApp() : ""
@@ -373,7 +375,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       const [who, at] = readFileSync(join(ALLOW_DIR, "game-quit-failed"), "utf8").split("\n")
       if (Date.now() / 1000 - Number(at) < 600) quitFailed = who.slice(0, 200)
     } catch {}
-    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, launchRecent, claimKnown, cancelling, shown, quitFailed, preparing, prepBusy, prepKnown, state: await gameState() })
+    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, launchRecent, claimKnown, cancelling, shown, quitFailed, preparing, prepBusy, prepKnown, state: await statePromise })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)

@@ -264,8 +264,12 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                         // with 离开 (no waiting minutes for a game that is not coming).
                         // Its history after the step read right before this launch: a refusal or an end of this game.
                         val hist = (g["state"] as? kotlinx.serialization.json.JsonObject)?.get("history") as? kotlinx.serialization.json.JsonArray
-                        val bad = if (stateSeq < 0) null else hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }?.lastOrNull {
-                            it["seq"].long > stateSeq && it["app"].text == appName && it["phase"].text in listOf("refused", "ended")
+                        val evs = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty().filter { it["seq"].long > stateSeq && it["app"].text == appName }
+                        // A refusal answers a launch; an end is this attempt's only after its own launching step (the
+                        // previous run of the same game ending meanwhile is not this launch failing).
+                        val bad = if (stateSeq < 0) null else evs.lastOrNull { e ->
+                            e["phase"].text == "refused" ||
+                                (e["phase"].text == "ended" && evs.any { it["phase"].text == "launching" && it["seq"].long < e["seq"].long })
                         }
                         // Only while this game has not come up since (a later running step means it did).
                         val upSince = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }?.any {
