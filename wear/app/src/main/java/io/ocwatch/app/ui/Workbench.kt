@@ -634,18 +634,25 @@ fun WorkbenchScreen(sessionId: String?) {
     }
     // A game still running on the PC (left with 离开): listed like a window, so it can be gone back to or quit.
     var pcGame by remember { mutableStateOf("") }
+    var pcClosing by remember { mutableStateOf("") }      // a quit still at work on the PC (may wait out a launch)
     // Games being quit: hidden for a while; one that is still running after that comes back (and says so).
     var quitting by remember { mutableStateOf(mapOf<String, Long>()) }
     LaunchedEffect(Unit) {
         while (isActive) {
-            pcGame = runCatching { app.api.get("/watch/game").obj?.let { g -> g["gameApp"].text.ifEmpty { g["launching"].text } } }.getOrNull() ?: pcGame
+            runCatching { app.api.get("/watch/game").obj }.getOrNull()?.let { g ->
+                pcGame = g["gameApp"].text.ifEmpty { g["launching"].text }
+                pcClosing = g["cancelling"].text
+            }
             delay(4000)
         }
     }
     // A game quit that has not worked after 45 s (still running): its row comes back and says so.
+    // A game being quit: hidden at first, then shown as closing while the PC's quit is at work (a launch still starting
+    // is waited out); once that is done and the game is still there, its row comes back and says so.
     LaunchedEffect(quitting) {
         val (name, at) = quitting.entries.minByOrNull { it.value }?.toPair() ?: return@LaunchedEffect
-        delay((45_000 - (android.os.SystemClock.uptimeMillis() - at)).coerceAtLeast(0))
+        delay((15_000 - (android.os.SystemClock.uptimeMillis() - at)).coerceAtLeast(0))
+        while (pcClosing == name) delay(2000)
         quitting = quitting - name
         if (pcGame == name) store.toast("$name 还在运行：没能关掉，可以再试一次")
     }
@@ -654,7 +661,7 @@ fun WorkbenchScreen(sessionId: String?) {
         item {
             Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 RoundAction(Ic.Folder, size = 44.dp, description = "文件", container = T.c.blue.copy(alpha = 0.22f), tint = T.c.blue) { nav.go("wbFiles", dir) }
-                RoundAction(Ic.Mesh, size = 44.dp, description = "应用", container = T.c.purple.copy(alpha = 0.22f), tint = T.c.purple) { nav.go("apps", sessionId ?: "") }
+                RoundAction(Ic.Apps, size = 44.dp, description = "应用", container = T.c.purple.copy(alpha = 0.22f), tint = T.c.purple) { nav.go("apps", sessionId ?: "") }
                 RoundAction(Ic.Globe, size = 44.dp, description = "网页", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("网址或搜索", null) }
             }
         }
@@ -665,7 +672,14 @@ fun WorkbenchScreen(sessionId: String?) {
         if (list != null && list.isEmpty()) item { Icon(Ic.Windows, "没有打开的窗口", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
         if (list == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         if (feedError.isNotEmpty()) item { Text(feedError, style = T.t.tiny, color = T.c.yellow, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 12.dp)) }
-        if (pcGame.isNotEmpty() && pcGame !in quitting) item(key = "pc-game") {
+        if (pcClosing.isNotEmpty() && (pcClosing == pcGame || pcGame.isEmpty())) item(key = "pc-closing") {
+            Row(morph(ctx.spec).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.c.surface).padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Dots(T.c.red, Modifier.size(22.dp, 6.dp))
+                Spacer(Modifier.width(9.dp))
+                Text("正在关闭 $pcClosing", style = T.t.small, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        } else if (pcGame.isNotEmpty() && pcGame !in quitting) item(key = "pc-game") {
             val g = GameHub.games.firstOrNull { it.appName == pcGame }
             val poster = g?.let { GameHub.posters[it.appId] }
             SwipeRow(label = "退出", icon = Ic.Power, modifier = morph(ctx.spec), onAction = {

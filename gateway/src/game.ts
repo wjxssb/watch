@@ -265,8 +265,14 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       if (game && app && lines[0] === app && lines[2] !== "up") await run([GAME_CTL, "mark-up", app], 6000)
       else if (lines[2] !== "up" && Date.now() - statSync(claim).mtimeMs < 150_000) launching = lines[0].slice(0, 200)
     } catch {}
+    // A quit still at work on the PC (its worker alive): that game is being closed, not failing to close.
+    let cancelling = ""
+    try {
+      const [who, , pid] = readFileSync(join(ALLOW_DIR, "game-cancelling"), "utf8").split("\n")
+      if (pid && process.kill(Number(pid), 0)) cancelling = who.slice(0, 200)
+    } catch {}
     // game: the Windows game program running on the PC right now ("" none): the watch keeps its starting screen until it is up.
-    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameApp: app, launching })
+    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameApp: app, launching, cancelling })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)
