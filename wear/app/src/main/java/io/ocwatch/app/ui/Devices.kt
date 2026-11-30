@@ -777,7 +777,7 @@ fun DeviceScreen(address: String) {
                     if (!busy && (refused || notFound)) RoundAction(if (repairSure) Ic.Check else Ic.Refresh,
                         container = if (repairSure) T.c.red.copy(alpha = 0.9f) else T.c.surfaceHi, tint = if (repairSure) T.c.bg else T.c.text,
                         description = if (repairSure) "确定重新配对（会删掉现在的配对）" else "重新配对") {
-                        if (!repairSure) repairSure = true
+                        if (!repairSure) { repairSure = true; store.toast("再点 ✓：删掉这次配对，重新配") }
                         else {
                             repairSure = false
                             if (forgetDevice(d)) store.toast("长按配对键 → 附近")
@@ -796,7 +796,7 @@ fun DeviceScreen(address: String) {
                 // Unpair: the bin, then a red check to be sure.
                 RoundAction(if (sure) Ic.Check else Ic.Trash, container = T.c.red.copy(alpha = if (sure) 0.9f else 0.16f),
                     tint = if (sure) T.c.bg else T.c.red, description = if (sure) "确定取消配对" else "取消配对") {
-                    if (!sure) sure = true
+                    if (!sure) { sure = true; store.toast("再点 ✓：取消配对 ${d.name ?: ""}") }
                     else {
                         if (forgetDevice(d)) { Haptics.done(ctx); store.toast("已取消配对") } else systemSettings("在蓝牙设置里取消配对")
                         sure = false
