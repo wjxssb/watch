@@ -267,17 +267,20 @@ private fun rememberHidHost(adapter: BluetoothAdapter?): android.bluetooth.Bluet
 
 /**
  * Connected as an input device: the HID host's state for this address when it can be asked. Else the system's input
- * devices by name, but only for a name no other paired device has (two controllers of one model share a name, and
- * a name can then not tell which one is connected: not shown as connected, so 连接 stays offered).
+ * devices by name, and only a name that can be this device's alone: an input device counts for it when no other paired
+ * device's name would match that input as well (two controllers of one model share a name; "Xbox" would also match
+ * "Xbox Wireless Controller"). When a name cannot tell, it is not shown as connected, so 连接 stays offered.
  */
 @SuppressLint("MissingPermission")
 private fun connectedNow(d: BluetoothDevice, hid: android.bluetooth.BluetoothProfile?, names: Set<String>, adapter: BluetoothAdapter?): Boolean {
     val state = hid?.let { runCatching { it.getConnectionState(d) }.getOrNull() }
     if (state != null) return state == android.bluetooth.BluetoothProfile.STATE_CONNECTED
-    val name = runCatching { d.name }.getOrNull()?.trim()?.lowercase().orEmpty()
-    val shared = runCatching { adapter?.bondedDevices }.getOrNull().orEmpty()
-        .any { it.address != d.address && runCatching { it.name }.getOrNull()?.trim()?.lowercase() == name }
-    return !shared && isLive(d, names)
+    val mine = runCatching { d.name }.getOrNull()?.trim()?.lowercase().orEmpty()
+    if (mine.isEmpty()) return false
+    val others = runCatching { adapter?.bondedDevices }.getOrNull().orEmpty().filter { it.address != d.address }
+        .mapNotNull { runCatching { it.name }.getOrNull()?.trim()?.lowercase()?.takeIf { n -> n.isNotEmpty() } }
+    fun matches(input: String, n: String) = input == n || input.startsWith("$n ")
+    return names.any { input -> matches(input, mine) && others.none { matches(input, it) } }
 }
 
 /** How an in-app 连接 ended. */
