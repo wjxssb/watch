@@ -760,6 +760,8 @@ fun DeviceScreen(address: String) {
     }
     // One look: the device as a big icon whose ring says its state (green: connected; turning: connecting), its name,
     // and round icon buttons, no words (each says what it does to TalkBack and on a long look: its description).
+  // The screen, and over it in a fixed place (never scrolled away) the armed ✓'s meaning while it is armed.
+  androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
     ListScreen { lc ->
         item {
             androidx.compose.foundation.layout.Column(morph(lc.spec).fillMaxWidth().padding(top = 4.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
@@ -810,8 +812,6 @@ fun DeviceScreen(address: String) {
                     }
                 }
             }
-            if (armed != null) Text(if (armed == "repair") "再点 ✓：删掉配对，重新配" else "再点 ✓：取消配对", style = T.t.tiny, color = T.c.red,
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
           }
         }
         // While connecting a controller: what to do, as a picture: its power button.
@@ -823,6 +823,11 @@ fun DeviceScreen(address: String) {
             }
         }
     }
+    val a = armed
+    if (a != null) Text(if (a == "repair") "再点 ✓：删掉配对，重新配" else "再点 ✓：取消配对", style = T.t.small, color = T.c.text, textAlign = TextAlign.Center,
+        modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter).padding(bottom = 22.dp, start = 30.dp, end = 30.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(T.c.red.copy(alpha = 0.92f)).padding(horizontal = 10.dp, vertical = 5.dp))
+  }
 }
 
 /**
