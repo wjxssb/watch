@@ -276,5 +276,6 @@ check "to-models with an unreadable gpu-mode: not settled, said why" "$msg $rc $
 printf '#!/bin/sh\n[ "$1" = status ] && echo "模式:      模型"\nexit 0\n' > "$home/.local/bin/gpu-mode"
 "$here/game-ctl.sh" to-models
 check "games asked for during a switch stay wanted after the models got the cards" "$(field handback)" "games"
-/usr/bin/python3 -I "$here/game-state.py" handback clear
+/usr/bin/python3 -I "$here/game-state.py" handback settled-games
+check "…settled only once the cards are with games" "$(get | /usr/bin/python3 -I -c "import json,sys; print(json.load(sys.stdin).get('handback'))")" "None"
 exit $fail

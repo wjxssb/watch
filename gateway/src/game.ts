@@ -348,7 +348,7 @@ function startSwitch(cmd: string[]) {
 }
 /** Where the cards are wanted, kept in the record (so a restart of this gateway loses nothing): "pending" back to the
  *  local models, "games" to games, "clear" nothing wanted. */
-const want = (w: "pending" | "games" | "clear") => run(["/usr/bin/python3", "-I", GAME_STATE, "handback", w], 3000)
+const want = (w: "pending" | "games" | "clear" | "settled-games") => run(["/usr/bin/python3", "-I", GAME_STATE, "handback", w], 3000)
 const GAMES_CMD = () => ["flock", "-n", "-o", join(ALLOW_DIR, "gpu-switch.lock"), GPU_MODE, "game"]
 async function keepInLine() {
   let st: Json
@@ -361,8 +361,11 @@ async function keepInLine() {
   }
   if (!rec.handback || switching || (await switchLockHeld())) return
   if (rec.handback === "games") {
-    // Games asked for while a switch was under way: now that it is done (the game mode itself is the outcome).
-    await want("clear")
+    // Games asked for: wanted until gpu-mode says the cards are with games (then settled, only if still that ask);
+    // tried once a minute while not.
+    if ((await gpuModeNow()).mode === "game") { await want("settled-games"); gpuSeen = null; return }
+    if (Date.now() - handbackTried < 60_000) return
+    handbackTried = Date.now()
     startSwitch(GAMES_CMD())
     return
   }
@@ -627,7 +630,8 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     await want(mode === "game" ? "games" : "pending")
     if (switching || (await switchLockHeld())) return json({ ok: true, mode, queued: true }, 202)
     if (mode === "game") {
-      await want("clear")
+      // (Kept as wanted until the cards are with games: settled by keepInLine, retried there if this attempt fails.)
+      handbackTried = Date.now()
       startSwitch(GAMES_CMD())
       return json({ ok: true, mode }, 202)
     }

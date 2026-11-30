@@ -392,7 +392,7 @@ def main(argv):
             return 3
         sys.stdout.write(' '.join(sorted(runs)))
         return 0 if known else 3
-    if argv[:1] == ['handback'] and len(argv) == 2 and argv[1] in ('pending', 'games', 'clear', 'settled'):
+    if argv[:1] == ['handback'] and len(argv) == 2 and argv[1] in ('pending', 'games', 'clear', 'settled', 'settled-games'):
         # Where the NVIDIA cards are wanted, kept until they are there (the gateway works towards it, also after a
         # restart): pending (back to the local models), games (to games once the switch under way is done); clear (no
         # longer wanted); settled (the models have them: only an owed "pending" goes).
@@ -404,6 +404,8 @@ def main(argv):
                     st['handback'] = argv[1]; st['handback_since'] = time.time()
             elif argv[1] == 'settled' and st.get('handback') != 'pending':
                 return 0
+            elif argv[1] == 'settled-games' and st.get('handback') != 'games':
+                return 0                  # (games are with the cards: only a "games" still wanted goes)
             elif st.pop('handback', None) is None:
                 return 0
             else:
