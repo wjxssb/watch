@@ -12,3 +12,6 @@ design/screens*.png
 wear/app/src/main/jni/moonlight-core/moonlight-common-c/
 wear/app/src/main/jni/moonlight-core/opus/*/
 wear/app/src/main/jni/moonlight-core/openssl/*/
+
+# Python bytecode (made when scripts are imported, e.g. by the tests)
+__pycache__/
