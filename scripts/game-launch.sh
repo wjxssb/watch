@@ -71,6 +71,10 @@ if [ $prep -eq 0 ]; then
 elif [ $prep -ne 1 ]; then
   refuse "电脑上正在启动的游戏查不清楚：稍后再试 $name"
 fi
+# Nothing preparing: the running scan once more (a game may have come up between the two scans).
+other=$(running_game); seen=$?
+if [ $seen -eq 0 ]; then refuse "电脑上还开着 $other：先关掉它，再开 $name"
+elif [ $seen -ne 1 ]; then refuse "电脑上正在运行的游戏查不清楚：稍后再试 $name"; fi
 mine="$$-$(date +%s%N)"
 printf '%s\n%s\n' "$name" "$mine" > "$RES"
 exec 9>&-                # the claim is the file; the lock was only for checking and claiming at once

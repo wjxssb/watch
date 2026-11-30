@@ -323,7 +323,12 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // (prepKnown): a session is taken for gone only on a scan that worked and found none.
     const preparing = app ? "" : await preparingApp()
     const prep = await run([GAME_CTL, "preparing"], 4000)
-    const prepBusy = prep.ok, prepKnown = prep.ok || (prep.code === 1 && !prep.timedOut)
+    let prepBusy = prep.ok, prepKnown = prep.ok || (prep.code === 1 && !prep.timedOut)
+    // Nothing preparing: the running scan once more (a game may have come up between the two scans).
+    if (!prepBusy && prepKnown && !game) {
+      const again = await runningGameKnown()
+      if (again.game || !again.known) { prepBusy = !!again.game; prepKnown = again.known }
+    }
     // A launch still starting on the PC (game-launch.sh's claim, fresh for 150 s): its game is not up yet.
     let launching = ""
     // launchRecent: a launch began less than 150 s ago and its game has not come up yet. claimKnown: the claim was read, or is known to be absent.

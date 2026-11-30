@@ -232,8 +232,9 @@ fun AppsScreen(sessionId: String) {
                 // Only a game really running there, or still starting, holds the PC.
                 val pc = runCatching { store.api.get("/watch/game").obj }.getOrNull()
                 // Up, launched from the watch, or still being prepared by its launcher (that one counts as running too).
+                // Not known whether a launcher prepares one: taken as up (nothing else starts on a guess).
                 val gameUp = pc == null || pc["game"].text.isNotEmpty() || pc["launching"].text.isNotEmpty() ||
-                    pc["preparing"].text.isNotEmpty() || pc["prepBusy"].bool
+                    pc["preparing"].text.isNotEmpty() || pc["prepBusy"].bool || !pc["prepKnown"].bool
                 if (running != 0 && running != g.appId && gameUp && (other == null || (GameHub.gpuApps?.contains(other.appName) ?: true))) {
                     store.toast("电脑上还开着 ${other?.appName ?: "一个游戏"}：点它继续玩，或在电脑上关掉它再开 ${g.appName}")
                     armed = null
