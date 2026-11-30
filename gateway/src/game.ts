@@ -228,7 +228,8 @@ function gameIdentity(app: string): string {
     if (/\snexus(\s|$)/.test(cmd)) {
       // One Nexus game by its own folder (its name with dashes: Forza-Horizon-6), so another Nexus game never counts.
       const folder = app.trim().replace(/\s+/g, "-")
-      return existsSync(join(HOME, "Games", "Xodus Nexus", folder)) ? "nexus:" + folder : "nexus"
+      // Always this app's own (a folder that is not there is never found, so never shown): never all Nexus games.
+      return "nexus:" + folder
     }
   } catch {}
   return ""

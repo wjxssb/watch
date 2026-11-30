@@ -223,22 +223,29 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         // once its own program is up on the PC (the stream first shows the desktop it starts from), at most 150 s.
         // As a console does: the loading screen stays until the game itself is on the screen (its own window up and
         // filling the PC's monitor: past Rockstar's or Nexus's launcher), never the desktop in between; at most 4 min.
+        // Taking long (4 min, on its own clock: a slow request never delays it): still covered, the wearer may look or leave.
+        lifecycleScope.launch { delay(240_000); if (starting) slow = true }
         lifecycleScope.launch {
-            val t0 = android.os.SystemClock.uptimeMillis()
+            val shownNow = suspend {
+                runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game?app=" + java.net.URLEncoder.encode(appName, "UTF-8")).obj }.getOrNull()
+            }
             while (starting) {
                 if (stopped) return@launch                        // failed: the loading screen says why (and offers 离开)
                 if (connected && isDesktop) { delay(400); if (stopped) return@launch; break }
                 if (!isDesktop && connected) {
-                    val g = runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game?app=" + java.net.URLEncoder.encode(appName, "UTF-8")).obj }.getOrNull()
+                    val g = shownNow()
                     if (g != null) {
                         val shown = g["shown"]
                         if (shown is kotlinx.serialization.json.JsonNull) { delay(400); if (stopped) return@launch; break }      // cannot be told: as soon as it runs
-                        if (shown.bool) { delay(800); if (stopped) return@launch; break }
+                        if (shown.bool) {
+                            // The first frame's allowance, then asked again: a splash that closed meanwhile keeps it covered.
+                            delay(800); if (stopped) return@launch
+                            if (shownNow()?.get("shown")?.bool == true) { if (stopped) return@launch; break }
+                            continue
+                        }
                         startNote = if (g["game"].text.isNotEmpty()) "正在加载 $appName" else "正在启动 $appName"
                     }
                 }
-                // Taking long: still covered (never the desktop by itself); the wearer may look or leave.
-                if (android.os.SystemClock.uptimeMillis() - t0 > 240_000) slow = true
                 delay(1200)
             }
             if (!stopped) starting = false               // a failure keeps the loading screen, with what went wrong and 离开
