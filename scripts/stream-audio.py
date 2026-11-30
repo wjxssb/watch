@@ -147,12 +147,18 @@ def run():
     # moved: node id -> its own target before (None: it followed the default); pinned: Sunshine's recordings held.
     moved, copy, home, pinned = {}, None, '', set()
 
+    def save():
+        tmp = STATE / 'pending.new'
+        tmp.write_text(json.dumps([[k[0], k[1], v] for k, v in moved.items()]))
+        tmp.replace(STATE / 'pending')
+
     def put_back():
         nonlocal copy
         # Each goes back; one PipeWire did not take stays listed and is tried again next time (while it lives).
         for key, before in list(moved.items()):
             if set_target(key[0], before if isinstance(before, str) and before and before != SINK else None):
                 del moved[key]
+        save()
         if copy:
             copy.terminate()
             copy = None
@@ -163,16 +169,15 @@ def run():
             if not moved:
                 break
             time.sleep(0.2)
-        if moved:
-            (STATE / 'pending').write_text(json.dumps([[k[0], k[1], v] for k, v in moved.items()]))
+        save()
         sys.exit(0)
-    # Restores left over from the last run (it ended before PipeWire took them): still owed while those streams live.
+    # What was moved (and where each goes back to) is kept on disk as it changes: restores owed by a run that ended
+    # (or crashed) are still owed by the next one, while those streams live.
     try:
         for node, serial, before in json.loads((STATE / 'pending').read_text()):
             moved[(node, serial)] = before
     except (OSError, ValueError, TypeError):
         pass
-    (STATE / 'pending').unlink(missing_ok=True)
     signal.signal(signal.SIGTERM, end)
 
     def keep_home():
@@ -211,8 +216,11 @@ def run():
         # A node is known by its id and its serial (PipeWire reuses ids, never serials): one gone, or an id now
         # another node's, is forgotten.
         alive = {(o['id'], o.get('info', {}).get('props', {}).get('object.serial')) for o in objects if o.get('type') == 'PipeWire:Interface:Node'}
-        for gone in [k for k in moved if k not in alive]:
-            del moved[gone]
+        gone = [k for k in moved if k not in alive]
+        for k in gone:
+            del moved[k]
+        if gone:
+            save()
         pinned &= alive
         # Sunshine's recording is held on the sink (it would follow the default back to the PC's own output).
         for n in nodes(objects, 'Stream/Input/Audio'):
@@ -253,6 +261,13 @@ def run():
                     before = targets(objects).get(n['id'])         # where it played by its own choice, to go back to
                     if set_target(n['id'], SINK):
                         moved[key] = before
+                        save()
+                elif pid not in pids and key in moved:
+                    # Moved for another game (left over): it goes back where it played.
+                    before = moved[key]
+                    if set_target(n['id'], before if isinstance(before, str) and before and before != SINK else None):
+                        del moved[key]
+                        save()
         time.sleep(1)
 
 

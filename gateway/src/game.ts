@@ -355,7 +355,9 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // starting is waited for. Sunshine's session is left alone (the watch lets a session whose game is gone give way).
     // The worker takes the launch it cancels under the launch lock at once (and marks the quit, so this game does not
     // start again meanwhile); it stops cancelling when a newer launch replaces that one.
-    Bun.spawn(["setsid", "-f", GAME_CTL, "stop", id, app, String(Math.floor(Date.now() / 1000))], { stdout: "ignore", stderr: "ignore", stdin: "ignore" })
+    // The launch there now (its token, "-" none): the worker never ends another one.
+    const token = (await run([GAME_CTL, "token", app], 4000)).out.trim() || "-"
+    Bun.spawn(["setsid", "-f", GAME_CTL, "stop", id, app, token], { stdout: "ignore", stderr: "ignore", stdin: "ignore" })
     return json({ ok: true }, 202)
   }
   // 工作台: swipe a window left and confirm twice: the program is quit on the PC completely (resources freed), not
