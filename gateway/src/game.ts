@@ -412,8 +412,9 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     }
     // A program that runs in a card's own screen (opened there before every user open went to the desktop, or an agent's
     // that was handed over): it lives and ends with that card, so closing the card for good ends it, nothing else.
-    let mirror = true
-    try { mirror = JSON.parse(readFileSync(join(CARDS_DIR, cardId.replace(/[^A-Za-z0-9_-]/g, ""), "card.json"), "utf8")).mirror === true } catch {}
+    // Which kind it is, as agent-screens wrote it: not readable now is not known, and nothing is ended on a guess.
+    let mirror: boolean
+    try { mirror = JSON.parse(readFileSync(join(CARDS_DIR, cardId.replace(/[^A-Za-z0-9_-]/g, ""), "card.json"), "utf8")).mirror === true } catch { return json({ error: "card_unknown" }, 409) }
     if (!mirror) {
       try {
         const r = (await feedCall({ op: "close", card: cardId, force: true }, 15000)).reply

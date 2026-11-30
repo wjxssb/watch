@@ -42,7 +42,8 @@ fun Home() {
     val attention = store.sessions.filter { store.pendingFor(it.id) > 0 }
     val orphanRequests = (store.permissions + store.forms).map { it["sessionID"].text }.distinct().filter { id -> store.sessions.none { it.id == id } }
     val running = store.sessions.filter { store.busy.containsKey(it.id) && store.pendingFor(it.id) == 0 }
-    val rest = store.sessions.filter { it.parentId.isEmpty() && it !in attention && it !in running }
+    // Newest first by when each last changed (the list keeps its own order when one is updated in place).
+    val rest = store.sessions.filter { it.parentId.isEmpty() && it !in attention && it !in running }.sortedByDescending { it.updated }
     val earlier = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
 
     ListScreen(
