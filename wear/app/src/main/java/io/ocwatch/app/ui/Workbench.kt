@@ -1181,7 +1181,8 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             if (dev.keyboardType != android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC || dev.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD)) return@hook false
             if (e.action != android.view.KeyEvent.ACTION_DOWN) return@hook true
             val op = hardwareKey(e) ?: return@hook true
-            KeyQueue.send(store.scope) { runCatching { app.api.feed(op.let { (kind, v) -> jsonOf("op" to kind, "card" to cardId, kind to v) }) } }
+            // In the window's one ordered line with the clicks (a click into a field, then typing, arrive in that order).
+            act(op.let { (kind, v) -> jsonOf("op" to kind, "card" to cardId, kind to v) })
             true
         }
         app.keyHook = hook

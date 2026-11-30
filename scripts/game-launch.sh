@@ -37,8 +37,9 @@ mkdir -p "$RUN/opencode-watch"
 RES=$RUN/opencode-watch/game-launching
 exec 9>"$RUN/opencode-watch/game-launch.lock"
 flock -w 5 9 || exit 1
+claim=""
 if [ -f "$RES" ] && [ $(( $(date +%s) - $(stat -c %Y "$RES") )) -lt 150 ]; then
-  was=$(head -c 200 "$RES")
+  was=$(head -n 1 "$RES" | head -c 200)
   if [ "$was" != "$name" ]; then
     notify-send -a opencode-watch "游戏没有启动" "$was 还在启动：等它开起来（或关掉它）再开 $name" 2>/dev/null || :
     exit 1
@@ -48,7 +49,11 @@ if other=$(running_game); then
   notify-send -a opencode-watch "游戏没有启动" "电脑上还开着 $other：先关掉它，再开 $name" 2>/dev/null || :
   exit 1
 fi
-printf '%s' "$name" > "$RES"
+# The same game's earlier claim, still fresh, stays as it is (that launch owns it); otherwise this launch claims.
+if [ ! -f "$RES" ] || [ $(( $(date +%s) - $(stat -c %Y "$RES") )) -ge 150 ]; then
+  claim="$$-$(date +%s%N)"
+  printf '%s\n%s\n' "$name" "$claim" > "$RES"
+fi
 exec 9>&-                # the claim is the file; the lock was only for checking and claiming at once
 ALLOW=$RUN/opencode-watch/game-allow
 GPU=$HOME/.local/bin/gpu-mode
@@ -61,6 +66,11 @@ if mv "$ALLOW" "$claim" 2>/dev/null; then
   rm -f "$claim"
   if [ "$age" -le 60 ] && [ "$for_app" = "$name" ]; then exec "$GPU" "$how" "$@"; fi
 fi
-rm -f "$RES"             # nothing starts: the PC is free again
+# Nothing starts: this launch's own claim (only that one, checked under the lock) is given up.
+if [ -n "$claim" ]; then
+  exec 9>"$RUN/opencode-watch/game-launch.lock"
+  if flock -w 5 9 && [ "$(sed -n 2p "$RES" 2>/dev/null)" = "$claim" ]; then rm -f "$RES"; fi
+  exec 9>&-
+fi
 notify-send -a opencode-watch "游戏没有启动" "显卡还在跑本地模型：请在手表上确认切到游戏模式" 2>/dev/null || :
 exit 1
