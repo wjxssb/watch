@@ -192,29 +192,42 @@ def run():
         pass
     signal.signal(signal.SIGTERM, asked_to_stop)
 
+    def restore_home(objects=None):
+        """The PC's own output made the default again (once Sunshine's recording is on the sink)."""
+        if not home:
+            return
+        objects = objects if objects is not None else (dump() or [])
+        i = node_id(objects, home)
+        if i is not None:
+            try:
+                subprocess.run(['wpctl', 'set-default', str(i)], capture_output=True, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass                             # tried again by the loop within a second
+
     def keep_home():
         # The default output, as it changes (no polling): the PC's own is remembered; the sink made the default by
-        # Sunshine is undone the moment it happens.
+        # Sunshine is undone the moment it happens. The watcher is started again if it ever ends or fails.
         nonlocal home
-        watch = subprocess.Popen(['pw-metadata', '-m', '0', 'default.audio.sink'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        for line in watch.stdout:
-            if "key:'default.audio.sink'" not in line or '"name"' not in line:
-                continue
-            name = line.split('"name":"', 1)[1].split('"', 1)[0]
-            if name != SINK:
-                home = name
-            elif home:
-                # Sunshine opens its recording on the default sink's monitor right after making the sink the default:
-                # the default goes back only once that recording is on the sink (else it would record the PC's own).
-                objects = []
-                for _ in range(60):
-                    objects = dump() or []
-                    if recording(objects):
-                        break
-                    time.sleep(0.05)
-                i = node_id(objects, home)
-                if i is not None:
-                    subprocess.run(['wpctl', 'set-default', str(i)], capture_output=True, timeout=5)
+        while True:
+            try:
+                watch = subprocess.Popen(['pw-metadata', '-m', '0', 'default.audio.sink'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                for line in watch.stdout:
+                    if "key:'default.audio.sink'" not in line or '"name"' not in line:
+                        continue
+                    name = line.split('"name":"', 1)[1].split('"', 1)[0]
+                    if name != SINK:
+                        home = name
+                        continue
+                    objects = []
+                    for _ in range(60):
+                        objects = dump() or []
+                        if recording(objects):
+                            break
+                        time.sleep(0.05)
+                    restore_home(objects)
+            except Exception:  # noqa: BLE001 - whatever it was, the watcher comes back
+                pass
+            time.sleep(1)
     home = default_sink() if default_sink() != SINK else ''
     import threading
     threading.Thread(target=keep_home, daemon=True).start()
@@ -232,6 +245,9 @@ def run():
             continue
         if node_id(objects, SINK) is None:
             ensure_sink()
+        # Still the sink as the default (a restore that did not take): put back again, once Sunshine records.
+        if home and default_sink() == SINK and recording(objects):
+            restore_home(objects)
         # A node is known by its id and its serial (PipeWire reuses ids, never serials): one gone, or an id now
         # another node's, is forgotten.
         alive = {(o['id'], o.get('info', {}).get('props', {}).get('object.serial')) for o in objects if o.get('type') == 'PipeWire:Interface:Node'}
