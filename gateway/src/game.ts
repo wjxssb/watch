@@ -267,8 +267,11 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       else if (lines[2] !== "up" && Date.now() - statSync(claim).mtimeMs < 150_000) launching = lines[0].slice(0, 200)
     } catch {}
     // The game's own window up and filling a monitor (scripts/game-shown.py): the watch's loading screen waits for it.
-    const shownId = gameIdentity(app || launching)
-    const shown = shownId ? (await run(["python3", "-I", GAME_SHOWN, shownId], 6000)).ok : false
+    // For the app the watch is loading (?app=), and only that one; null: this app's window cannot be told (not a game
+    // started by game-launch.sh): the watch then lifts its loading screen when the stream runs.
+    const asked = new URL(req.url).searchParams.get("app") ?? ""
+    const shownId = asked ? gameIdentity(asked) : ""
+    const shown = !asked ? false : shownId ? (await run(["python3", "-I", GAME_SHOWN, shownId], 6000)).ok : null
     // A quit still at work on the PC (its worker alive): that game is being closed, not failing to close.
     let cancelling = ""
     try {

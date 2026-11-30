@@ -146,7 +146,14 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
             if (device.bondState == BluetoothDevice.BOND_BONDING) { bondingIn = my; return@Runnable }     // started meanwhile
             if (bondingIn == my) {
                 // Asked for and accepted, yet not running: given 20 s more, then not known (it may still take effect).
-                main.postDelayed({ if (my == gen && !ended && device.bondState == BluetoothDevice.BOND_NONE) finish(null) }, 20_000)
+                main.postDelayed({
+                    if (my != gen || ended) return@postDelayed
+                    when (device.bondState) {
+                        BluetoothDevice.BOND_BONDED -> finish(true)          // its news was missed: it paired
+                        BluetoothDevice.BOND_NONE -> finish(null)            // not known (it may still take effect)
+                        else -> Unit                                         // it runs now: the system decides
+                    }
+                }, 20_000)
                 return@Runnable
             }
             fail(my)
@@ -300,7 +307,13 @@ fun DevicesScreen() {
     val found = remember { mutableStateMapOf<String, BluetoothDevice>() }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { allowed = btAllowed(ctx) }
     val enable = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { tick++ }
-    val on = allowed && adapter?.isEnabled == true
+    // Bluetooth turned on or off anywhere (Quick Settings too), also while this screen shows it off: followed.
+    DisposableEffect(Unit) {
+        val power = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { tick++ } }
+        ContextCompat.registerReceiver(ctx, power, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED)
+        onDispose { runCatching { ctx.unregisterReceiver(power) } }
+    }
+    val on = tick >= 0 && allowed && adapter?.isEnabled == true
 
     // Bluetooth's own news (found, paired, connected) and the system's input devices coming and going.
     DisposableEffect(on) {

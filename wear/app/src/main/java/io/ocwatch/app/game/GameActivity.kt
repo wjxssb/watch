@@ -113,6 +113,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var starting by mutableStateOf(true)
     private var startNote by mutableStateOf("正在连接")
     private var connected = false
+    private var slow by mutableStateOf(false)
     private val isDesktop get() = intent.getBooleanExtra(EXTRA_DESKTOP, false)
     private val appName get() = intent.getStringExtra(EXTRA_APP_NAME) ?: ""
 
@@ -224,15 +225,20 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         // filling the PC's monitor: past Rockstar's or Nexus's launcher), never the desktop in between; at most 4 min.
         lifecycleScope.launch {
             val t0 = android.os.SystemClock.uptimeMillis()
-            while (starting && android.os.SystemClock.uptimeMillis() - t0 < 240_000) {
+            while (starting) {
+                if (stopped) return@launch                        // failed: the loading screen says why (and offers 离开)
                 if (connected && isDesktop) { delay(400); break }
                 if (!isDesktop && connected) {
-                    val g = runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game").obj }.getOrNull()
+                    val g = runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game?app=" + java.net.URLEncoder.encode(appName, "UTF-8")).obj }.getOrNull()
                     if (g != null) {
-                        if (g["shown"].bool) { delay(800); break }
+                        val shown = g["shown"]
+                        if (shown is kotlinx.serialization.json.JsonNull) { delay(400); break }      // cannot be told: as soon as it runs
+                        if (shown.bool) { delay(800); break }
                         startNote = if (g["game"].text.isNotEmpty()) "正在加载 $appName" else "正在启动 $appName"
                     }
                 }
+                // Taking long: still covered (never the desktop by itself); the wearer may look or leave.
+                if (android.os.SystemClock.uptimeMillis() - t0 > 240_000) slow = true
                 delay(1200)
             }
             starting = false
@@ -335,8 +341,18 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 Spacer(Modifier.height(10.dp))
                 Text(appName, color = Color(0xFFEDE7E0), fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1)
                 Spacer(Modifier.height(3.dp))
-                Text(if (status.isNotEmpty() && status != "连接中…") status else startNote, color = ACCENT.copy(alpha = glow), fontSize = 12.sp, textAlign = TextAlign.Center,
+                val trouble = stopped || slow
+                Text(if (status.isNotEmpty() && status != "连接中…") status else if (slow) "还没加载好" else startNote, color = ACCENT.copy(alpha = glow), fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 36.dp))
+                if (trouble) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                        if (!stopped) Text("看画面", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
+                            .clickable { starting = false }.padding(horizontal = 16.dp, vertical = 8.dp))
+                        Text("离开", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
+                            .clickable { leave() }.padding(horizontal = 16.dp, vertical = 8.dp))
+                    }
+                }
             }
         }
     }
