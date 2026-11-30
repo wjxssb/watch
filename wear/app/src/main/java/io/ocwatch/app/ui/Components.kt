@@ -592,9 +592,10 @@ fun Modifier.focusRing(shape: androidx.compose.ui.graphics.Shape): Modifier {
 
 /**
  * Turning along the rim scrolls (as the video app's circle seeks): a finger that starts near the edge of the dial and
- * travels round it scrolls down when it turns clockwise and up when it turns the other way, by the angle turned (one
- * turn ≈ 1.6 screens), with a tick every 20° and a fling at the end. A straight drag, from anywhere, stays an ordinary
- * scroll (it hardly turns), and the left-edge strip stays the system's way back. While turning, a thin arc follows the
+ * travels round it (keeping its distance from the centre and bending as it goes, 25° at least) scrolls down when it turns clockwise and up
+ * when it turns the other way, by the angle turned (one turn ≈ 1.6 screens), with a tick every 20° and a fling when it
+ * is still moving as it lifts. A straight drag, even along the edge, stays an ordinary scroll, and the left-edge strip
+ * stays the system's way back. While turning, a thin arc follows the
  * finger along the rim.
  */
 @Composable
@@ -609,32 +610,55 @@ fun Modifier.turnToScroll(state: androidx.compose.foundation.gestures.Scrollable
     return this
         .pointerInput(state) {
             val rim = 44.dp.toPx(); val backStrip = 24.dp.toPx(); val dead = 22.dp.toPx()
-            val engageAt = Math.toRadians(15.0).toFloat(); val tickAt = Math.toRadians(20.0).toFloat()
+            val engageAt = Math.toRadians(25.0).toFloat(); val tickAt = Math.toRadians(20.0).toFloat()
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                 val c = Offset(size.width / 2f, size.height / 2f)
                 val radius = minOf(size.width, size.height) / 2f
                 if ((down.position - c).getDistance() < radius - rim || down.position.x < backStrip) return@awaitEachGesture
+                // Until it is clear whether this is a turn, hold the touch from the window's swipe-to-dismiss (which would
+                // take a turn's first sideways move); a gesture that is not a turn gives it back at once.
+                view.parent?.requestDisallowInterceptTouchEvent(true)
+                fun letGo() = view.parent?.requestDisallowInterceptTouchEvent(false)
                 fun angleOf(p: Offset) = kotlin.math.atan2(p.y - c.y, p.x - c.x)      // grows clockwise (y points down)
                 val pxPerTurn = size.height * 1.6f
                 var last = angleOf(down.position)
                 var sweep = 0f; var engaged = false; var start = last; var nextTick = tickAt
+                // A turn keeps its distance from the centre; a straight drag along the edge (an ordinary scroll) does not.
+                val r0 = (down.position - c).getDistance(); var roundish = true
+                var lastAt = down.uptimeMillis
+                // ...and its heading bends with it: a turn's direction of travel rotates as far as it goes round, a
+                // straight drag's never does (the edge case a distance check alone lets through: a chord near the rim).
+                val seg = 12.dp.toPx() / 2f
+                var heading0 = Float.NaN; var heading = Float.NaN; var tail = down.position
+                fun wrap(x: Float): Float { var v = x; while (v > Math.PI) v -= (2 * Math.PI).toFloat(); while (v < -Math.PI) v += (2 * Math.PI).toFloat(); return v }
                 val recent = ArrayDeque<Pair<Long, Float>>()        // (time, pixels scrolled) of the last moments: the fling's speed
                 while (true) {
                     val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                     if (!ch.pressed || ev.changes.count { it.pressed } > 1) break
+                    if (!engaged && ch.isConsumed) { letGo(); return@awaitEachGesture }    // someone else's gesture already
+                    if ((ch.position - tail).getDistance() >= seg) {
+                        val p = ch.position - tail
+                        heading = kotlin.math.atan2(p.y, p.x); if (heading0.isNaN()) heading0 = heading
+                        tail = ch.position
+                    }
                     if ((ch.position - c).getDistance() < dead) { last = angleOf(ch.position); continue }     // the angle is noise there
                     val a = angleOf(ch.position)
                     var d = a - last
                     if (d > Math.PI) d -= (2 * Math.PI).toFloat() else if (d < -Math.PI) d += (2 * Math.PI).toFloat()
                     last = a
                     sweep += d
+                    lastAt = ch.uptimeMillis
                     if (!engaged) {
+                        if (kotlin.math.abs((ch.position - c).getDistance() - r0) > r0 * 0.08f) roundish = false
+                        val bend = if (heading.isNaN()) 0f else wrap(heading - heading0) * kotlin.math.sign(sweep)
+                        val straight = kotlin.math.abs(sweep) >= engageAt / 2 && bend < kotlin.math.abs(sweep) * 0.2f
+                        if (!roundish || straight) { letGo(); return@awaitEachGesture }    // a straight drag: the list's (or a dismiss)
                         if (kotlin.math.abs(sweep) < engageAt) continue
+                        if (bend < kotlin.math.abs(sweep) * 0.4f) continue
                         engaged = true
                         start = a; sweep = 0f; nextTick = tickAt
-                        view.parent?.requestDisallowInterceptTouchEvent(true)     // the turn is ours, not swipe-to-dismiss
                         Haptics.tick(ctx)
                     }
                     ev.changes.forEach { it.consume() }
@@ -645,10 +669,14 @@ fun Modifier.turnToScroll(state: androidx.compose.foundation.gestures.Scrollable
                     if (kotlin.math.abs(sweep) >= nextTick) { Haptics.tick(ctx); nextTick += tickAt }
                     arc = start to sweep
                 }
+                if (!engaged) letGo()
                 if (engaged) {
                     arc = null
+                    // A fling only from a turn still moving when the finger lifts (a pause first: it just stops there).
+                    val liftedAt = currentEvent.changes.firstOrNull()?.uptimeMillis ?: lastAt
                     val span = (recent.lastOrNull()?.first ?: 0L) - (recent.firstOrNull()?.first ?: 0L)
-                    val speed = if (span > 10) recent.sumOf { it.second.toDouble() }.toFloat() * 1000f / span else 0f
+                    val fresh = liftedAt - (recent.lastOrNull()?.first ?: 0L) < 60
+                    val speed = if (span > 10 && fresh) recent.sumOf { it.second.toDouble() }.toFloat() * 1000f / span else 0f
                     if (kotlin.math.abs(speed) > 300f) scope.launch { state.scroll { with(fling) { performFling(speed) } } }
                 }
             }
