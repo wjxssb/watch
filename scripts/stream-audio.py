@@ -192,6 +192,15 @@ def run():
         pass
     signal.signal(signal.SIGTERM, asked_to_stop)
 
+    def pin_recordings(objects):
+        """Sunshine's recording held on the sink (it would follow the default back to the PC's own output)."""
+        for n in nodes(objects, 'Stream/Input/Audio'):
+            p = n['info']['props']
+            key = (n['id'], p.get('object.serial'))
+            if 'sunshine' in (str(p.get('application.process.binary', '')) + str(p.get('application.name', ''))).lower() and key not in pinned:
+                if set_target(n['id'], SINK):       # not taken: tried again next time, while it records
+                    pinned.add(key)
+
     def remember_home():
         if home:
             try:
@@ -234,6 +243,7 @@ def run():
                         if recording(objects):
                             break
                         time.sleep(0.05)
+                    pin_recordings(objects)          # held on the sink first, then the PC's output back
                     restore_home(objects)
             except Exception:  # noqa: BLE001 - whatever it was, the watcher comes back
                 pass
@@ -264,8 +274,9 @@ def run():
             continue
         if node_id(objects, SINK) is None:
             ensure_sink()
-        # Still the sink as the default (a restore that did not take, or a stream that ended first): put back again.
-        # (Sunshine's recording is held on the sink by itself, so this never makes it record the PC's own output.)
+        # Sunshine's recording held on the sink first; then, the sink still the default (a restore that did not take,
+        # or a stream that ended first): the PC's own output back.
+        pin_recordings(objects)
         if home and default_sink() == SINK:
             restore_home(objects)
         # A node is known by its id and its serial (PipeWire reuses ids, never serials): one gone, or an id now
@@ -277,13 +288,6 @@ def run():
         if gone:
             save()
         pinned &= alive
-        # Sunshine's recording is held on the sink (it would follow the default back to the PC's own output).
-        for n in nodes(objects, 'Stream/Input/Audio'):
-            p = n['info']['props']
-            key = (n['id'], p.get('object.serial'))
-            if 'sunshine' in (str(p.get('application.process.binary', '')) + str(p.get('application.name', ''))).lower() and key not in pinned:
-                if set_target(n['id'], SINK):       # not taken: tried again next time, while it records
-                    pinned.add(key)
         kind, ident = current()
         if not recording(objects) or not kind:
             put_back()
