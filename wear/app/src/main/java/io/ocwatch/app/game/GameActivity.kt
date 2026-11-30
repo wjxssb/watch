@@ -110,6 +110,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var shown by mutableStateOf(setOf("fps", "rtt", "drop"))
     /** ⋯ (the numbers, the view), the way out, and the starting screen over the stream. */
     private var menuOpen by mutableStateOf(false)
+    /** When the PC last answered the loading screen's ask (uptime ms; 0: not yet). */
+    @Volatile private var answeredAt = 0L
     private var starting by mutableStateOf(true)
     private var startNote by mutableStateOf("正在连接")
     private var connected = false
@@ -225,6 +227,20 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         // filling the PC's monitor: past Rockstar's or Nexus's launcher), never the desktop in between; at most 4 min.
         // Taking long (4 min, on its own clock: a slow request never delays it): still covered, the wearer may look or leave.
         lifecycleScope.launch { delay(240_000); if (starting) slow = true }
+        // The PC not answering at all is "cannot be told", like shown null: 20 s after the stream runs (or after its
+        // last answer) with none, the picture is shown rather than a loading screen that never ends (2026-11-29: a check
+        // that failed every time kept GTA covered for four minutes while it was on the screen). On its own clock: no
+        // request, answered or hanging, can hold it off.
+        lifecycleScope.launch {
+            while (starting && !(connected && !isDesktop)) { if (stopped) return@launch; delay(200) }
+            val since = android.os.SystemClock.uptimeMillis()
+            while (starting) {
+                delay(500)
+                if (stopped) return@launch
+                val last = maxOf(since, answeredAt)
+                if (android.os.SystemClock.uptimeMillis() - last >= 20_000) { starting = false; return@launch }
+            }
+        }
         lifecycleScope.launch {
             // Each ask bounded (5 s): a gateway that hangs counts as not answering, so the 20 s rule below holds.
             val shownNow = suspend {
@@ -232,21 +248,13 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game?app=" + java.net.URLEncoder.encode(appName, "UTF-8")).obj }.getOrNull()
                 }
             }
-            // The PC not answering at all (since the stream runs) is "cannot be told", like shown null: after 20 s the
-            // picture is shown rather than a loading screen that never ends (2026-11-29: a check that failed every time
-            // kept GTA covered for four minutes while it was on the screen).
-            var unanswered = 0L
             while (starting) {
                 if (stopped) return@launch                        // failed: the loading screen says why (and offers 离开)
                 if (connected && isDesktop) { delay(400); if (stopped) return@launch; break }
                 if (!isDesktop && connected) {
                     val g = shownNow()
-                    if (g == null) {
-                        val now = android.os.SystemClock.uptimeMillis()
-                        if (unanswered == 0L) unanswered = now
-                        else if (now - unanswered > 20_000) { if (stopped) return@launch; break }
-                    } else unanswered = 0L
                     if (g != null) {
+                        answeredAt = android.os.SystemClock.uptimeMillis()
                         val shown = g["shown"]
                         if (shown is kotlinx.serialization.json.JsonNull) { delay(400); if (stopped) return@launch; break }      // cannot be told: as soon as it runs
                         if (shown.bool) {
