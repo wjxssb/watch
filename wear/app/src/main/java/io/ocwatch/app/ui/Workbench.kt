@@ -637,14 +637,26 @@ fun WorkbenchScreen(sessionId: String?) {
     var pcClosing by remember { mutableStateOf("") }      // a quit still at work on the PC (may wait out a launch)
     var pcSeenAt by remember { mutableStateOf(0L) }       // when the PC last answered (a failed poll answers nothing)
     var pcQuitFailed by remember { mutableStateOf("") }   // a quit the PC could not confirm (the game's name)
+    // The PC's one record of the game (scripts/game-state.py): its phase, the game, who, why, when (null: an older PC).
+    var pcState by remember { mutableStateOf<kotlinx.serialization.json.JsonObject?>(null) }
     // Games being quit (kept for the app, not this screen: the confirmation screen comes and goes in between).
     LaunchedEffect(Unit) {
         while (isActive) {
             runCatching { app.api.get("/watch/game").obj }.getOrNull()?.let { g ->
-                // Up, being launched from the watch, or being prepared by its launcher (started on the PC too).
-                pcGame = g["gameApp"].text.ifEmpty { g["launching"].text }.ifEmpty { g["preparing"].text }
-                pcClosing = g["cancelling"].text
-                pcQuitFailed = g["quitFailed"].text
+                val st = (g["state"] as? kotlinx.serialization.json.JsonObject)?.takeIf { it["phase"].text.isNotEmpty() }
+                pcState = st
+                if (st != null) {
+                    // Shown as the PC's record says, nothing pieced together here.
+                    val phase = st["phase"].text; val name = st["app"].text
+                    pcGame = if (phase in listOf("launching", "preparing", "running", "quit_failed")) name else ""
+                    pcClosing = if (phase == "quitting") name else ""
+                    pcQuitFailed = if (phase == "quit_failed") name else ""
+                } else {
+                    // Up, being launched from the watch, or being prepared by its launcher (started on the PC too).
+                    pcGame = g["gameApp"].text.ifEmpty { g["launching"].text }.ifEmpty { g["preparing"].text }
+                    pcClosing = g["cancelling"].text
+                    pcQuitFailed = g["quitFailed"].text
+                }
                 pcSeenAt = android.os.SystemClock.uptimeMillis()
             }
             delay(4000)
@@ -663,8 +675,8 @@ fun WorkbenchScreen(sessionId: String?) {
             if (pcClosing != name) break
         }
         GameQuits.asked.remove(name)
-        if (pcGame == name) store.toast("$name 还在运行：没能关掉，可以再试一次")
-        else if (pcQuitFailed == name) store.toast("$name 没能确认关掉：请在电脑上看看")
+        if (pcQuitFailed == name) store.toast("$name 没能确认关掉：请在电脑上看看")
+        else if (pcGame == name) store.toast("$name 还在运行：没能关掉，可以再试一次")
     }
     ListScreen { ctx ->
         item { Heading("工作台", sub = shortPath(dir).ifEmpty { "~" }, modifier = morph(ctx.spec)) }
@@ -714,13 +726,33 @@ fun WorkbenchScreen(sessionId: String?) {
                     Spacer(Modifier.width(9.dp))
                     Column(Modifier.weight(1f)) {
                         Text(pcGame, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val phase = pcState?.get("phase")?.text ?: "running"
+                        val failed = phase == "quit_failed"
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(5.dp).clip(CircleShape).background(T.c.accent))
+                            if (phase == "launching" || phase == "preparing") Dots(modifier = Modifier.size(16.dp, 5.dp))
+                            else Box(Modifier.size(5.dp).clip(CircleShape).background(if (failed) T.c.red else T.c.accent))
                             Spacer(Modifier.width(4.dp))
-                            Text("在电脑上运行", style = T.t.tiny, color = T.c.muted, maxLines = 1)
+                            Text(when (phase) {
+                                "launching" -> "正在启动"
+                                "preparing" -> "启动器正在准备"
+                                "quit_failed" -> "没能关掉 · 左滑再试"
+                                else -> if (pcState?.get("by")?.text == "pc") "在电脑上开的" else "在电脑上运行"
+                            }, style = T.t.tiny, color = if (failed) T.c.red else T.c.muted, maxLines = 1)
                         }
                     }
                 }
+            }
+        }
+        // Nothing of a game on the PC now: what last happened to one, as the PC recorded it (closed, refused, why), for
+        // ten minutes, so the wearer always knows where it stands.
+        val last = pcState
+        if (last != null && pcGame.isEmpty() && pcClosing.isEmpty() && last["phase"].text in listOf("ended", "refused") &&
+            System.currentTimeMillis() / 1000.0 - last["since"].double < 600) item(key = "pc-last") {
+            val refused = last["phase"].text == "refused"
+            Row(morph(ctx.spec).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (refused) Ic.Warn else Ic.Gamepad, null, Modifier.size(14.dp), tint = if (refused) T.c.yellow else T.c.faint)
+                Spacer(Modifier.width(6.dp))
+                Text(last["app"].text + " · " + last["why"].text, style = T.t.tiny, color = T.c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         items(list?.size ?: 0, key = { list!![it]["id"].text }) { i ->

@@ -80,6 +80,9 @@ case ${1:-} in
     fi
     exec 9>&-
     rm -f "$RUN/opencode-watch/game-quit-failed"
+    # The one record (scripts/game-state.py): this quit, from now, and how it ended (written before its mark goes).
+    state() { /usr/bin/python3 -I "$HERE/game-state.py" set "$@" >/dev/null 2>&1 || true; }
+    state quitting "${name:-$want}" watch "正在关闭"
     # One quit at a time (a second waits for the first): each owns the quit-in-progress mark for its whole run.
     exec 8>"$RUN/opencode-watch/game-stop.lock"; flock 8
     # A Nexus game by name is resolved once, here, to its (profile, game) ids: it stays that game for the whole quit,
@@ -191,6 +194,9 @@ case ${1:-} in
     if [ $out -eq 2 ]; then
       printf '%s\n%s\n' "${name:-$want}" "$(date +%s)" > "$RUN/opencode-watch/game-quit-failed"
       notify-send -a opencode-watch "游戏没能完全关掉" "${name:-$want}：请在电脑上关掉它" 2>/dev/null
+      state quit_failed "${name:-$want}" pc "没能完全关掉：请在电脑上关掉它"
+    else
+      state ended "${name:-$want}" watch "已关闭"
     fi
     exec 9>"$lock"
     if flock -w 5 9; then

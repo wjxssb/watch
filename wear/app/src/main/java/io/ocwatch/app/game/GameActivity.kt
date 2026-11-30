@@ -6,6 +6,7 @@ import io.ocwatch.app.ui.morph
 import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.text
 import io.ocwatch.app.net.bool
+import io.ocwatch.app.net.double
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -116,6 +117,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var startNote by mutableStateOf("正在连接")
     private var connected = false
     private var slow by mutableStateOf(false)
+    // What the PC's game record says went wrong with this launch (refused, or ended without starting): shown at once.
+    private var pcSays by mutableStateOf("")
+    private val launchedAt = System.currentTimeMillis() / 1000.0 - 5      // (a few seconds for the two clocks)
     private val isDesktop get() = intent.getBooleanExtra(EXTRA_DESKTOP, false)
     private val appName get() = intent.getStringExtra(EXTRA_APP_NAME) ?: ""
 
@@ -255,6 +259,14 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     val g = shownNow()
                     if (g != null) {
                         answeredAt = android.os.SystemClock.uptimeMillis()
+                        // The PC's record: this game refused, or ended without starting, since this launch: said now,
+                        // with 离开 (no waiting minutes for a game that is not coming).
+                        val st = g["state"] as? kotlinx.serialization.json.JsonObject
+                        if (st != null && st["app"].text == appName && st["phase"].text in listOf("refused", "ended") &&
+                            st["since"].double > launchedAt) {
+                            pcSays = st["why"].text.ifEmpty { "没有开起来" }
+                            return@launch
+                        }
                         val shown = g["shown"]
                         if (shown is kotlinx.serialization.json.JsonNull) { delay(400); if (stopped) return@launch; break }      // cannot be told: as soon as it runs
                         if (shown.bool) {
@@ -368,8 +380,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 Spacer(Modifier.height(10.dp))
                 Text(appName, color = Color(0xFFEDE7E0), fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1)
                 Spacer(Modifier.height(3.dp))
-                val trouble = stopped || slow
-                Text(if (status.isNotEmpty() && status != "连接中…") status else if (slow) "还没加载好" else startNote, color = ACCENT.copy(alpha = glow), fontSize = 12.sp, textAlign = TextAlign.Center,
+                val trouble = stopped || slow || pcSays.isNotEmpty()
+                Text(if (pcSays.isNotEmpty()) pcSays else if (status.isNotEmpty() && status != "连接中…") status else if (slow) "还没加载好" else startNote, color = ACCENT.copy(alpha = glow), fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 36.dp))
                 if (trouble) {
                     Spacer(Modifier.height(12.dp))

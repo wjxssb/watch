@@ -221,6 +221,13 @@ async function runningGame(): Promise<string> {
 }
 
 const CLOSE_PY = join(import.meta.dir, "../../scripts/sunshine-close.py")
+// The one record of what a game on the PC is doing and why (scripts/game-state.py), brought in line with what runs.
+const GAME_STATE = join(import.meta.dir, "../../scripts/game-state.py")
+async function gameState(): Promise<Json | null> {
+  const r = await run(["/usr/bin/python3", "-I", GAME_STATE, "get"], 6000)
+  if (!r.ok) return null
+  try { return JSON.parse(r.out) as Json } catch { return null }
+}
 const GAME_SHOWN = join(import.meta.dir, "../../scripts/game-shown.py")
 const PROGRAM_QUIT = join(import.meta.dir, "../../scripts/program-quit.sh")
 /** The Sunshine app whose game a launcher is still preparing (a process of it, not yet its own program), "" none:
@@ -366,7 +373,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       const [who, at] = readFileSync(join(ALLOW_DIR, "game-quit-failed"), "utf8").split("\n")
       if (Date.now() / 1000 - Number(at) < 600) quitFailed = who.slice(0, 200)
     } catch {}
-    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, launchRecent, claimKnown, cancelling, shown, quitFailed, preparing, prepBusy, prepKnown })
+    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, launchRecent, claimKnown, cancelling, shown, quitFailed, preparing, prepBusy, prepKnown, state: await gameState() })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)

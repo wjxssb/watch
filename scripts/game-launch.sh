@@ -11,6 +11,8 @@ set -u
 name=${1:?app name}; how=${2:?gpu-mode command}; shift 2
 case $how in game|nexus) ;; *) echo "game-launch.sh: $how?" >&2; exit 2 ;; esac
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+# The one record of what the game is doing (scripts/game-state.py): each step of this launch is written there.
+state() { /usr/bin/python3 -I "$(dirname "$0")/game-state.py" set "$@" >/dev/null 2>&1 || true; }
 # A Nexus game is started by Nexus itself, straight into the game (2026-11-30: opening the launcher alone left its page
 # with the game's Play button on the screen and nothing started). Its id and Nexus profile come from the shortcut Nexus
 # made for it; no such game in Nexus: nothing is opened.
@@ -19,6 +21,7 @@ if [ "$how" = nexus ] && [ $# -eq 0 ]; then
   gid=${found%% *}; profile=${found#* }
   if [ -z "$found" ] || [ -z "$gid" ] || [ -z "$profile" ]; then
     notify-send -a opencode-watch "游戏没有启动" "Nexus 里找不到 $name" 2>/dev/null
+    state refused "$name" pc "Nexus 里找不到 $name"
     ( /usr/bin/python3 -I "$(dirname "$0")/sunshine-close.py" ) >/dev/null 2>&1 &
     exit 1
   fi
@@ -31,6 +34,7 @@ running_game() { "$(dirname "$0")/game-ctl.sh" running; }
 # otherwise; a session left for a game that never started would only be resumed, empty, by the next tap).
 refuse() {
   [ -n "${1:-}" ] && notify-send -a opencode-watch "游戏没有启动" "$1" 2>/dev/null
+  state refused "$name" pc "${1:-没有启动：电脑正忙，稍后再试}"
   ( exec 9>&-; sleep 3; /usr/bin/python3 -I "$(dirname "$0")/sunshine-close.py" ) >/dev/null 2>&1 &
   exit 1
 }
@@ -77,6 +81,7 @@ if [ $seen -eq 0 ]; then refuse "电脑上还开着 $other：先关掉它，再�
 elif [ $seen -ne 1 ]; then refuse "电脑上正在运行的游戏查不清楚：稍后再试 $name"; fi
 mine="$$-$(date +%s%N)"
 printf '%s\n%s\n' "$name" "$mine" > "$RES"
+state launching "$name" watch "手表点了 $name"
 exec 9>&-                # the claim is the file; the lock was only for checking and claiming at once
 ALLOW=$RUN/opencode-watch/game-allow
 GPU=$HOME/.local/bin/gpu-mode

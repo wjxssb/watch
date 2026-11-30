@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# The one game record (scripts/game-state.py): actors' steps and the reconciler, with stand-in processes in a scratch
+# home, a scratch Sunshine app list and a scratch runtime folder (never the PC's own). Prints ok/FAIL; exit 1 on any.
+set -u
+here=$(cd "$(dirname "$0")/../scripts" && pwd)
+home=$(mktemp -d); pids=()
+trap 'kill "${pids[@]}" 2>/dev/null; rm -rf "$home"' EXIT
+export HOME=$home XDG_CONFIG_HOME=$home/.config XDG_RUNTIME_DIR=$home/run
+mkdir -p "$home/.local/share/applications" "$home/.config/xodus-nexus/shortcuts" "$home/.config/sunshine" "$home/run"
+printf '#!/bin/sh\nexec x --nexus-profile %s --launch-game "$@"\n' "'$home/.config/xodus-nexus'" > "$home/.config/xodus-nexus/shortcuts/launch-game"
+printf '[Desktop Entry]\nName=Race Game\nExec=/bin/sh "%s" "aaa111"\nX-Xodus-Nexus-Game=aaa111\n' "$home/.config/xodus-nexus/shortcuts/launch-game" \
+  > "$home/.local/share/applications/xodus-nexus-game-dd-aaa111.desktop"
+cat > "$home/.config/sunshine/apps.json" <<EOF
+{"apps": [{"name": "Race Game", "detached": ["$here/game-launch.sh \"Race Game\" nexus"]},
+          {"name": "City Game", "detached": ["$here/game-launch.sh \"City Game\" game steam://rungameid/4242"]},
+          {"name": "桌面"}]}
+EOF
+fail=0
+check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2] want [$3]"; fail=1; fi; }
+get() { /usr/bin/python3 -I "$here/game-state.py" get; }
+field() { get | /usr/bin/python3 -I -c "import json,sys; d=json.load(sys.stdin); print(' '.join(str(d[k]) for k in sys.argv[1:]))" "$@"; }
+set_() { /usr/bin/python3 -I "$here/game-state.py" set "$@"; }
+spawn() { env "$1" bash -c "exec -a '$2' sleep 300" & pids+=($!); sleep 0.3; }
+
+check "nothing yet: idle" "$(field phase)" "idle"
+set_ launching "Race Game" watch "手表点了 Race Game"
+check "a launch from the watch, nothing up yet: launching" "$(field phase app by)" "launching Race Game watch"
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 xodus-cli; prep=${pids[-1]}
+check "its launcher prepares it: preparing, still the watch's" "$(field phase by)" "preparing watch"
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-1\race.exe'; game=${pids[-1]}
+check "its own program runs: running" "$(field phase app by)" "running Race Game watch"
+kill "$game" "$prep"; sleep 0.3
+check "closed on the PC: ended, said so" "$(field phase by why)" "ended pc 在电脑上关掉了"
+spawn SteamAppId=4242 'C:\city\city.exe'; city=${pids[-1]}
+check "a game started on the PC itself: running, by the PC" "$(field phase app by why)" "running City Game pc 在电脑上开的"
+set_ quit_failed "City Game" pc "没能完全关掉：请在电脑上关掉它"
+check "a quit that failed stays said while the game still runs" "$(field phase)" "quit_failed"
+kill "$city"; sleep 0.3
+check "…and once it is gone: ended" "$(field phase)" "ended"
+set_ refused "City Game" pc "电脑上还开着 X：先关掉它"
+check "a refusal is kept with its reason" "$(field phase why)" "refused 电脑上还开着 X：先关掉它"
+set_ launching "Race Game" watch "手表点了 Race Game"
+/usr/bin/python3 -I - "$home/run/opencode-watch/game-state.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d['since'] -= 120; json.dump(d, open(p, 'w'))
+PY
+check "a launch that produced nothing in 90 s: ended, not started" "$(field phase why)" "ended 没有开起来：启动器没有运行它"
+sleep 300 & pids+=($!); printf 'Race Game\n%s\n%s\n' "$(date +%s)" "${pids[-1]}" > "$home/run/opencode-watch/game-cancelling"
+check "a quit at work: quitting" "$(field phase app)" "quitting Race Game"
+rm -f "$home/run/opencode-watch/game-cancelling"
+check "the history keeps each step, newest last" "$(get | /usr/bin/python3 -I -c "import json,sys; h=json.load(sys.stdin)['history']; print(h[-1]['phase'], h[-1]['seq'] - h[-2]['seq'])")" "quitting 1"
+# A real quit through game-ctl.sh: quitting, then ended (written before its mark goes).
+set_ launching "Race Game" watch "手表点了 Race Game"
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-2\race.exe'
+check "running again" "$(field phase)" "running"
+export OCW_NEXUS_LAUNCHER_PATTERN="^$home/never-there( |\$)"
+"$here/game-ctl.sh" stop nexus:Race-Game "Race Game" - >/dev/null
+check "退出 through game-ctl.sh: ended, by the watch, 已关闭" "$(field phase by why)" "ended watch 已关闭"
+check "…its quitting step is in the history" "$(get | /usr/bin/python3 -I -c "import json,sys; print([e['phase'] for e in json.load(sys.stdin)['history']][-2:])")" "['quitting', 'ended']"
+exit $fail
