@@ -228,12 +228,16 @@ const PROGRAM_QUIT = join(import.meta.dir, "../../scripts/program-quit.sh")
 async function preparingApp(): Promise<string> {
   try {
     const apps = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/apps.json"), "utf8")).apps ?? []
+    // A confirmed match first (any app); an app not known to be it only when it is the one such app.
+    const unknown: string[] = []
     for (const a of apps) {
       const id = gameIdentity(String(a.name ?? ""))
       if (!id) continue
       const r = await run([GAME_CTL, "pids", id], 4000)
-      if (r.out.trim() !== "" || r.code === 3) return String(a.name)       // a process of it, or not known: shown
+      if (r.out.trim() !== "") return String(a.name)
+      if (r.code === 3) unknown.push(String(a.name))
     }
+    return unknown.length === 1 ? unknown[0] : ""
   } catch {}
   return ""
 }
@@ -241,14 +245,17 @@ async function preparingApp(): Promise<string> {
 async function gameApp(): Promise<string> {
   try {
     const apps = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/apps.json"), "utf8")).apps ?? []
+    // Up for sure first (any app). Else an app not known to be it (its shortcut cannot be read), only when it is the
+    // one such app: shown, so the watch keeps a way to quit it (the quit then says plainly if it could not confirm).
+    const unknown: string[] = []
     for (const a of apps) {
       const id = gameIdentity(String(a.name ?? ""))
       if (!id) continue
       const r = await run([GAME_CTL, "has", id], 4000)
-      // Up, or not known whether it is this app's game (its shortcut cannot be read): shown, so the watch keeps a way
-      // to quit it (the quit then says plainly if it could not confirm the end).
-      if (r.ok || r.code === 3) return String(a.name)
+      if (r.ok) return String(a.name)
+      if (r.code === 3) unknown.push(String(a.name))
     }
+    return unknown.length === 1 ? unknown[0] : ""
   } catch {}
   return ""
 }
