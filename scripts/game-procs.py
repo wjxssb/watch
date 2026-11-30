@@ -23,8 +23,8 @@ def procs():
                 continue
             with open(f'/proc/{pid}/cmdline', 'rb') as f:
                 words = f.read().split(b'\0')
-        except OSError:
-            continue
+        except (FileNotFoundError, ProcessLookupError):
+            continue            # ended while looked at; any other error fails the scan (not known, never "none")
         exe = words[0].decode('utf-8', 'surrogateescape') if words else ''
         base = re.split(r'[\\/]', exe)[-1]
         yield pid, base, words
@@ -34,8 +34,8 @@ def environ_has(pid, entry):
     try:
         with open(f'/proc/{pid}/environ', 'rb') as f:
             return entry in f.read().split(b'\0')
-    except OSError:
-        return False
+    except (FileNotFoundError, ProcessLookupError):
+        return False            # ended meanwhile; other errors fail the scan
 
 
 def main(argv):
