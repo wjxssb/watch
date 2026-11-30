@@ -26,6 +26,8 @@ class SessionRowTest {
         assertEquals(Ic.Wrench, topicIcon("UI 细节优化与报错修复"))
         assertEquals(Ic.Sliders, topicIcon("UI polish"))
         assertEquals(Ic.Book, topicIcon("M116C 期中考试速查表优化"))
+        assertEquals(Ic.Branch, topicIcon("处理Git问题"))
+        assertEquals(Ic.Wrench, topicIcon("修一个bug"))
     }
 
     @Test fun shortTimes() {
@@ -39,5 +41,7 @@ class SessionRowTest {
         assertEquals("4天", shortAgo(at(2026, 3, 5, 10), now))
         assertEquals("2/20", shortAgo(at(2026, 2, 20, 10), now))
         assertEquals("3/12", shortAgo(at(2026, 3, 12, 10), now))
+        assertEquals("刚刚", shortAgo(now + 60_000, now))          // a minute ahead: clock skew
+        assertEquals("3/9", shortAgo(now + 10 * 60_000, now))     // well ahead: its date
     }
 }

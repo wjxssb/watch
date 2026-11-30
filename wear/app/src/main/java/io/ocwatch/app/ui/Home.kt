@@ -124,7 +124,9 @@ fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
     val tint = projectColor(project)
     val topic = topicIcon(title)
     val ago = shortAgo(s.updated)
-    val said = listOf(title, if (pending > 0) "等你确认" else if (busy) "运行中" else if (s.outcome == "failed") "失败" else relativeTime(s.updated), project)
+    // Heard as seen: a time ahead of this watch's clock is said as its date, like the row shows it.
+    val spokenTime = if (s.updated - System.currentTimeMillis() > 120_000) ago else relativeTime(s.updated)
+    val said = listOf(title, if (pending > 0) "等你确认" else if (busy) "运行中" else if (s.outcome == "failed") "失败" else spokenTime, project)
         .filter { it.isNotEmpty() }.joinToString("，")
     Row(
         modifier.fillMaxWidth().heightIn(min = 58.dp).clip(RoundedCornerShape(28.dp)).background(T.c.surface).focusRing(RoundedCornerShape(28.dp))
@@ -199,9 +201,12 @@ private val TOPICS: List<Pair<Regex, androidx.compose.ui.graphics.vector.ImageVe
     topic("数据|图表|统计|性能", "chart perf") to Ic.Chart,
 )
 
-/** Chinese words anywhere; English ones only where a word starts (fix, fixes, fixed: not "prefix"; git: not "digital"). */
+/**
+ * Chinese words anywhere; English ones only where a word starts: after anything but a Latin letter or digit, so
+ * "fixes" and "处理Git问题" match while "prefix" and "digital" do not.
+ */
 private fun topic(zh: String, en: String): Regex =
-    Regex(zh + "|" + en.split(' ').filter { it.isNotEmpty() }.joinToString("|") { "\\b$it" })
+    Regex(zh + "|" + en.split(' ').filter { it.isNotEmpty() }.joinToString("|") { "(?<![A-Za-z0-9])$it" })
 
 /** How long ago, in two or three characters: 刚刚, 5分, 3时, 昨天, 4天, 11/27 (also for a time in the future). */
 internal fun shortAgo(ms: Long, now: Long = System.currentTimeMillis()): String {
