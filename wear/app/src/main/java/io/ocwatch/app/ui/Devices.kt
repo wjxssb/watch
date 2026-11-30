@@ -430,15 +430,16 @@ fun DevicesScreen() {
                         p = Pairing(ctx, adapter, d) { ok ->
                             if (pairing === p) pairing = null
                             passkey = null
-                            if (ok == true) ctx.getSharedPreferences("ocw-devices", Context.MODE_PRIVATE).let { sp ->
-                                sp.edit().putStringSet("paired", (sp.getStringSet("paired", emptySet()) ?: emptySet()) + d.address).apply()
-                            }
                             if (ok == true) { Haptics.done(ctx); store.toast(if (p.aborting) "已经配对上了：${d.name ?: ""}（可在它的页面取消配对）" else "已配对：${d.name ?: ""}") }
                             else if (ok == null) store.toast(if (p.aborting) "取消没有得到确认：看看它是否已配对" else "配对结果没有确认：看看它是否已配对")
                             else if (p.aborting) store.toast("已取消")
                             else store.toast("没有配对上：让它重新进入配对模式再试")
                         }
                         pairing = p
+                        // Remembered from the start: whenever it ends up paired (even after an unconfirmed end), it stays listed.
+                        ctx.getSharedPreferences("ocw-devices", Context.MODE_PRIVATE).let { sp ->
+                            sp.edit().putStringSet("paired", (sp.getStringSet("paired", emptySet()) ?: emptySet()) + d.address).apply()
+                        }
                         p.start()
                     }
                 }
