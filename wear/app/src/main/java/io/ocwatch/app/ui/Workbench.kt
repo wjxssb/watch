@@ -636,6 +636,9 @@ fun WorkbenchScreen(sessionId: String?) {
     var pcGame by remember { mutableStateOf("") }
     var pcClosing by remember { mutableStateOf("") }      // a quit still at work on the PC (may wait out a launch)
     var pcSeenAt by remember { mutableStateOf(0L) }       // when the PC last answered (a failed poll answers nothing)
+    // Three checks in a row without an answer: the PC's game state is not known here, and none is shown as if it were.
+    var pcMissed by remember { mutableStateOf(0) }
+    val pcSilent = pcMissed >= 3
     var pcQuitFailed by remember { mutableStateOf("") }   // a quit the PC could not confirm (the game's name)
     // The PC's one record of the game (scripts/game-state.py): its phase, the game, who, why, when (null: an older PC).
     var pcState by remember { mutableStateOf<kotlinx.serialization.json.JsonObject?>(null) }
@@ -659,7 +662,8 @@ fun WorkbenchScreen(sessionId: String?) {
                     pcQuitFailed = g["quitFailed"].text
                 }
                 pcSeenAt = android.os.SystemClock.uptimeMillis()
-            }
+                pcMissed = 0
+            } ?: run { pcMissed++ }
             delay(4000)
         }
     }
@@ -670,12 +674,16 @@ fun WorkbenchScreen(sessionId: String?) {
         val (name, at) = GameQuits.asked.entries.minByOrNull { it.value }?.toPair() ?: return@LaunchedEffect
         delay((15_000 - (android.os.SystemClock.uptimeMillis() - at)).coerceAtLeast(0))
         // Judged only on an answer from the PC given after its quit was seen to have ended (no answer: still waiting).
+        // No answer at all for 90 s: not known; the row comes back and the wearer is told so (never hidden for good).
+        var unknown = false
         while (true) {
             val asked = android.os.SystemClock.uptimeMillis()
-            while (pcSeenAt <= asked) delay(1000)
+            while (pcSeenAt <= asked && android.os.SystemClock.uptimeMillis() - asked < 90_000) delay(1000)
+            if (pcSeenAt <= asked) { unknown = true; break }
             if (pcClosing != name) break
         }
         GameQuits.asked.remove(name)
+        if (unknown) { store.toast("电脑没有回答：不知道 $name 关掉没有"); return@LaunchedEffect }
         if (pcQuitFailed == name) store.toast("$name 没能确认关掉：请在电脑上看看")
         else if (pcGame == name) store.toast("$name 还在运行：没能关掉，可以再试一次")
     }
@@ -695,7 +703,13 @@ fun WorkbenchScreen(sessionId: String?) {
         if (list != null && list.isEmpty()) item { Icon(Ic.Windows, "没有打开的窗口", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
         if (list == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         if (feedError.isNotEmpty()) item { Text(feedError, style = T.t.tiny, color = T.c.yellow, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 12.dp)) }
-        if (pcClosing.isNotEmpty() && (pcClosing == pcGame || pcGame.isEmpty())) item(key = "pc-closing") {
+        if (pcSilent) item(key = "pc-silent") {
+            Row(morph(ctx.spec).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Ic.Warn, null, Modifier.size(14.dp), tint = T.c.yellow)
+                Spacer(Modifier.width(6.dp))
+                Text("电脑没有回答 · 游戏状态不确定", style = T.t.tiny, color = T.c.muted, maxLines = 2)
+            }
+        } else if (pcClosing.isNotEmpty() && (pcClosing == pcGame || pcGame.isEmpty())) item(key = "pc-closing") {
             Row(morph(ctx.spec).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.c.surface).padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Dots(T.c.red, Modifier.size(22.dp, 6.dp))
@@ -754,7 +768,7 @@ fun WorkbenchScreen(sessionId: String?) {
         // Nothing of a game on the PC now: what last happened to one, as the PC recorded it (closed, refused, why), for
         // ten minutes, so the wearer always knows where it stands.
         val last = pcState
-        if (last != null && pcGame.isEmpty() && pcClosing.isEmpty() && last["phase"].text in listOf("ended", "refused") &&
+        if (!pcSilent && last != null && pcGame.isEmpty() && pcClosing.isEmpty() && last["phase"].text in listOf("ended", "refused") &&
             System.currentTimeMillis() / 1000.0 - last["since"].double < 600) item(key = "pc-last") {
             val refused = last["phase"].text == "refused"
             Row(morph(ctx.spec).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
