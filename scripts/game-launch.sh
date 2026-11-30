@@ -33,7 +33,9 @@ if [ -f "$CANCEL" ] && kill -0 "$(sed -n 3p "$CANCEL")" 2>/dev/null; then     # 
   refuse "$(sed -n 1p "$CANCEL") 正在关闭：稍等一下再开 $name"
 fi
 # A claim whose game came up and is gone again (closed on the PC) no longer holds it.
-if [ -f "$RES" ] && [ "$(sed -n 3p "$RES")" = up ] && ! running_game >/dev/null; then rm -f "$RES"; fi
+if [ -f "$RES" ] && [ "$(sed -n 3p "$RES")" = up ]; then
+  running_game >/dev/null; [ $? -eq 1 ] && rm -f "$RES"     # only when the scan worked and found none (3: not known)
+fi
 if [ -f "$RES" ] && [ $(( $(date +%s) - $(stat -c %Y "$RES") )) -lt 150 ]; then
   was=$(head -n 1 "$RES" | head -c 200)
   # Any launch still starting holds the PC, the same game's too (its launcher is not run twice; Sunshine runs this
@@ -41,8 +43,11 @@ if [ -f "$RES" ] && [ $(( $(date +%s) - $(stat -c %Y "$RES") )) -lt 150 ]; then
   if [ "$was" != "$name" ]; then refuse "$was 还在启动：等它开起来（或关掉它）再开 $name"; fi
   exit 1                 # the same game already starting: its stream shows it coming up
 fi
-if other=$(running_game); then
+other=$(running_game); seen=$?
+if [ $seen -eq 0 ]; then
   refuse "电脑上还开着 $other：先关掉它，再开 $name"
+elif [ $seen -ne 1 ]; then
+  refuse "电脑上正在运行的游戏查不清楚：稍后再试 $name"           # the scan failed: nothing starts on a guess
 fi
 mine="$$-$(date +%s%N)"
 printf '%s\n%s\n' "$name" "$mine" > "$RES"
