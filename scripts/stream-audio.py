@@ -192,6 +192,15 @@ def run():
         pass
     signal.signal(signal.SIGTERM, asked_to_stop)
 
+    def remember_home():
+        if home:
+            try:
+                tmp = STATE / 'home.new'
+                tmp.write_text(home)
+                tmp.replace(STATE / 'home')
+            except OSError:
+                pass
+
     def restore_home(objects=None):
         """The PC's own output made the default again (once Sunshine's recording is on the sink)."""
         if not home:
@@ -217,6 +226,7 @@ def run():
                     name = line.split('"name":"', 1)[1].split('"', 1)[0]
                     if name != SINK:
                         home = name
+                        remember_home()
                         continue
                     objects = []
                     for _ in range(60):
@@ -228,7 +238,16 @@ def run():
             except Exception:  # noqa: BLE001 - whatever it was, the watcher comes back
                 pass
             time.sleep(1)
-    home = default_sink() if default_sink() != SINK else ''
+    # The PC's own output: kept on disk as well, so a restart while the sink is still the default can put it back.
+    now = default_sink()
+    if now and now != SINK:
+        home = now
+    else:
+        try:
+            home = (STATE / 'home').read_text().strip()
+        except OSError:
+            home = ''
+    remember_home()
     import threading
     threading.Thread(target=keep_home, daemon=True).start()
     def pause(seconds):
@@ -245,8 +264,9 @@ def run():
             continue
         if node_id(objects, SINK) is None:
             ensure_sink()
-        # Still the sink as the default (a restore that did not take): put back again, once Sunshine records.
-        if home and default_sink() == SINK and recording(objects):
+        # Still the sink as the default (a restore that did not take, or a stream that ended first): put back again.
+        # (Sunshine's recording is held on the sink by itself, so this never makes it record the PC's own output.)
+        if home and default_sink() == SINK:
             restore_home(objects)
         # A node is known by its id and its serial (PipeWire reuses ids, never serials): one gone, or an id now
         # another node's, is forgotten.
