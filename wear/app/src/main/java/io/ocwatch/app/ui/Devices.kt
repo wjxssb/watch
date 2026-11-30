@@ -154,8 +154,8 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
                                 main.postDelayed({
                                     if (my == gen && !ended && device.bondState == BluetoothDevice.BOND_NONE && !askBond(my)) fail(my)
                                 }, 600)
-                            } else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED && device.bondState != BluetoothDevice.BOND_BONDED) {
-                                fail(my)
+                            } else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED && device.bondState == BluetoothDevice.BOND_NONE) {
+                                fail(my)       // (a bond still running when the link drops is not failed here: its own news decides)
                             }
                         }
                     }
@@ -275,9 +275,18 @@ fun DevicesScreen() {
                         found[d.address] = d
                     }
                     BluetoothDevice.ACTION_PAIRING_REQUEST -> {
+                        val who = androidx.core.content.IntentCompat.getParcelableExtra(i, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                        if (who == null || who.address != pairing?.device?.address) return      // another device's: not shown here
                         val variant = i.getIntExtra(BluetoothDevice.EXTRA_PAIRING_VARIANT, -1)
                         val key = i.getIntExtra(BluetoothDevice.EXTRA_PAIRING_KEY, -1)
                         if (key >= 0) passkey = "%06d".format(key).let { it.substring(0, 3) + " " + it.substring(3) } to (variant == 4 || variant == 5)
+                    }
+                    BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                        val st = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.STATE_OFF)
+                        if (st == BluetoothAdapter.STATE_TURNING_OFF || st == BluetoothAdapter.STATE_OFF) {
+                            pairing?.cancel(); pairing = null; passkey = null; scanning = false
+                        }
+                        tick++
                     }
                     BluetoothAdapter.ACTION_DISCOVERY_STARTED -> scanning = true
                     BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> scanning = false
@@ -296,7 +305,7 @@ fun DevicesScreen() {
             }
         }
         val filter = IntentFilter().apply {
-            addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED); addAction(BluetoothDevice.ACTION_PAIRING_REQUEST)
+            addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED); addAction(BluetoothDevice.ACTION_PAIRING_REQUEST); addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED); addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED); addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
         }
@@ -320,19 +329,6 @@ fun DevicesScreen() {
 
     ListScreen { lc ->
         item(key = "title") { Heading("手柄 · 键盘 · 鼠标", modifier = morph(lc.spec)) }
-        // While a device pairs by a number: the number, big, and what to do with it.
-        passkey?.let { (number, typed) ->
-            item(key = "passkey") {
-                androidx.compose.foundation.layout.Column(morph(lc.spec).fillMaxWidth().padding(horizontal = 10.dp)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(22.dp)).background(T.c.surface).padding(vertical = 10.dp),
-                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                    Text(if (typed) "在键盘上输入" else "两边数字一样就确认", style = T.t.tiny, color = T.c.muted)
-                    Text(number, style = T.t.title.copy(fontSize = androidx.compose.ui.unit.TextUnit(26f, androidx.compose.ui.unit.TextUnitType.Sp),
-                        letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp)), color = T.c.accent)
-                    if (typed) Text("再按回车", style = T.t.tiny, color = T.c.muted)
-                }
-            }
-        }
         when {
             adapter == null -> item { Note("这只手表没有蓝牙", morph(lc.spec)) }
             !allowed -> item {
@@ -369,7 +365,8 @@ fun DevicesScreen() {
                         if (scanning) Dots(modifier = androidx.compose.ui.Modifier.padding(top = 6.dp))
                     }
                 }
-                for ((d, kind) in nearby) item(key = "n-" + d.address) {
+                for ((d, kind) in nearby) {
+                item(key = "n-" + d.address) {
                     val busy = pairing?.device?.address == d.address
                     Item(d.name ?: d.address, sub = if (busy) "配对中…" else kind?.let { it.label + " · " + it.use } ?: "点一下配对",
                         icon = kind?.icon() ?: Ic.Bluetooth, tint = if (kind != null) T.c.accent else T.c.muted, modifier = morph(lc.spec)) {
@@ -384,11 +381,23 @@ fun DevicesScreen() {
                         p.start()
                     }
                 }
-                // While pairing something that may be a keyboard: the whole instruction, in full, before any number shows.
-                pairing?.let { p ->
-                    val k = inputKind(p.device)
-                    if (passkey == null && (k == null || k == InputKind.Keyboard || k == InputKind.KeyboardMouse)) item(key = "pair-hint") {
-                        Note("要是出现一串数字：在键盘上打出来，再按回车", morph(lc.spec))
+                    // Right under the device being paired: what to do if a number comes, then the number itself, big.
+                    if (pairing?.device?.address == d.address) {
+                        val pk = passkey
+                        if (pk == null && (kind == null || kind == InputKind.Keyboard || kind == InputKind.KeyboardMouse)) item(key = "pair-hint-" + d.address) {
+                            Note("要是出现一串数字：在键盘上打出来，再按回车", morph(lc.spec))
+                        }
+                        if (pk != null) item(key = "passkey-" + d.address) {
+                            val (number, typed) = pk
+                            androidx.compose.foundation.layout.Column(morph(lc.spec).fillMaxWidth().padding(horizontal = 10.dp)
+                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(22.dp)).background(T.c.surface).padding(vertical = 10.dp),
+                                horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                                Text(if (typed) "在键盘上输入" else "两边数字一样就确认", style = T.t.tiny, color = T.c.muted)
+                                Text(number, style = T.t.title.copy(fontSize = androidx.compose.ui.unit.TextUnit(26f, androidx.compose.ui.unit.TextUnitType.Sp),
+                                    letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp)), color = T.c.accent)
+                                if (typed) Text("再按回车", style = T.t.tiny, color = T.c.muted)
+                            }
+                        }
                     }
                 }
                 if (nearby.isEmpty()) item(key = "hint") {
