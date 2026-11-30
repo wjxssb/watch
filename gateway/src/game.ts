@@ -420,7 +420,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
   }
   // 工作台: swipe a window left and confirm twice: the program is quit on the PC completely (resources freed), not
   // only its window: the card goes (its host ends), then every process GNOME started for that program
-  // (scripts/program-quit.sh). Only for the wearer's own windows; the program is the card's, read from the PC.
+  // (scripts/program-quit.sh); an agent's card is closed through agent-screens, which ends its program.
   if (path === "/watch/program/quit" && req.method === "POST") {
     let b: Json = {}
     try { b = (await req.json()) as Json } catch {}
@@ -428,8 +428,16 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     let card: any = null
     try { card = ((await feedCall({ op: "cards" }, 5000)).reply?.cards ?? []).find((c: any) => c.id === cardId) } catch {}
     if (!card) return json({ error: "no_card" }, 404)
-    if (card.owner !== "user" && card.source !== "panel") return json({ error: "not_yours" }, 403)
     if (card.kind === "desktop") return json({ error: "desktop" }, 409)
+    // An agent's card (a window or a device it opened, 2026-11-30: a watch emulator kept running for hours): closed
+    // the way the side panel closes it, and agent-screens ends the program behind it (its window's program, or the
+    // emulator), so closing is closing, from the panel or from the watch alike.
+    if (card.owner !== "user" && card.source !== "panel") {
+      try {
+        const r = (await feedCall({ op: "close", card: cardId, force: true }, 15000)).reply
+        return r?.closed ? json({ ok: true, card: true, program: r?.ended !== false, agent: true }) : json({ error: "still_open" }, 500)
+      } catch { return json({ error: "close_failed" }, 502) }
+    }
     // A web page is a page, not the browser: it is closed, the user's browser stays.
     if (card.kind === "web") {
       try {

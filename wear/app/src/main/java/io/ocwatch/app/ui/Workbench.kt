@@ -724,8 +724,7 @@ fun WorkbenchScreen(sessionId: String?) {
             val id = c["id"].text
             val web = c["kind"].text == "web"
             val ctx2 = LocalContext.current
-            // Only windows the wearer (or the PC's own panel) opened can be closed from here;
-            // the agent's own windows are refused by the PC, so they are not offered.
+            // Every window can be closed from here, the agent's too (as in the side panel): closing ends its program.
             val mine = c["owner"].text == "user" || c["source"].text == "panel"
             val row: @Composable () -> Unit = {
                 Row(
@@ -748,8 +747,7 @@ fun WorkbenchScreen(sessionId: String?) {
                     }
                 }
             }
-            if (!mine) Box(morph(ctx.spec)) { row() }
-            else SwipeRow(
+            SwipeRow(
                 label = "退出", icon = Ic.Power, modifier = morph(ctx.spec), resetKey = refused[id],
                 onAction = {
                     // Swiped and tapped: asked once more on a screen of its own, then the program is quit on the PC

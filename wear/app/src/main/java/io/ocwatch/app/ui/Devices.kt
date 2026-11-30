@@ -769,8 +769,10 @@ fun DeviceScreen(address: String) {
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 24.dp))
             }
         }
+        // The buttons and, while a red ✓ is armed, its meaning right under them: one block, so they are always seen together.
         item {
-            Row(morph(lc.spec).fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, androidx.compose.ui.Alignment.CenterHorizontally),
+          androidx.compose.foundation.layout.Column(morph(lc.spec).fillMaxWidth(), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, androidx.compose.ui.Alignment.CenterHorizontally),
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 if (!connected) {
                     // 连接: the bond it has, inside the app. While it runs the button is the waiting dots.
@@ -808,11 +810,9 @@ fun DeviceScreen(address: String) {
                     }
                 }
             }
-        }
-        // The armed ✓'s meaning, on screen for exactly as long as it is armed.
-        if (armed != null) item {
-            Text(if (armed == "repair") "再点 ✓：删掉配对，重新配" else "再点 ✓：取消配对", style = T.t.tiny, color = T.c.red,
-                textAlign = TextAlign.Center, modifier = morph(lc.spec).fillMaxWidth().padding(top = 6.dp))
+            if (armed != null) Text(if (armed == "repair") "再点 ✓：删掉配对，重新配" else "再点 ✓：取消配对", style = T.t.tiny, color = T.c.red,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+          }
         }
         // While connecting a controller: what to do, as a picture: its power button.
         if (busy && kind == InputKind.Pad) item {
