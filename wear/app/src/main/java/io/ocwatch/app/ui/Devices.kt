@@ -256,7 +256,8 @@ private fun rememberHidHost(adapter: BluetoothAdapter?): android.bluetooth.Bluet
                     if (gone) { runCatching { adapter.closeProfileProxy(4, p) }; return }
                     held = p; proxy = p
                 }
-                override fun onServiceDisconnected(profile: Int) { held = null; proxy = null }
+                // The service went away (it may come back to the same proxy): not asked meanwhile, still closed at the end.
+                override fun onServiceDisconnected(profile: Int) { proxy = null }
             }, 4)
         }
         onDispose { gone = true; held?.let { p -> runCatching { adapter?.closeProfileProxy(4, p) } }; held = null; proxy = null }
@@ -265,13 +266,18 @@ private fun rememberHidHost(adapter: BluetoothAdapter?): android.bluetooth.Bluet
 }
 
 /**
- * Connected as an input device: the HID host's state for this address when it can be asked (two controllers of one
- * model share a name), else the system's input devices by name.
+ * Connected as an input device: the HID host's state for this address when it can be asked. Else the system's input
+ * devices by name, but only for a name no other paired device has (two controllers of one model share a name, and
+ * a name can then not tell which one is connected: not shown as connected, so 连接 stays offered).
  */
 @SuppressLint("MissingPermission")
-private fun connectedNow(d: BluetoothDevice, hid: android.bluetooth.BluetoothProfile?, names: Set<String>): Boolean {
+private fun connectedNow(d: BluetoothDevice, hid: android.bluetooth.BluetoothProfile?, names: Set<String>, adapter: BluetoothAdapter?): Boolean {
     val state = hid?.let { runCatching { it.getConnectionState(d) }.getOrNull() }
-    return if (state != null) state == android.bluetooth.BluetoothProfile.STATE_CONNECTED else isLive(d, names)
+    if (state != null) return state == android.bluetooth.BluetoothProfile.STATE_CONNECTED
+    val name = runCatching { d.name }.getOrNull()?.trim()?.lowercase().orEmpty()
+    val shared = runCatching { adapter?.bondedDevices }.getOrNull().orEmpty()
+        .any { it.address != d.address && runCatching { it.name }.getOrNull()?.trim()?.lowercase() == name }
+    return !shared && isLive(d, names)
 }
 
 /** How an in-app 连接 ended. */
@@ -309,7 +315,8 @@ internal class Reconnect(ctx: Context, private val adapter: BluetoothAdapter, va
     private val app = ctx.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private var gatt: android.bluetooth.BluetoothGatt? = null
-    private var hid: android.bluetooth.BluetoothProfile? = null
+    private var hid: android.bluetooth.BluetoothProfile? = null        // the HID host, while its service is there
+    private var owned: android.bluetooth.BluetoothProfile? = null      // the proxy we hold, closed at the end whatever happened
     private var ended = false
     private var registered = false
     private var linked = false
@@ -359,7 +366,7 @@ internal class Reconnect(ctx: Context, private val adapter: BluetoothAdapter, va
                 // Called on the main thread: the proxy is kept or closed right here, never left in a queue that end() clears.
                 override fun onServiceConnected(profile: Int, proxy: android.bluetooth.BluetoothProfile) {
                     if (ended) { runCatching { adapter.closeProfileProxy(HID_HOST, proxy) }; return }
-                    hid = proxy
+                    owned = proxy; hid = proxy
                     check()
                 }
                 override fun onServiceDisconnected(profile: Int) { hid = null }
@@ -400,8 +407,8 @@ internal class Reconnect(ctx: Context, private val adapter: BluetoothAdapter, va
         if (registered) { registered = false; runCatching { app.unregisterReceiver(news) } }
         gatt?.let { g -> if (dropLink) runCatching { g.disconnect() }; runCatching { g.close() } }
         gatt = null
-        hid?.let { p -> runCatching { adapter.closeProfileProxy(HID_HOST, p) } }
-        hid = null
+        owned?.let { p -> runCatching { adapter.closeProfileProxy(HID_HOST, p) } }
+        owned = null; hid = null
     }
 
     private companion object {
@@ -564,11 +571,11 @@ fun DevicesScreen() {
                 val pairedHere = ctx.getSharedPreferences("ocw-devices", Context.MODE_PRIVATE).getStringSet("paired", emptySet()) ?: emptySet()
                 val paired = runCatching { adapter.bondedDevices }.getOrDefault(emptySet())
                     .mapNotNull { d -> (inputKind(d) ?: if (d.address in pairedHere) InputKind.KeyboardMouse else null)?.let { d to it } }
-                    .sortedWith(compareBy({ !connectedNow(it.first, hid, live) }, { it.second.ordinal }))
+                    .sortedWith(compareBy({ !connectedNow(it.first, hid, live, adapter) }, { it.second.ordinal }))
                 if (paired.isNotEmpty()) {
                     item(key = "s-paired") { Section("已配对", morph(lc.spec)) }
                     for ((d, kind) in paired) item(key = "p-" + d.address) {
-                        val connected = connectedNow(d, hid, live)
+                        val connected = connectedNow(d, hid, live, adapter)
                         Item(d.name ?: kind.label, sub = (if (connected) "已连接" else "开机或按一下它的键就会连上") + " · " + kind.use,
                             icon = kind.icon(), tint = if (connected) T.c.green else T.c.muted, trailingIcon = Ic.Forward, modifier = morph(lc.spec)) {
                             nav.go("device", d.address)
@@ -694,7 +701,7 @@ fun DeviceScreen(address: String) {
     }
     val kind = inputKind(d)
     val seen = tick
-    val connected = seen >= 0 && connectedNow(d, hid, connectedNames(ctx))
+    val connected = seen >= 0 && connectedNow(d, hid, connectedNames(ctx), adapter)
     val bonded = d.bondState == BluetoothDevice.BOND_BONDED
     LaunchedEffect(bonded) { if (!bonded) nav.back() }        // unpaired: nothing more here
     ListScreen { lc ->
