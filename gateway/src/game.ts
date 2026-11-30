@@ -318,8 +318,12 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     const [sunshine, gpu, hosts, seen] = await Promise.all([sunshineState(), gpuMode(polling), lanAddresses(), runningGameKnown()])
     const game = seen.game
     const app = game ? await gameApp() : ""
-    // Not up, but a launcher preparing one of the apps' games: named, so the watch can show and quit it.
+    // Not up, but a launcher preparing one of the apps' games: named, so the watch can show and quit it. And, apart
+    // from any name, whether any launcher on the PC is preparing a game (prepBusy) and whether that was found out
+    // (prepKnown): a session is taken for gone only on a scan that worked and found none.
     const preparing = app ? "" : await preparingApp()
+    const prep = await run([GAME_CTL, "preparing"], 4000)
+    const prepBusy = prep.ok, prepKnown = prep.ok || (prep.code === 1 && !prep.timedOut)
     // A launch still starting on the PC (game-launch.sh's claim, fresh for 150 s): its game is not up yet.
     let launching = ""
     // launchRecent: a launch began less than 150 s ago and its game has not come up yet. claimKnown: the claim was read, or is known to be absent.
@@ -357,7 +361,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       const [who, at] = readFileSync(join(ALLOW_DIR, "game-quit-failed"), "utf8").split("\n")
       if (Date.now() / 1000 - Number(at) < 600) quitFailed = who.slice(0, 200)
     } catch {}
-    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, launchRecent, claimKnown, cancelling, shown, quitFailed, preparing })
+    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, launchRecent, claimKnown, cancelling, shown, quitFailed, preparing, prepBusy, prepKnown })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)

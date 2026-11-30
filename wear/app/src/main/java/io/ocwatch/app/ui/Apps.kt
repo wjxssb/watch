@@ -232,7 +232,8 @@ fun AppsScreen(sessionId: String) {
                 // Only a game really running there, or still starting, holds the PC.
                 val pc = runCatching { store.api.get("/watch/game").obj }.getOrNull()
                 // Up, launched from the watch, or still being prepared by its launcher (that one counts as running too).
-                val gameUp = pc == null || pc["game"].text.isNotEmpty() || pc["launching"].text.isNotEmpty() || pc["preparing"].text.isNotEmpty()
+                val gameUp = pc == null || pc["game"].text.isNotEmpty() || pc["launching"].text.isNotEmpty() ||
+                    pc["preparing"].text.isNotEmpty() || pc["prepBusy"].bool
                 if (running != 0 && running != g.appId && gameUp && (other == null || (GameHub.gpuApps?.contains(other.appName) ?: true))) {
                     store.toast("电脑上还开着 ${other?.appName ?: "一个游戏"}：点它继续玩，或在电脑上关掉它再开 ${g.appName}")
                     armed = null
@@ -244,7 +245,8 @@ fun AppsScreen(sessionId: String) {
                 // session). The desktop's own session is resumed as it is.
                 // Only on a scan that worked ("gameKnown"): a failed one is not proof that the game is gone.
                 // and only when no launch began in the last 150 s and the launch state could be read.
-                val gone = pc != null && !gameUp && pc["gameKnown"].bool && pc["claimKnown"].bool && !pc["launchRecent"].bool
+                // ... and no launcher preparing one, found out by a scan that worked (prepKnown).
+                val gone = pc != null && !gameUp && pc["gameKnown"].bool && pc["claimKnown"].bool && !pc["launchRecent"].bool && pc["prepKnown"].bool
                 if (running != 0 && gone && !(running == g.appId && !takesGpu)) {
                     val ended = GameClient(app).quit(io.ocwatch.app.game.GameNet.LOOPBACK)
                     if (ended.isFailure || GameClient(app).runningApp() != 0) {
