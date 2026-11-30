@@ -235,6 +235,9 @@ function gameIdentity(app: string): string {
   return ""
 }
 
+/** agent-screens' cards (card.json says whether a card shows a desktop window, mirror, or has a screen of its own). */
+const CARDS_DIR = join(process.env.XDG_STATE_HOME || join(HOME, ".local/state"), "opencode-agent-screens", "cards")
+
 const ALLOW_DIR = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`, "opencode-watch")
 const ALLOW_PATH = join(ALLOW_DIR, "game-allow")
 
@@ -395,6 +398,16 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       try {
         const r = (await feedCall({ op: "close", card: cardId, force: true }, 15000)).reply
         return r?.closed ? json({ ok: true, card: true, program: false }) : json({ error: "still_open" }, 500)
+      } catch { return json({ error: "close_failed" }, 502) }
+    }
+    // A program that runs in a card's own screen (opened there before every user open went to the desktop, or an agent's
+    // that was handed over): it lives and ends with that card, so closing the card for good ends it, nothing else.
+    let mirror = true
+    try { mirror = JSON.parse(readFileSync(join(CARDS_DIR, cardId.replace(/[^A-Za-z0-9_-]/g, ""), "card.json"), "utf8")).mirror === true } catch {}
+    if (!mirror) {
+      try {
+        const r = (await feedCall({ op: "close", card: cardId, force: true }, 15000)).reply
+        return r?.closed ? json({ ok: true, card: true, program: true, inCard: true }) : json({ error: "still_open" }, 500)
       } catch { return json({ error: "close_failed" }, 502) }
     }
     const program = String(card.program?.id ?? "")
