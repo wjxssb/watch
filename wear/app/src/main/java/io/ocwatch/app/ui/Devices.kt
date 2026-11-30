@@ -736,6 +736,10 @@ fun DeviceScreen(address: String) {
     var notFound by remember { mutableStateOf(false) }            // the last 连接 found nothing: it may be paired elsewhere
     var repairSure by remember { mutableStateOf(false) }          // ↻ tapped once: the next tap removes the bond
     val busy = joining != null
+    // An armed red ✓ lasts as long as the line that explains it (2.6 s, ToastHost), and never past a change of the connection.
+    LaunchedEffect(sure) { if (sure) { kotlinx.coroutines.delay(2_600); sure = false } }
+    LaunchedEffect(repairSure) { if (repairSure) { kotlinx.coroutines.delay(2_600); repairSure = false } }
+    LaunchedEffect(connected, busy) { sure = false; repairSure = false }
     fun join() {
         if (joining != null) return
         refused = false; dropped = false; notFound = false; repairSure = false
