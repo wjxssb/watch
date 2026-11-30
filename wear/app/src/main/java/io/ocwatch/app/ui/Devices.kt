@@ -149,6 +149,7 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         main.postDelayed(deadline!!, 20_000)
         main.postDelayed({
             if (my != gen || ended) return@postDelayed
+            if (device.bondState == BluetoothDevice.BOND_BONDING) { bondingIn = my; return@postDelayed }   // started meanwhile: waited for
             if (!le) { if (!askBond(my)) fail(my); return@postDelayed }
             val opened = runCatching {
                 device.connectGatt(ctx, false, object : android.bluetooth.BluetoothGattCallback() {
@@ -200,6 +201,13 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         ended = true
         main.removeCallbacksAndMessages(null)
         closeLink()
+    }
+
+    /** 取消: as [cancel], and a bond the system is running is asked to stop; false when it would not. */
+    fun abort(): Boolean {
+        cancel()
+        if (device.bondState != BluetoothDevice.BOND_BONDING) return true
+        return runCatching { device.javaClass.getMethod("cancelBondProcess").invoke(device) as? Boolean ?: false }.getOrDefault(false)
     }
 
     private fun closeLink() { runCatching { link?.disconnect(); link?.close() }; link = null }
@@ -421,7 +429,10 @@ fun DevicesScreen() {
                         style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center)
                 }
                 androidx.compose.foundation.layout.Spacer(Modifier.size(10.dp))
-                PillButton("取消", primary = false) { p.cancel(); pairing = null; passkey = null }
+                PillButton("取消", primary = false) {
+                    if (!p.abort()) store.toast("在系统的配对对话框里点取消")
+                    pairing = null; passkey = null
+                }
             }
         }
     }
