@@ -246,7 +246,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 val (phase, app) = pcNow() ?: continue
                 if (app == appName && phase in listOf("running", "preparing", "quitting", "quit_failed")) { seenRunning = true; continue }
                 val over = (app == appName && phase == "ended") || (app != appName && phase in listOf("running", "preparing"))
-                if (seenRunning && over) { seenRunning = false; pcSays = "$appName 已在电脑上关掉了"; starting = true }
+                // (Looked at again after the answer: a reason said meanwhile, or a stop, wins.)
+                if (seenRunning && over && pcSays.isEmpty() && !stopped) { seenRunning = false; pcSays = "$appName 已在电脑上关掉了"; starting = true }
             }
         }
         // The PC not answering at all is "cannot be told", like shown null: 20 s after the stream runs (or after its
