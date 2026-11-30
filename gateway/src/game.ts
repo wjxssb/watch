@@ -209,9 +209,14 @@ function gpuApps(): string[] | null {
 // The wearer's confirmation for game mode, used once by scripts/game-launch.sh within 60 s.
 // The game on the PC (scripts/game-ctl.sh: the running Windows game program, or ending it). Next to this gateway.
 const GAME_CTL = join(import.meta.dir, "../../scripts/game-ctl.sh")
-async function runningGame(): Promise<string> {
+/** The game program running now ("" none) and whether that was found out (false: the scan failed or timed out). */
+async function runningGameKnown(): Promise<{ game: string; known: boolean }> {
   const r = await run([GAME_CTL, "running"], 4000)
-  return r.ok ? r.out.trim().split("\n")[0].slice(0, 120) : ""
+  if (r.ok) return { game: r.out.trim().split("\n")[0].slice(0, 120), known: true }
+  return { game: "", known: r.code === 1 && !r.timedOut }        // exit 1: looked, none running
+}
+async function runningGame(): Promise<string> {
+  return (await runningGameKnown()).game
 }
 
 const CLOSE_PY = join(import.meta.dir, "../../scripts/sunshine-close.py")
@@ -276,64 +281,14 @@ async function waitForWeb() {
 
 let switching: Promise<unknown> | null = null
 
-/** The app Sunshine holds a session for right now (its id; 0 none), from its plain-HTTP serverinfo on this PC. */
-async function sunshineCurrentApp(): Promise<number | null> {
-  try {
-    const res = await fetch(`http://127.0.0.1:${HTTP_PORT}/serverinfo`, { signal: AbortSignal.timeout(3000) })
-    const m = /<currentgame>(\d+)<\/currentgame>/.exec(await res.text())
-    return m ? Number(m[1]) : null
-  } catch {
-    return null
-  }
-}
-
-/**
- * A game's Sunshine session ends with the game (2026-11-29: GTA quit at 21:51 but Sunshine kept its session, so the
- * next tap only resumed that empty session: nothing started on the PC and the watch waited). Every 10 s, only while
- * Sunshine holds a session: the session of a game launched here (game-launch.sh's claim, marked up) is remembered while
- * that game runs; once the game has been gone for two looks in a row (no quit or launch at work), and Sunshine still
- * holds that very session, it is closed (sunshine-close.py). Any other session (the desktop's, one started since) is
- * never touched.
- */
-let reaper: { token: string; session: number; misses: number } | null = null
-async function reapGameSession() {
-  const current = await sunshineCurrentApp()
-  if (!current) { reaper = null; return }
-  let name = "", token = "", state = ""
-  try { [name, token, state] = readFileSync(join(ALLOW_DIR, "game-launching"), "utf8").split("\n") } catch { reaper = null; return }
-  if (state !== "up" || !name || !token) return
-  const id = gameIdentity(name)
-  if (!id) return
-  if ((await run([GAME_CTL, "has", id], 4000)).ok) {
-    if (!reaper || reaper.token !== token) reaper = { token, session: current, misses: 0 }
-    else { reaper.session = current; reaper.misses = 0 }
-    return
-  }
-  if (!reaper || reaper.token !== token || reaper.session !== current) return     // not the session this game ran in
-  try {
-    const [, , pid] = readFileSync(join(ALLOW_DIR, "game-cancelling"), "utf8").split("\n")
-    if (pid && process.kill(Number(pid), 0)) return                              // a quit at work owns it
-  } catch {}
-  if (++reaper.misses < 2) return
-  if ((await run(["/usr/bin/python3", "-I", CLOSE_PY], 8000)).ok) {
-    console.log(`${new Date().toISOString()} game session of ${name} closed: the game is gone (Sunshine app ${current})`)
-    reaper = null
-  }
-}
-let reaping = false
-setInterval(() => {
-  if (reaping) return
-  reaping = true
-  reapGameSession().finally(() => { reaping = false })
-}, 10_000).unref?.()
-
 /** Routes under /watch/game; null when the path is not one of them. The caller has checked the device already. */
 export async function gameRoute(path: string, req: Request, stateDir: string, address: string): Promise<Response | null> {
   if (path === "/watch/game" && req.method === "GET") {
     // The web login the gateway enters pairing PINs with is made before any pairing starts: Sunshine reads its
     // login only when it starts, so it is restarted once, right after the login is made.
     if ((await sunshineState()) === "running" && !webCredentials(stateDir)) await prepare(stateDir, false)
-    const [sunshine, gpu, hosts, game] = await Promise.all([sunshineState(), gpuMode(), lanAddresses(), runningGame()])
+    const [sunshine, gpu, hosts, seen] = await Promise.all([sunshineState(), gpuMode(), lanAddresses(), runningGameKnown()])
+    const game = seen.game
     const app = game ? await gameApp() : ""
     // A launch still starting on the PC (game-launch.sh's claim, fresh for 150 s): its game is not up yet.
     let launching = ""
@@ -359,7 +314,8 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       if (pid && process.kill(Number(pid), 0)) cancelling = who.slice(0, 200)
     } catch {}
     // game: the Windows game program running on the PC right now ("" none): the watch keeps its starting screen until it is up.
-    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameApp: app, launching, cancelling, shown })
+    // gameKnown: false when the scan for a running game failed ("game" empty then means "not known", never "none").
+    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameKnown: seen.known, gameApp: app, launching, cancelling, shown })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)

@@ -231,7 +231,9 @@ fun AppsScreen(sessionId: String) {
                 // was left): ended first, so this tap starts the game afresh. Kept, it would only be resumed: nothing starts
                 // on the PC and the watch waits (2026-11-29: GTA quit at 21:51, the next tap at 22:04 resumed its empty
                 // session). The desktop's own session is resumed as it is.
-                if (running != 0 && pc != null && !gameUp && !(running == g.appId && !takesGpu)) {
+                // Only on a scan that worked ("gameKnown"): a failed one is not proof that the game is gone.
+                val gone = pc != null && !gameUp && pc["gameKnown"].let { it is kotlinx.serialization.json.JsonPrimitive && it.bool }
+                if (running != 0 && gone && !(running == g.appId && !takesGpu)) {
                     val ended = GameClient(app).quit(io.ocwatch.app.game.GameNet.LOOPBACK)
                     if (ended.isFailure || GameClient(app).runningApp() != 0) {
                         store.toast("电脑上留着的旧会话没能结束，稍后再试"); armed = null; return@launch
