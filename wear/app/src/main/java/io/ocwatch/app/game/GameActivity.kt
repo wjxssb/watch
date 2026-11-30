@@ -224,7 +224,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             }
         })
         GameNet.hold(this); heldWifi = true
-        lifecycleScope.launch { while (!stopped) { delay(5_000); GameNet.keepLock(this@GameActivity) } }
+        lifecycleScope.launch { while (!stopped) { delay(5_000); if (!stopped && heldWifi) GameNet.keepLock(this@GameActivity) } }
         GameNet.useRelay(); heldRelay = true
         // The stream sets the relay up itself (the list may have been left long ago, the node paused and resumed).
         val relayError = GameNet.relay(intent.getStringExtra(EXTRA_TARGET) ?: "", intent.getBooleanExtra(EXTRA_PLAIN, false))
@@ -580,6 +580,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private fun stopStream() {
         if (stopped) return
         stopped = true
+        if (heldWifi) { heldWifi = false; GameNet.release() }      // no stream: the low-latency Wi-Fi goes back now
         if (started) {
             runCatching { pads.releaseAll() }
             runCatching { desktop?.releaseAll() }
