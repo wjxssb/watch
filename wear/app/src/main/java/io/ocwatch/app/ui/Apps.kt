@@ -86,11 +86,14 @@ enum class GameQuality(val label: String, val width: Int, val height: Int, val k
  * watch (the gateway enters the PIN on the PC). No Sunshine on the PC: simply no games.
  */
 object GameHub {
-    /** The PC game record's step number now (GET /watch/game/state, tried twice), or null when it did not answer. */
-    suspend fun stateSeqNow(store: io.ocwatch.app.data.Store): Long? {
+    /** The PC game record now (its step number, phase, game): read right before a launch. */
+    class Baseline(val seq: Long, val phase: String, val app: String)
+
+    /** The PC game record now (GET /watch/game/state, tried twice), or null when it did not answer. */
+    suspend fun stateNow(store: io.ocwatch.app.data.Store): Baseline? {
         repeat(2) {
             val st = runCatching { store.api.get("/watch/game/state").obj }.getOrNull()?.get("state") as? kotlinx.serialization.json.JsonObject
-            if (st != null) return st["seq"].long
+            if (st != null) return Baseline(st["seq"].long, if (st["known"]?.toString() == "false") "" else st["phase"].text, st["app"].text)
         }
         return null
     }
@@ -227,8 +230,8 @@ fun AppsScreen(sessionId: String) {
             .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
 
         // The PC record's step number just before this launch: the loading screen judges only what comes after it.
-        var stateSeq = -1L
-        fun startGame(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, quality.width, quality.height, quality.kbps, fps = quality.fps, stateSeq = stateSeq)?.let { store.toast(it) }
+        var base: GameHub.Baseline? = null
+        fun startGame(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, quality.width, quality.height, quality.kbps, fps = quality.fps, base = base)?.let { store.toast(it) }
         // The PC's desktop (an app that takes no NVIDIA card): sharp enough to read when zoomed in on the watch.
         fun startDesktop(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, 1920, 1080, 10000, desktop = true)?.let { store.toast(it) }
         fun tapGame(g: NvApp) {
@@ -272,7 +275,7 @@ fun AppsScreen(sessionId: String) {
                 if (!takesGpu) { armed = null; startDesktop(g); return@launch }
                 // A game: the record's step number right before its launch, from the record's own quick answer (twice at
                 // most); without it the loading screen could not tell this launch's refusal, so nothing starts.
-                stateSeq = GameHub.stateSeqNow(store) ?: run { store.toast("电脑没有回答，稍后再试"); armed = null; return@launch }
+                base = GameHub.stateNow(store) ?: run { store.toast("电脑没有回答，稍后再试"); armed = null; return@launch }
                 // A game that takes the NVIDIA cards starts without asking only when the PC says, right now, that they
                 // are already given to games; otherwise a second tap, which tells the PC (its launch script refuses
                 // without it: the local models never stop unasked). Tied to this screen: leaving cancels it.

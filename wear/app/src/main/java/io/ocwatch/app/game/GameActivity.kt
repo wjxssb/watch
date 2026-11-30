@@ -236,10 +236,13 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         // crashed, quit from 工作台), the screen says so, with 离开, never a stale picture as if it were still played.
         // Judged by what the record says now: once this game has been seen running there, its end (or another game
         // running instead) is reported; "看画面" clears the message and waits to see it running again.
+        // The record read right before: this game already running there (reconnecting to it) counts as seen.
+        seenRunning = intent.getBooleanExtra(EXTRA_STATE_RUNNING, false)
+        // Also while the loading screen shows (a reconnected game may close then); a reason it already says stays.
         if (!isDesktop) lifecycleScope.launch {
             while (!stopped) {
                 delay(5_000)
-                if (starting) continue
+                if (pcSays.isNotEmpty()) continue
                 val (phase, app) = pcNow() ?: continue
                 if (app == appName && phase in listOf("running", "preparing", "quitting", "quit_failed")) { seenRunning = true; continue }
                 val over = (app == appName && phase == "ended") || (app != appName && phase in listOf("running", "preparing"))
@@ -312,7 +315,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
         // What the PC's record says about this launch: a refusal, or an end after its own launching step; null: nothing.
     /** This game seen running in the PC's record since the stream (or the last 看画面) began. */
-    @Volatile private var seenRunning = false
+    @Volatile private var seenRunning = false            // (set in onCreate from the record read before the launch)
 
     /** The PC record's current (phase, game), or null when it did not answer or could not tell what runs. */
     private suspend fun pcNow(): Pair<String, String>? {
@@ -661,14 +664,14 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     companion object {
         const val EXTRA_HTTPS_PORT = "httpsPort"; const val EXTRA_APP_ID = "appId"
         const val EXTRA_APP_NAME = "appName"; const val EXTRA_WIDTH = "width"; const val EXTRA_HEIGHT = "height"
-        const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"; const val EXTRA_FPS = "fps"; const val EXTRA_STATE_SEQ = "stateSeq"
+        const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"; const val EXTRA_FPS = "fps"; const val EXTRA_STATE_SEQ = "stateSeq"; const val EXTRA_STATE_RUNNING = "stateRunning"
         const val EXTRA_TARGET = "target"; const val EXTRA_PLAIN = "plain"; const val EXTRA_DESKTOP = "desktop"
 
         /** The stream on the watch right now (app id, name): one at a time, the dial has one screen. */
         @Volatile var playing: Pair<Int, String>? = null
 
         /** Starts [app], or brings back its stream when it is the one playing; another one playing: why not (to show). */
-        fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false, fps: Int = 60, stateSeq: Long = -1): String? {
+        fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false, fps: Int = 60, base: io.ocwatch.app.ui.GameHub.Baseline? = null): String? {
             playing?.let { (id, name) ->
                 if (id != app.appId) return "正在玩 $name：先退出它，再开 ${app.appName}"
                 ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
@@ -679,7 +682,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             ctx.startActivity(Intent(ctx, GameActivity::class.java).putExtra(EXTRA_CERT, cert.encoded)
                 .putExtra(EXTRA_TARGET, target).putExtra(EXTRA_PLAIN, plain).putExtra(EXTRA_DESKTOP, desktop).putExtra(EXTRA_HTTPS_PORT, httpsPort)
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
-                .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate).putExtra(EXTRA_FPS, fps).putExtra(EXTRA_STATE_SEQ, stateSeq))
+                .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate).putExtra(EXTRA_FPS, fps).putExtra(EXTRA_STATE_SEQ, base?.seq ?: -1L)
+                .putExtra(EXTRA_STATE_RUNNING, base != null && base.app == app.appName && base.phase in listOf("running", "preparing", "quitting", "quit_failed")))
             return null
         }
     }
