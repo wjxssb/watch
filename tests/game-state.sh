@@ -60,6 +60,17 @@ spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 xodus-cli; p5=${pids[-1]}
 kill "$launcher"; sleep 0.3
 check "the launcher gone while its game is prepared: nothing owed (the failure stays shown while that game runs)" "$(field phase) $(/usr/bin/python3 -I "$here/game-state.py" owed)" "quit_failed "
 kill "$p5"; sleep 0.3; get >/dev/null; sleep 5.2; get >/dev/null
+# The stuck launcher closed while the game still runs, Nexus opened again, then the game closed: the old failure
+# ends (the new launcher is not the stuck one).
+"$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-6\race.exe'; r6=${pids[-1]}
+set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher
+kill "$launcher"; sleep 0.3
+check "stuck launcher closed, game still up: failure shown, nothing owed" "$(field phase) $(/usr/bin/python3 -I "$here/game-state.py" owed)" "quit_failed "
+"$home/fake/xodus-nexus.bin" 300 & pids+=($!); newer=${pids[-1]}
+kill "$r6"; sleep 0.3; get >/dev/null; sleep 5.2
+check "…a new launcher open and the game closed: ended" "$(field phase)" "ended"
+kill "$newer"
 # A launcher failure on display with the game already gone ends once the launcher goes.
 "$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
 set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher; get >/dev/null; sleep 5.2

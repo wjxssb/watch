@@ -191,7 +191,9 @@ def reconcile(st, seen):
     # A quit whose game is gone but whose stuck Nexus launcher could not be closed: said until that launcher is gone
     # (the next launch would be refused by it), then ended.
     if phase == 'quit_failed' and st.get('cause') == 'launcher':
-        if not launcher:              # (the game is gone too: had anything of it run, the branches above kept it)
+        # The game is gone (had anything of it run, the branches above kept it). Said while the stuck launcher is still
+        # owed a close; once that is settled (a launcher running now is a new one), ended.
+        if st.get('owed') != 'launcher':
             event(st, 'ended', app, 'pc', 'Nexus 启动器已经关掉了')
         return True
     if phase in ('running', 'preparing', 'quitting', 'quit_failed'):
