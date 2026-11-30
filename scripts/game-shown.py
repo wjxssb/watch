@@ -32,14 +32,14 @@ def desktop_display():
     """The desktop session's DISPLAY and XAUTHORITY: this process's own, else the ones GNOME gives the user's systemd
     manager at login (systemctl --user show-environment); None without a desktop session."""
     env = {k: os.environ[k] for k in ('DISPLAY', 'XAUTHORITY') if os.environ.get(k)}
-    if 'DISPLAY' not in env:
+    if len(env) < 2:                      # each one not given is taken from the session (the given one is kept)
         try:
             out = subprocess.run(['systemctl', '--user', 'show-environment'], capture_output=True, text=True, timeout=5).stdout
         except (OSError, subprocess.SubprocessError):
             out = ''
         for row in out.splitlines():
             key, _, value = row.partition('=')
-            if key in ('DISPLAY', 'XAUTHORITY') and value and not value.startswith("$'"):
+            if key in ('DISPLAY', 'XAUTHORITY') and key not in env and value and not value.startswith("$'"):
                 env[key] = value
     return env if env.get('DISPLAY') else None
 
@@ -98,6 +98,7 @@ def main(ident):
 
         type_atom, desktop_type = d.intern_atom('_NET_WM_WINDOW_TYPE'), d.intern_atom('_NET_WM_WINDOW_TYPE_DESKTOP')
         wm_state, fullscreen_atom = d.intern_atom('_NET_WM_STATE'), d.intern_atom('_NET_WM_STATE_FULLSCREEN')
+        maximized = {d.intern_atom('_NET_WM_STATE_MAXIMIZED_HORZ'), d.intern_atom('_NET_WM_STATE_MAXIMIZED_VERT')}
 
         def atoms(w, prop):
             try:
@@ -125,9 +126,10 @@ def main(ident):
             c = client(w) or w
             if desktop_type in atoms(c, type_atom):
                 return 1            # the desktop itself is the top large window: nothing covers it yet
+            states = atoms(c, wm_state)
             whole = x <= mx and y <= my and x + ww >= mx + mw and y + hh >= my + mh
-            if not (whole or fullscreen_atom in atoms(c, wm_state)):
-                return 1            # a maximized program (the top bar still shows): not a game picture
+            if fullscreen_atom not in states and (not whole or maximized <= states):
+                return 1            # a maximized program (also one covering all where there is no top bar): not a game picture
             p = None
             for x_ in (c, w):
                 try:

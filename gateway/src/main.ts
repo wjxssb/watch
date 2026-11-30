@@ -234,7 +234,8 @@ async function refreshTailscale() {
  * At most once a minute per address; never blocks the request.
  */
 const directNudged = new Map<string, number>()
-function nudgeDirect(ip: string) {
+function nudgeDirect(address: string) {
+  const ip = address.replace(/^::ffff:/i, "")      // IPv4-mapped: the peer's Tailscale address is the plain IPv4 one
   if (!isTailnet(ip)) return
   const now = Date.now()
   if (now - (directNudged.get(ip) ?? 0) < 60_000) return
