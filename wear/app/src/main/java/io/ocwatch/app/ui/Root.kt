@@ -338,6 +338,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "apps" to { k -> AppsScreen(LocalNav.current.arg<String>(k) ?: "") },
     "appsEdit" to { k -> AppsEditScreen(LocalNav.current.arg<String>(k) ?: "") },
     "devices" to { _ -> DevicesScreen() },
+    "device" to { k -> LocalNav.current.arg<String>(k)?.let { DeviceScreen(it) } },
     // Debug builds only (tests): the key pad of a window by itself; a release build has no such way in from outside.
     "keypad" to { k ->
         val nav = LocalNav.current
