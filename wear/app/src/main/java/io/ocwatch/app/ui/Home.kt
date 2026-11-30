@@ -150,15 +150,18 @@ fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
     }
 }
 
-/** The project a conversation belongs to: its folder's name ("" for the home folder itself). */
+/**
+ * The project a conversation belongs to, from its folder: the first folder under home, past plain containers (src,
+ * projects, Documents …), with a worktree root's "-wt" taken off (~/opencode-watch-wt/x is opencode-watch); work
+ * packages inside a project (~/opencode/work/…) stay that project's. "" for the home folder itself.
+ */
 internal fun projectName(dir: String): String {
-    val p = dir.trimEnd('/').replace(Regex("^/home/[^/]+"), "")
-    if (p.isEmpty()) return ""
-    // Work packages and worktrees are named after what they are for; the project is the folder above them.
-    val parts = p.split('/').filter { it.isNotEmpty() }
-    val i = parts.indexOfFirst { it == "work" || it == "opencode-watch-wt" || it.endsWith("-wt") }
-    return (if (i > 0) parts[i - 1] else parts.firstOrNull() ?: "").ifEmpty { parts.lastOrNull() ?: "" }
+    val parts = dir.trimEnd('/').replace(Regex("^/home/[^/]+"), "").split('/').filter { it.isNotEmpty() }
+    val name = parts.firstOrNull { it.lowercase() !in CONTAINERS } ?: parts.lastOrNull() ?: return ""
+    return name.removeSuffix("-wt")
 }
+
+private val CONTAINERS = setOf("src", "projects", "project", "code", "repos", "git", "documents", "desktop", "文档", "桌面", "dev", "work")
 
 /** A steady colour per project (the same project always the same). */
 @Composable
@@ -176,41 +179,45 @@ internal fun topicIcon(title: String): androidx.compose.ui.graphics.vector.Image
 }
 
 private val TOPICS: List<Pair<Regex, androidx.compose.ui.graphics.vector.ImageVector>> = listOf(
-    Regex("手柄|游戏|gta|game|steam|controller|gamepad|xbox|sunshine|moonlight") to Ic.Gamepad,
-    Regex("手表|watch|wear") to Ic.Clock,
-    Regex("bug|修复|报错|错误|fix|crash|崩溃|卡住|卡死") to Ic.Wrench,
-    Regex("review|审查|审核|codex") to Ic.Eye,
-    Regex("视频|video|播放|音频|audio|声音") to Ic.Play,
-    Regex("图片|图像|image|截图|screenshot|视觉|vision|blender|gimp|渲染|render") to Ic.Image,
-    Regex("网页|浏览器|browser|chrome|web|网站|下载") to Ic.Globe,
-    Regex("记忆|memory|hindsight") to Ic.Book,
-    Regex("\\bui\\b|界面|设计|design|侧栏|panel|布局|样式") to Ic.Sliders,
-    Regex("git|github|pr\\b|merge|分支|branch|snapshot|快照") to Ic.Branch,
-    Regex("测试|\\btests?\\b|qualif") to Ic.Check,
-    Regex("模型|model|gpu|显卡|vllm|qwen|glm|bonsai") to Ic.Model,
-    Regex("终端|terminal|shell|ssh|命令") to Ic.Terminal,
-    Regex("文件|file|pdf|word|ppt|文档|doc|报告|report") to Ic.File,
-    Regex("考试|作业|课程|homework|exam|cs\\d|ece|math|m116") to Ic.Book,
-    Regex("安全|security|权限|sandbox|沙箱") to Ic.Shield,
-    Regex("上线|部署|deploy|release|发布|go.?live") to Ic.Bolt,
-    Regex("数据|chart|图表|统计|性能|perf") to Ic.Chart,
+    topic("手柄|游戏", "gta game steam controller gamepad xbox sunshine moonlight") to Ic.Gamepad,
+    topic("手表", "watch wear") to Ic.Clock,
+    topic("修复|报错|错误|崩溃|卡住|卡死", "bug fix crash") to Ic.Wrench,
+    topic("审查|审核", "review codex") to Ic.Eye,
+    topic("视频|播放|音频|声音", "video audio") to Ic.Play,
+    topic("图片|图像|截图|视觉|渲染", "image screenshot vision blender gimp render") to Ic.Image,
+    topic("网页|浏览器|网站|下载", "browser chrome web") to Ic.Globe,
+    topic("记忆", "memory hindsight") to Ic.Book,
+    topic("界面|设计|侧栏|布局|样式", "ui design panel") to Ic.Sliders,
+    topic("分支|快照", "git github pr\\b pull.request merge branch snapshot") to Ic.Branch,
+    topic("测试", "test qualif") to Ic.Check,
+    topic("模型|显卡", "model gpu vllm qwen glm bonsai") to Ic.Model,
+    topic("终端|命令", "terminal shell ssh") to Ic.Terminal,
+    topic("文件|文档|报告", "file pdf word ppt docs?\\b report") to Ic.File,
+    topic("考试|作业|课程", "homework exam cs\\d ece math m116") to Ic.Book,
+    topic("安全|权限|沙箱", "security sandbox") to Ic.Shield,
+    topic("上线|部署|发布", "deploy release go.?live") to Ic.Bolt,
+    topic("数据|图表|统计|性能", "chart perf") to Ic.Chart,
 )
 
-/** How long ago, in two or three characters: 刚刚, 5分, 3时, 昨天, 4天, 11/27. */
+/** Chinese words anywhere; English ones only where a word starts (fix, fixes, fixed: not "prefix"; git: not "digital"). */
+private fun topic(zh: String, en: String): Regex =
+    Regex(zh + "|" + en.split(' ').filter { it.isNotEmpty() }.joinToString("|") { "\\b$it" })
+
+/** How long ago, in two or three characters: 刚刚, 5分, 3时, 昨天, 4天, 11/27 (also for a time in the future). */
 internal fun shortAgo(ms: Long, now: Long = System.currentTimeMillis()): String {
     if (ms <= 0) return ""
     val s = (now - ms) / 1000
-    val days = java.util.concurrent.TimeUnit.MILLISECONDS.toDays(startOfDay(now) - startOfDay(ms))
+    val zone = java.time.ZoneId.systemDefault()
+    val then = java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+    val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val days = java.time.temporal.ChronoUnit.DAYS.between(then, today)       // calendar days, not 24-hour spans
     return when {
+        s < -120 -> "${then.monthValue}/${then.dayOfMonth}"                    // ahead of this watch's clock: its date
         s < 60 -> "刚刚"
         s < 3600 -> "${s / 60}分"
         days == 0L -> "${s / 3600}时"
         days == 1L -> "昨天"
         days < 7 -> "${days}天"
-        else -> java.text.SimpleDateFormat("M/d", java.util.Locale.CHINA).format(java.util.Date(ms))
+        else -> "${then.monthValue}/${then.dayOfMonth}"
     }
 }
-
-private fun startOfDay(ms: Long): Long = java.util.Calendar.getInstance().apply {
-    timeInMillis = ms; set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
-}.timeInMillis
