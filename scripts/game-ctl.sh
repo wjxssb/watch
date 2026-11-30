@@ -81,7 +81,7 @@ case ${1:-} in
       deadline=$(( $(stat -c %Y "$claim") + 150 ))
       if [ "$deadline" -gt "$(date +%s)" ]; then token=$(sed -n 2p "$claim"); until=$deadline; fi
     fi
-    printf '%s\n%s\n' "$name" "$until" > "$cancel"
+    printf '%s\n%s\n%s\n' "$name" "$until" "$$" > "$cancel"      # held while this worker lives (its pid)
     exec 9>&-
     end_them() {
       local list
@@ -105,7 +105,7 @@ case ${1:-} in
     exec 9>"$lock"
     if flock -w 5 9; then
       if [ -n "$token" ] && [ "$(sed -n 2p "$claim" 2>/dev/null)" = "$token" ]; then rm -f "$claim"; fi
-      rm -f "$cancel"
+      [ "$(sed -n 3p "$cancel" 2>/dev/null)" = "$$" ] && rm -f "$cancel"
     fi
     exec 9>&-
     ;;

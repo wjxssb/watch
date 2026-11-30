@@ -24,10 +24,13 @@ STATE = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}') / 
 
 
 def dump():
+    """The PipeWire graph, or None when it could not be read (never taken as an empty graph)."""
     try:
-        return json.loads(subprocess.run(['pw-dump'], capture_output=True, text=True, timeout=5).stdout or '[]')
+        r = subprocess.run(['pw-dump'], capture_output=True, text=True, timeout=5)
+        objects = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+        return objects if isinstance(objects, list) and objects else None
     except (OSError, ValueError, subprocess.SubprocessError):
-        return []
+        return None
 
 
 def nodes(objects, cls):
@@ -35,7 +38,7 @@ def nodes(objects, cls):
 
 
 def sink_id(objects=None):
-    for n in nodes(objects if objects is not None else dump(), 'Audio/Sink'):
+    for n in nodes(objects if objects is not None else (dump() or []), 'Audio/Sink'):
         if n['info']['props'].get('node.name') == SINK:
             return n['id']
     return None
@@ -143,7 +146,7 @@ def run():
 
     def put_back():
         nonlocal copy
-        for node, before in list(moved.items()):
+        for (node, _), before in list(moved.items()):
             set_target(node, before if isinstance(before, str) and before and before != SINK else None)
         moved.clear()
         if copy:
@@ -169,8 +172,9 @@ def run():
             elif home:
                 # Sunshine opens its recording on the default sink's monitor right after making the sink the default:
                 # the default goes back only once that recording is on the sink (else it would record the PC's own).
+                objects = []
                 for _ in range(60):
-                    objects = dump()
+                    objects = dump() or []
                     if recording(objects):
                         break
                     time.sleep(0.05)
@@ -182,19 +186,24 @@ def run():
     threading.Thread(target=keep_home, daemon=True).start()
     while True:
         objects = dump()
+        if objects is None:                    # not read this time: nothing is decided on it
+            time.sleep(1)
+            continue
         if node_id(objects, SINK) is None:
             ensure_sink()
-        # Streams that are gone are forgotten (PipeWire gives their ids to new ones).
-        alive = {o['id'] for o in objects if o.get('type') == 'PipeWire:Interface:Node'}
-        for gone in [n for n in moved if n not in alive]:
+        # A node is known by its id and its serial (PipeWire reuses ids, never serials): one gone, or an id now
+        # another node's, is forgotten.
+        alive = {(o['id'], o.get('info', {}).get('props', {}).get('object.serial')) for o in objects if o.get('type') == 'PipeWire:Interface:Node'}
+        for gone in [k for k in moved if k not in alive]:
             del moved[gone]
         pinned &= alive
         # Sunshine's recording is held on the sink (it would follow the default back to the PC's own output).
         for n in nodes(objects, 'Stream/Input/Audio'):
             p = n['info']['props']
-            if 'sunshine' in (str(p.get('application.process.binary', '')) + str(p.get('application.name', ''))).lower() and n['id'] not in pinned:
+            key = (n['id'], p.get('object.serial'))
+            if 'sunshine' in (str(p.get('application.process.binary', '')) + str(p.get('application.name', ''))).lower() and key not in pinned:
                 set_target(n['id'], SINK)
-                pinned.add(n['id'])
+                pinned.add(key)
         kind, ident = current()
         if not recording(objects) or not kind:
             put_back()
@@ -222,8 +231,9 @@ def run():
                     pid = int(props.get('application.process.id') or clients.get(int(props.get('client.id') or -1)) or 0)
                 except (TypeError, ValueError):
                     continue
-                if pid in pids and n['id'] not in moved:
-                    moved[n['id']] = targets(objects).get(n['id'])     # where it played by its own choice, to go back to
+                key = (n['id'], props.get('object.serial'))
+                if pid in pids and key not in moved:
+                    moved[key] = targets(objects).get(n['id'])     # where it played by its own choice, to go back to
                     set_target(n['id'], SINK)
         time.sleep(1)
 

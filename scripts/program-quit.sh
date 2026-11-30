@@ -15,13 +15,23 @@ scopes=$(printf '%s\n' "$units" | awk '{print $1}' |
 printf '%s\n' "$scopes"
 [ "${2:-}" = --check ] && exit 0      # only which scopes it would end
 for s in $scopes; do systemctl --user kill --signal=TERM "$s" 2>/dev/null; done
+# A scope's state: active (or going) / ended; anything else (the bus failed) is not known, and not "ended".
+state() {
+  case $(systemctl --user is-active "$1" 2>/dev/null) in
+    active|activating|deactivating|reloading) echo up ;;
+    inactive|failed) echo down ;;
+    *) echo unknown ;;
+  esac
+}
 for _ in $(seq 20); do
   sleep 0.5
   left=""
-  for s in $scopes; do [ "$(systemctl --user is-active "$s" 2>/dev/null)" = active ] && left="$left $s"; done
+  for s in $scopes; do [ "$(state "$s")" = down ] || left="$left $s"; done
   [ -z "$left" ] && exit 0
 done
 for s in $left; do systemctl --user kill --signal=KILL "$s" 2>/dev/null; done
 sleep 1
-for s in $scopes; do [ "$(systemctl --user is-active "$s" 2>/dev/null)" = active ] && exit 3; done      # still there
+for s in $scopes; do
+  case $(state "$s") in up) exit 3 ;; unknown) exit 4 ;; esac     # still there / cannot tell
+done
 exit 0
