@@ -41,14 +41,30 @@ def main(ident):
             g = root.get_geometry()
             mon = (0, 0, g.width, g.height)
         mx, my, mw, mh = mon
-        clients = root.get_full_property(d.intern_atom('_NET_CLIENT_LIST_STACKING'), X.AnyPropertyType)
-        windows = [d.create_resource_object('window', wid) for wid in reversed(list(clients.value))] if clients else list(reversed(root.query_tree().children))
-        pid_atom = d.intern_atom('_NET_WM_PID')
+        # The X server's own stacking (also windows the window manager does not manage: a full-screen override-redirect
+        # window over the game covers it, and a game that uses one is seen); a frame stands for the client inside it.
+        windows = list(reversed(root.query_tree().children))
+        pid_atom, state_atom = d.intern_atom('_NET_WM_PID'), d.intern_atom('WM_STATE')
+
+        def client(w, depth=0):
+            try:
+                if w.get_full_property(state_atom, X.AnyPropertyType):
+                    return w
+                if depth < 3:
+                    for c in w.query_tree().children:
+                        found = client(c, depth + 1)
+                        if found is not None:
+                            return found
+            except Exception:  # noqa: BLE001 - gone meanwhile
+                pass
+            return None
+
         # From the top down: the first window that fills most of that monitor must be the game's (nothing over it).
         for w in windows:
             try:
-                if w.get_attributes().map_state != X.IsViewable:
-                    continue
+                attrs = w.get_attributes()
+                if attrs.map_state != X.IsViewable or attrs.win_class == X.InputOnly:
+                    continue        # not seen (an input-only window covers nothing)
                 g = w.get_geometry()
                 at = w.translate_coords(root, 0, 0)
                 x, y, ww, hh = -at.x, -at.y, g.width, g.height
@@ -58,10 +74,14 @@ def main(ident):
             oy = max(0, min(y + hh, my + mh) - max(y, my))
             if ox * oy < 0.8 * mw * mh:
                 continue
-            try:
-                p = w.get_full_property(pid_atom, X.AnyPropertyType)
-            except Exception:  # noqa: BLE001
-                p = None
+            p = None
+            for x in (w, client(w)):
+                try:
+                    p = x.get_full_property(pid_atom, X.AnyPropertyType) if x is not None else None
+                except Exception:  # noqa: BLE001
+                    p = None
+                if p:
+                    break
             return 0 if p and int(p.value[0]) in pids else 1
         return 1
     finally:
