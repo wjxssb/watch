@@ -61,13 +61,15 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
 /** Stream quality the watch asks Sunshine for (the PC keeps its own resolution and scales on its GPU). */
-enum class GameQuality(val label: String, val width: Int, val height: Int, val kbps: Int) {
+enum class GameQuality(val label: String, val width: Int, val height: Int, val kbps: Int, val fps: Int = 60) {
     Smooth("流畅", 640, 360, 3500),
     Sharp("清晰", 960, 540, 6000),
     // The user, 2026-11-30: GTA V and Forza at 1920x1080, to see the details (the desktop already streams at that size).
     // 8 Mbps (about 5.8 Mbps of HEVC video): at 15 Mbps (11 Mbps of video, five times 流畅's) the watch showed 网络不稳:
     // its Wi-Fi links at 72 Mbps and every packet is decrypted by the app's own Tailscale node on the watch's CPU.
-    Full("1080P", 1920, 1080, 8000);
+    // 30 fps: the watch's hardware decoder does not keep 1920x1080 at 60 (it stalled 25-96 times a minute, 2026-11-30);
+    // at 30 it has half the frames, the same detail, twice the bits per frame.
+    Full("1080P", 1920, 1080, 8000, 30);
 
     companion object {
         /** The chosen quality; 1080P unless another was picked (a new key: everyone moved to 1080P once). */
@@ -215,7 +217,7 @@ fun AppsScreen(sessionId: String) {
         val apps = all.filter { (a, _, _) -> !shadowed(a, GameHub.games) && pins.pinned(appKey(a), a["name"].text) }
             .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
 
-        fun startGame(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, quality.width, quality.height, quality.kbps)?.let { store.toast(it) }
+        fun startGame(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, quality.width, quality.height, quality.kbps, fps = quality.fps)?.let { store.toast(it) }
         // The PC's desktop (an app that takes no NVIDIA card): sharp enough to read when zoomed in on the watch.
         fun startDesktop(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, 1920, 1080, 10000, desktop = true)?.let { store.toast(it) }
         fun tapGame(g: NvApp) {

@@ -719,7 +719,7 @@ fun WorkbenchScreen(sessionId: String?) {
                 })
             }) {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.c.surface)
-                    .clickable { if (g != null) { val q = GameQuality.saved(app); io.ocwatch.app.game.GameActivity.start(app, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, q.width, q.height, q.kbps)?.let { store.toast(it) } } else nav.go("apps", sessionId ?: "") }
+                    .clickable { if (g != null) { val q = GameQuality.saved(app); io.ocwatch.app.game.GameActivity.start(app, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, q.width, q.height, q.kbps, fps = q.fps)?.let { store.toast(it) } } else nav.go("apps", sessionId ?: "") }
                     .padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (poster != null) androidx.compose.foundation.Image(poster.asImageBitmap(), null, Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
                     else IconDisc(Ic.Gamepad, T.c.accent, size = 46.dp)

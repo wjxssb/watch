@@ -150,7 +150,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         val client = GameClient(this)
         prefs.width = intent.getIntExtra(EXTRA_WIDTH, 640)
         prefs.height = intent.getIntExtra(EXTRA_HEIGHT, 360)
-        prefs.fps = 60
+        prefs.fps = intent.getIntExtra(EXTRA_FPS, 60)
         prefs.bitrate = intent.getIntExtra(EXTRA_BITRATE, 3500)
         getSharedPreferences("ocw-game", Context.MODE_PRIVATE).getStringSet("statsShown", null)?.let { shown = it.toSet() }
 
@@ -598,14 +598,14 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     companion object {
         const val EXTRA_HTTPS_PORT = "httpsPort"; const val EXTRA_APP_ID = "appId"
         const val EXTRA_APP_NAME = "appName"; const val EXTRA_WIDTH = "width"; const val EXTRA_HEIGHT = "height"
-        const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"
+        const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"; const val EXTRA_FPS = "fps"
         const val EXTRA_TARGET = "target"; const val EXTRA_PLAIN = "plain"; const val EXTRA_DESKTOP = "desktop"
 
         /** The stream on the watch right now (app id, name): one at a time, the dial has one screen. */
         @Volatile var playing: Pair<Int, String>? = null
 
         /** Starts [app], or brings back its stream when it is the one playing; another one playing: why not (to show). */
-        fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false): String? {
+        fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false, fps: Int = 60): String? {
             playing?.let { (id, name) ->
                 if (id != app.appId) return "正在玩 $name：先退出它，再开 ${app.appName}"
                 ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
@@ -616,7 +616,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             ctx.startActivity(Intent(ctx, GameActivity::class.java).putExtra(EXTRA_CERT, cert.encoded)
                 .putExtra(EXTRA_TARGET, target).putExtra(EXTRA_PLAIN, plain).putExtra(EXTRA_DESKTOP, desktop).putExtra(EXTRA_HTTPS_PORT, httpsPort)
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
-                .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate))
+                .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate).putExtra(EXTRA_FPS, fps))
             return null
         }
     }
