@@ -753,7 +753,7 @@ fun WorkbenchScreen(sessionId: String?) {
                     // Swiped and tapped: asked once more on a screen of its own, then the program is quit on the PC
                     // completely (not only this window): memory and processor given back.
                     refused[id] = (refused[id] ?: 0) + 1           // slid shut again behind the question
-                    nav.go("quitConfirm", QuitAsk(cardName(c), game = false) {
+                    nav.go("quitConfirm", QuitAsk(cardName(c), game = false, agent = !mine) {
                         closing.add(id)
                         store.act("退出程序") {
                             try {
@@ -783,7 +783,7 @@ fun WorkbenchScreen(sessionId: String?) {
 /** Game quits asked from 工作台 (name -> when): the app's, so a 工作台 made anew still follows them. */
 object GameQuits { val asked = androidx.compose.runtime.mutableStateMapOf<String, Long>() }
 
-class QuitAsk(val name: String, val game: Boolean, val onYes: () -> Unit)
+class QuitAsk(val name: String, val game: Boolean, val agent: Boolean = false, val onYes: () -> Unit)
 
 /**
  * The second, deliberate step before a program is quit on the PC: what it means, said plainly, and two round answers
@@ -797,9 +797,13 @@ fun QuitConfirmScreen(a: QuitAsk) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 26.dp)) {
             IconDisc(Ic.Power, T.c.red, size = 34.dp)
             Spacer(Modifier.height(8.dp))
-            Text("退出 ${a.name}？", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text((if (a.agent) "关闭 " else "退出 ") + "${a.name}？", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
-            Text(if (a.game) "游戏会在电脑上关闭，释放显卡和内存；没存档的进度会丢失" else "整个程序会在电脑上关闭，释放内存和性能；没保存的内容会丢失",
+            Text(when {
+                a.game -> "游戏会在电脑上关闭，释放显卡和内存；没存档的进度会丢失"
+                a.agent -> "代理打开的窗口，像在侧栏里关掉一样"
+                else -> "整个程序会在电脑上关闭，释放内存和性能；没保存的内容会丢失"
+            },
                 style = T.t.tiny, color = T.c.muted, textAlign = TextAlign.Center)
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(34.dp)) {
