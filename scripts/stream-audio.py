@@ -154,11 +154,18 @@ def run():
 
     def put_back():
         nonlocal copy
-        # Each goes back; one PipeWire did not take stays listed and is tried again next time (while it lives).
-        for key, before in list(moved.items()):
-            if set_target(key[0], before if isinstance(before, str) and before and before != SINK else None):
-                del moved[key]
-        save()
+        # Each goes back, checked first on a fresh graph to be the very stream (its id and serial: ids are reused); one
+        # gone is forgotten; one PipeWire did not take, or a graph that could not be read, is kept and tried again.
+        if moved:
+            fresh = dump()
+            if fresh is not None:
+                there = {(o['id'], o.get('info', {}).get('props', {}).get('object.serial')) for o in fresh if o.get('type') == 'PipeWire:Interface:Node'}
+                for key, before in list(moved.items()):
+                    if key not in there:
+                        del moved[key]
+                    elif set_target(key[0], before if isinstance(before, str) and before and before != SINK else None):
+                        del moved[key]
+            save()
         if copy:
             copy.terminate()
             copy = None
@@ -258,9 +265,12 @@ def run():
                     continue
                 key = (n['id'], props.get('object.serial'))
                 if pid in pids and key not in moved:
-                    before = targets(objects).get(n['id'])         # where it played by its own choice, to go back to
-                    if set_target(n['id'], SINK):
-                        moved[key] = before
+                    # Where it played by its own choice is written down first, then it is moved (a crash in between
+                    # leaves a restore owed, never a stream on the watch with nowhere to go back to).
+                    moved[key] = targets(objects).get(n['id'])
+                    save()
+                    if not set_target(n['id'], SINK):
+                        del moved[key]
                         save()
                 elif pid not in pids and key in moved:
                     # Moved for another game (left over): it goes back where it played.
