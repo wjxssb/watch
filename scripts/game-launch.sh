@@ -27,6 +27,8 @@ RES=$RUN/opencode-watch/game-launching
 exec 9>"$RUN/opencode-watch/game-launch.lock"
 flock -w 5 9 || refuse ""
 mine=""
+# A claim whose game came up and is gone again (closed on the PC) no longer holds it.
+if [ -f "$RES" ] && [ "$(sed -n 3p "$RES")" = up ] && ! running_game >/dev/null; then rm -f "$RES"; fi
 if [ -f "$RES" ] && [ $(( $(date +%s) - $(stat -c %Y "$RES") )) -lt 150 ]; then
   was=$(head -n 1 "$RES" | head -c 200)
   # Any launch still starting holds the PC, the same game's too (its launcher is not run twice; Sunshine runs this

@@ -21,16 +21,16 @@ const WEB_PORT = 47990
 type Json = Record<string, unknown>
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 
-async function run(cmd: string[], timeoutMs = 4000): Promise<{ ok: boolean; out: string }> {
+async function run(cmd: string[], timeoutMs = 4000): Promise<{ ok: boolean; out: string; code: number }> {
   try {
     const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", stdin: "ignore" })
     const timer = setTimeout(() => p.kill(), timeoutMs)
     const out = await new Response(p.stdout).text()
     const code = await p.exited
     clearTimeout(timer)
-    return { ok: code === 0, out }
+    return { ok: code === 0, out, code }
   } catch {
-    return { ok: false, out: "" }
+    return { ok: false, out: "", code: -1 }
   }
 }
 
@@ -260,9 +260,10 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     let launching = ""
     try {
       const claim = join(ALLOW_DIR, "game-launching")
-      // The claimed game is up: the claim has done its work (closed later, it must not look like one still starting).
-      if (game && app && readFileSync(claim, "utf8").split("\n")[0] === app) rmSync(claim, { force: true })
-      else if (Date.now() - statSync(claim).mtimeMs < 150_000) launching = readFileSync(claim, "utf8").split("\n")[0].slice(0, 200)
+      const lines = readFileSync(claim, "utf8").split("\n")
+      // The claimed game is up: the claim is marked so (kept: a quit can still cancel that launch until it ends).
+      if (game && app && lines[0] === app && lines[2] !== "up") await run([GAME_CTL, "mark-up", app], 6000)
+      else if (lines[2] !== "up" && Date.now() - statSync(claim).mtimeMs < 150_000) launching = lines[0].slice(0, 200)
     } catch {}
     // game: the Windows game program running on the PC right now ("" none): the watch keeps its starting screen until it is up.
     return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameApp: app, launching })
@@ -352,7 +353,9 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     if (!id || !(starting || (await run([GAME_CTL, "has", id], 4000)).ok)) return json({ error: "not_running" }, 409)
     // Done here, whatever the watch does next (it may sleep or leave): only that game's processes; one still
     // starting is waited for. Sunshine's session is left alone (the watch lets a session whose game is gone give way).
-    Bun.spawn(["setsid", "-f", GAME_CTL, "stop", id], { stdout: "ignore", stderr: "ignore", stdin: "ignore" })
+    // The launch it cancels is the one there now, for this game (its token): never one that comes later.
+    const token = starting ? (await run([GAME_CTL, "token", app], 4000)).out.trim() : ""
+    Bun.spawn(["setsid", "-f", GAME_CTL, "stop", id, ...(token ? [token] : [])], { stdout: "ignore", stderr: "ignore", stdin: "ignore" })
     return json({ ok: true }, 202)
   }
   // 工作台: swipe a window left and confirm twice: the program is quit on the PC completely (resources freed), not
@@ -380,7 +383,9 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     if (!program || !(await run([PROGRAM_QUIT, program, "--check"], 5000)).ok) return json({ error: "no_program" }, 404)
     try { await feedCall({ op: "close", card: cardId, force: true }, 15000) } catch {}
     const r = await run([PROGRAM_QUIT, program], 20000)
-    return json({ ok: r.ok, card: true, program: r.ok, ended: r.out.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 10) }, r.ok ? 200 : 500)
+    // 1: nothing of it left after its window closed (it ended with its window): gone, as asked. 3: still running.
+    const gone = r.ok || r.code === 1
+    return json({ ok: gone, card: true, program: gone, ended: r.out.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 10) }, gone ? 200 : 500)
   }
   // Game mode (the NVIDIA cards to games: the local models stop) or back to the models. Confirmed on the watch.
   if (path === "/watch/game/mode" && req.method === "POST") {

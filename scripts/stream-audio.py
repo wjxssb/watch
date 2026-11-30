@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """The sound of a stream to the watch: only what was opened, and the PC keeps playing as it was.
 
-Sunshine (sunshine.conf audio_sink = opencode-watch-stream, and the watch asks it to keep the PC's own audio) records
-one sink of ours. Its apps run this around a session (apps.json prep-cmd):
-  stream-audio.py start game steam:<appid>|nexus   that game's sound (only its own streams) is moved into the sink, as
-                                                   they appear, for as long as the session lasts
-  stream-audio.py start desktop                    the whole desktop: what the PC plays is copied into the sink (the PC
-                                                   still plays it too)
-  stream-audio.py stop                             everything moved goes back, the copy ends, the sink goes
-Nothing else is touched: the PC's default output stays as it is, other programs keep playing where they play."""
+Sunshine records one sink of ours (sunshine.conf audio_sink = opencode-watch-stream). An always-on router
+(stream-audio.py run, opencode-watch-stream-audio.service) keeps the sink there, keeps the PC's own output the default
+(Sunshine makes its sink the default when a stream starts or resumes, whatever the client asks: put back at once, a
+blip of a fraction of a second), and while Sunshine records, sends the current app's sound into it. The apps say which
+(apps.json prep-cmd):
+  stream-audio.py start game steam:<appid>|nexus   that game's own streams (only them) go to the watch
+  stream-audio.py start desktop                    the whole desktop is copied to the watch (the PC still plays it)
+  stream-audio.py stop                             nothing goes to the watch
+Not recording (the wearer left the picture, a game goes on): everything plays on the PC as usual."""
 import json
 import os
 import signal
@@ -73,66 +74,153 @@ def game_pids(ident):
     return {int(p) for p in out.split() if p.isdigit()}
 
 
-def follow(ident):
-    """Moves the game's streams into the sink as they appear; remembers them so stop can put them back."""
-    moved = set()
-    record = STATE / 'moved'
-    while True:
-        pids = game_pids(ident)
-        objects = dump()
-        # The process of a stream: on the stream itself (PulseAudio clients: Wine, browsers) or on its client (native).
-        clients = {}
-        for o in objects:
-            if o.get('type') == 'PipeWire:Interface:Client':
-                cp = o.get('info', {}).get('props', {})
-                clients[o['id']] = cp.get('application.process.id') or cp.get('pipewire.sec.pid')
-        for n in nodes(objects, 'Stream/Output/Audio'):
-            props = n['info']['props']
-            try:
-                pid = int(props.get('application.process.id') or clients.get(int(props.get('client.id') or -1)) or 0)
-            except (TypeError, ValueError):
+def default_sink():
+    out = subprocess.run(['pw-metadata', '0', 'default.audio.sink'], capture_output=True, text=True, timeout=5).stdout
+    for line in out.splitlines():
+        if "key:'default.audio.sink'" in line and '"name"' in line:
+            return line.split('"name":"', 1)[1].split('"', 1)[0]
+    return ''
+
+
+def node_id(objects, name):
+    for n in nodes(objects, 'Audio/Sink'):
+        if n['info']['props'].get('node.name') == name:
+            return n['id']
+    return None
+
+
+def recording(objects):
+    """Sunshine is recording the sink right now (a stream to the watch is live)."""
+    for n in nodes(objects, 'Stream/Input/Audio'):
+        p = n['info']['props']
+        if 'sunshine' in (str(p.get('application.process.binary', '')) + str(p.get('application.name', '')) + str(p.get('node.name', ''))).lower():
+            return True
+    return False
+
+
+def current():
+    """The app streamed now, as its prep-cmd said; not said (a session from before the router, resumed): a game of
+    Sunshine's list that runs, else the desktop."""
+    try:
+        c = json.loads((STATE / 'current').read_text())
+        return c.get('kind', ''), c.get('ident', '')
+    except (OSError, ValueError):
+        pass
+    try:
+        apps = json.loads((Path.home() / '.config/sunshine/apps.json').read_text()).get('apps', [])
+    except (OSError, ValueError):
+        apps = []
+    for a in apps:
+        do = ' '.join(c.get('do', '') for c in a.get('prep-cmd', []))
+        if ' start game ' in do:
+            ident = do.split(' start game ', 1)[1].split()[0]
+            if subprocess.run([str(HERE / 'game-ctl.sh'), 'has', ident], capture_output=True, timeout=10).returncode == 0:
+                return 'game', ident
+    return 'desktop', ''
+
+
+def run():
+    """Always on (opencode-watch-stream-audio.service): the sink is there for Sunshine to record, the PC's own output
+    stays the PC's (Sunshine makes the sink the default when a stream starts or resumes: put back at once), and only
+    while Sunshine records does the watch get sound: the current app's (apps.json prep-cmd says which: a game's own
+    streams moved into the sink, or the whole desktop copied into it). Not recording: everything plays on the PC."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    moved, copy, home, pinned = set(), None, '', set()
+
+    def put_back():
+        nonlocal copy
+        for node in list(moved):
+            set_target(node, None)
+        moved.clear()
+        if copy:
+            copy.terminate()
+            copy = None
+
+    def end(*_):
+        put_back()
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, end)
+
+    def keep_home():
+        # The default output, as it changes (no polling): the PC's own is remembered; the sink made the default by
+        # Sunshine is undone the moment it happens.
+        nonlocal home
+        watch = subprocess.Popen(['pw-metadata', '-m', '0', 'default.audio.sink'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        for line in watch.stdout:
+            if "key:'default.audio.sink'" not in line or '"name"' not in line:
                 continue
-            if pid in pids and n['id'] not in moved:
+            name = line.split('"name":"', 1)[1].split('"', 1)[0]
+            if name != SINK:
+                home = name
+            elif home:
+                # Sunshine opens its recording on the default sink's monitor right after making the sink the default:
+                # the default goes back only once that recording is on the sink (else it would record the PC's own).
+                for _ in range(60):
+                    objects = dump()
+                    if recording(objects):
+                        break
+                    time.sleep(0.05)
+                i = node_id(objects, home)
+                if i is not None:
+                    subprocess.run(['wpctl', 'set-default', str(i)], capture_output=True, timeout=5)
+    home = default_sink() if default_sink() != SINK else ''
+    import threading
+    threading.Thread(target=keep_home, daemon=True).start()
+    while True:
+        objects = dump()
+        if node_id(objects, SINK) is None:
+            ensure_sink()
+        # Sunshine's recording is held on the sink (it would follow the default back to the PC's own output).
+        for n in nodes(objects, 'Stream/Input/Audio'):
+            p = n['info']['props']
+            if 'sunshine' in (str(p.get('application.process.binary', '')) + str(p.get('application.name', ''))).lower() and n['id'] not in pinned:
                 set_target(n['id'], SINK)
-                moved.add(n['id'])
-                record.write_text(json.dumps(sorted(moved)))
+                pinned.add(n['id'])
+        kind, ident = current()
+        if not recording(objects) or not kind:
+            put_back()
+        elif kind == 'desktop':
+            if moved:
+                put_back()
+            if copy is None or copy.poll() is not None:
+                copy = subprocess.Popen(['pw-loopback', '--capture-props', json.dumps({'stream.capture.sink': True, 'target.object': home, 'node.passive': True,
+                                                                                         'node.name': 'opencode-watch-desktop-copy', 'node.dont-reconnect': True}),
+                                         '--playback-props', json.dumps({'target.object': SINK, 'node.dont-reconnect': True, 'node.passive': True})],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            if copy:
+                copy.terminate()
+                copy = None
+            pids = game_pids(ident)
+            clients = {}
+            for o in objects:
+                if o.get('type') == 'PipeWire:Interface:Client':
+                    cp = o.get('info', {}).get('props', {})
+                    clients[o['id']] = cp.get('application.process.id') or cp.get('pipewire.sec.pid')
+            for n in nodes(objects, 'Stream/Output/Audio'):
+                props = n['info']['props']
+                try:
+                    pid = int(props.get('application.process.id') or clients.get(int(props.get('client.id') or -1)) or 0)
+                except (TypeError, ValueError):
+                    continue
+                if pid in pids and n['id'] not in moved:
+                    set_target(n['id'], SINK)
+                    moved.add(n['id'])
         time.sleep(1)
 
 
 def start(kind, ident=''):
-    stop()
+    """Which app's sound goes to the watch (prep-cmd do): the router does the rest."""
     STATE.mkdir(parents=True, exist_ok=True)
-    ensure_sink()
-    if kind == 'desktop':
-        default = subprocess.run(['pw-metadata', '0', 'default.audio.sink'], capture_output=True, text=True, timeout=5).stdout
-        target = ''
-        for line in default.splitlines():
-            if "key:'default.audio.sink'" in line and '"name"' in line:
-                target = line.split('"name":"', 1)[1].split('"', 1)[0]
-        line = ['pw-loopback', '--capture-props', json.dumps({'stream.capture.sink': True, 'target.object': target, 'node.passive': True,
-                                                              'node.name': 'opencode-watch-desktop-copy', 'node.dont-reconnect': True}),
-                '--playback-props', json.dumps({'target.object': SINK, 'node.dont-reconnect': True, 'node.passive': True})]
-        child = subprocess.Popen(line, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    else:
-        child = subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve()), 'follow', ident],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    (STATE / 'pid').write_text(str(child.pid))
+    tmp = STATE / 'current.new'
+    tmp.write_text(json.dumps({'kind': kind, 'ident': ident}))
+    tmp.replace(STATE / 'current')
+    subprocess.run(['systemctl', '--user', 'start', 'opencode-watch-stream-audio.service'], capture_output=True, timeout=10)
 
 
 def stop():
-    try:
-        pid = int((STATE / 'pid').read_text())
-        os.kill(pid, signal.SIGTERM)
-    except (OSError, ValueError):
-        pass
-    (STATE / 'pid').unlink(missing_ok=True)
-    try:
-        for node in json.loads((STATE / 'moved').read_text()):
-            set_target(node, None)          # back where it plays by default
-    except (OSError, ValueError):
-        pass
-    (STATE / 'moved').unlink(missing_ok=True)
-    remove_sink()
+    """The app ended (prep-cmd undo): nothing goes to the watch any more."""
+    (STATE / 'current').unlink(missing_ok=True)
 
 
 if __name__ == '__main__':
@@ -141,9 +229,9 @@ if __name__ == '__main__':
         start('desktop')
     elif a[:1] == ['start'] and a[1:2] == ['game'] and len(a) > 2:
         start('game', a[2])
-    elif a[:1] == ['follow'] and len(a) > 1:
-        follow(a[1])
     elif a[:1] == ['stop']:
         stop()
+    elif a[:1] == ['run']:
+        run()
     else:
-        sys.exit('stream-audio.py start game <id> | start desktop | stop')
+        sys.exit('stream-audio.py start game <id> | start desktop | stop | run')

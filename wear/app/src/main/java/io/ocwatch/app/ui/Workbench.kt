@@ -638,7 +638,7 @@ fun WorkbenchScreen(sessionId: String?) {
     var quitting by remember { mutableStateOf(mapOf<String, Long>()) }
     LaunchedEffect(Unit) {
         while (isActive) {
-            pcGame = runCatching { app.api.get("/watch/game").obj?.get("gameApp").text }.getOrDefault(pcGame)
+            pcGame = runCatching { app.api.get("/watch/game").obj?.let { g -> g["gameApp"].text.ifEmpty { g["launching"].text } } }.getOrNull() ?: pcGame
             delay(4000)
         }
     }

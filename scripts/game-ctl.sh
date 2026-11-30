@@ -3,7 +3,7 @@
 #   running        prints the program name of a game running now (exit 0), or nothing (exit 1): any game counts
 #   has <game>     exit 0 when that game (steam:<appid> | nexus) has a process running
 #   pids <game>    the process ids of that game's Windows side, one per line
-#   stop <game>    ends that game only: <game> is steam:<appid> (every process Steam started for that app: the
+#   stop <game> [token]  ends that game only (and cancels the launch with that token): <game> is steam:<appid> (every process Steam started for that app: the
 #                  SteamAppId in its environment) or nexus (the games under Nexus's games folder). Cancels
 #                  a game still starting to appear (as long as a launch claim lasts, 150 s), asks it to close (TERM), and after 15 s makes it (KILL), each time
 #                  only processes that are still that game. Steam and the Nexus launcher stay. Prints what was ended.
@@ -51,6 +51,20 @@ case ${1:-} in
     [ -n "$first" ] || exit 1
     printf '%s\n' "${first#* }"
     ;;
+  mark-up)
+    # The claimed game is up: the claim stays (a quit can still cancel that launch until it ends) but says so, and no
+    # longer counts as a launch still starting.
+    claim=$RUN/opencode-watch/game-launching
+    exec 9>"$RUN/opencode-watch/game-launch.lock"
+    if flock -w 5 9 && [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "${2:-}" ] && [ -z "$(sed -n 3p "$claim")" ]; then
+      { sed -n 1,2p "$claim"; echo up; } > "$claim.new" && touch -r "$claim" "$claim.new" && mv "$claim.new" "$claim"
+    fi
+    ;;
+  token)
+    # The token of the launch claim for <name> while it is fresh (for a quit to cancel exactly that launch).
+    claim=$RUN/opencode-watch/game-launching
+    [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "${2:-}" ] && [ $(( $(date +%s) - $(stat -c %Y "$claim") )) -lt 150 ] && sed -n 2p "$claim"
+    ;;
   pids)
     case ${2:-} in steam:[0-9]*|nexus) of_game "$2" | cut -d' ' -f1 ;; *) exit 2 ;; esac
     ;;
@@ -64,10 +78,10 @@ case ${1:-} in
     lock=$RUN/opencode-watch/game-launch.lock
     # The launch still starting, if any: its token. A quit cancels it: every process of this game that appears is
     # ended, for as long as that launch can still produce one (its claim's 150 s), so it can never start after.
-    token=""; until=$(date +%s)
-    if [ -f "$claim" ]; then
-      age=$(( $(date +%s) - $(stat -c %Y "$claim") ))
-      if [ "$age" -lt 150 ]; then token=$(sed -n 2p "$claim"); until=$(( $(date +%s) + 150 - age )); fi
+    # Only the launch this quit was confirmed for (its token, given by the gateway): never a later one.
+    token=${3:-}; until=$(date +%s)
+    if [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" = "$token" ]; then
+      until=$(( $(stat -c %Y "$claim") + 150 ))
     fi
     end_them() {
       local list
