@@ -80,6 +80,15 @@ kill "$launcher"; "$home/fake/xodus-nexus.bin" 300 & pids+=($!); fresh=${pids[-1
 check "stuck launcher gone, a new one open, no read between: nothing owed" "$(field phase) $(/usr/bin/python3 -I "$here/game-state.py" owed)" "ended "
 check "…and no process is owed a close (the new one is never targeted)" "$(/usr/bin/python3 -I "$here/game-state.py" owed-pids)" ""
 kill "$fresh"
+# An old debt not yet settled, a newer Nexus running a game, and a quit that has to force that game's preparing step:
+# the newer launcher is closed for this quit's own reason (the old debt alone never targets it).
+"$home/fake/xodus-nexus.bin" 300 & pids+=($!); old_l=${pids[-1]}
+set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher "$(pid_id $old_l)"
+kill "$old_l"; "$home/fake/xodus-nexus.bin" 300 & pids+=($!); new_l=${pids[-1]}
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 xodus-cli          # preparing only: its quit forces the chain
+"$here/game-ctl.sh" stop nexus:Race-Game "Race Game" - >/dev/null
+kill -0 "$new_l" 2>/dev/null; check "a quit forcing the newer launcher's run closes that launcher" "$?" "1"
+check "…and nothing is owed afterwards" "$(/usr/bin/python3 -I "$here/game-state.py" owed)" ""
 # A launcher failure on display with the game already gone ends once the launcher goes.
 "$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
 set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher "$(pid_id $launcher)"; get >/dev/null; sleep 5.2

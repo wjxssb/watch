@@ -120,7 +120,7 @@ case ${1:-} in
     # (the next launch starts it again). Only for a Nexus game; Steam is never closed.
     forced_chain=""; graced=" "; rounds=0
     owed_close=""; stuck_ids=""
-    case $want in nexus*) [ "$owed" = launcher ] && { forced_chain=1; owed_close=1; } ;; esac
+    case $want in nexus*) [ "$owed" = launcher ] && owed_close=1 ;; esac
     # The game's own programs not yet ended the graceful way (a bootstrap .exe may start the game's .exe after it got
     # its TERM: that one gets its own), while rounds are left (3 at most: the quit stays bounded).
     # Gone for good: a second empty scan 3 s after the first (a program handed over late is seen, not missed).
@@ -129,14 +129,15 @@ case ${1:-} in
     # 0: closed or nothing to close; 1: still there, or could not be checked.
     close_nexus_if_forced() {
       case $want in nexus*) ;; *) return 0 ;; esac
-      [ -n "$forced_chain" ] || return 0
+      [ -n "$forced_chain" ] || [ -n "$owed_close" ] || return 0
       # The launcher itself only: a process whose program (its first word) is …/xodus-nexus.bin.
       local pat=${OCW_NEXUS_LAUNCHER_PATTERN:-'^[^ ]*/xodus-nexus\.bin( |$)'}     # (the tests give their own stand-in's)
-      # This quit's own forced run: the launcher running it (any now). A retry of an owed close: only those very
-      # stuck processes, never a launcher opened since.
-      local targets
-      if [ -n "$owed_close" ]; then targets=$(/usr/bin/python3 -I "$HERE/game-state.py" owed-pids 2>/dev/null)
-      else targets=$(pgrep -u "$(id -u)" -f "$pat" | tr '\n' ' '); fi
+      # Two reasons, each with its own targets: an earlier quit's owed close (only those very stuck processes, never a
+      # launcher opened since), and this quit's own forced run (the launcher running now).
+      local targets=""
+      [ -n "$owed_close" ] && targets="$targets $(/usr/bin/python3 -I "$HERE/game-state.py" owed-pids 2>/dev/null)"
+      [ -n "$forced_chain" ] && targets="$targets $(pgrep -u "$(id -u)" -f "$pat" | tr '\n' ' ')"
+      targets=$(printf '%s\n' $targets | sort -u | tr '\n' ' ')
       [ -n "${targets// /}" ] || return 0
       kill -TERM $targets 2>/dev/null
       for _ in $(seq 20); do alive=""; for p in $targets; do kill -0 "$p" 2>/dev/null && alive=1; done; [ -z "$alive" ] && return 0; sleep 0.5; done
@@ -205,7 +206,7 @@ case ${1:-} in
     done
     launcher_stuck=""
     if close_nexus_if_forced; then
-      [ -n "$forced_chain" ] && /usr/bin/python3 -I "$HERE/game-state.py" paid >/dev/null 2>&1
+      [ -n "$owed_close" ] && /usr/bin/python3 -I "$HERE/game-state.py" paid >/dev/null 2>&1
     else
       out=2; launcher_stuck=1      # a launcher still stuck: the next launch would be refused
     fi
