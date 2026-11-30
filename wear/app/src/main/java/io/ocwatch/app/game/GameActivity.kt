@@ -253,14 +253,29 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 // Three reads in a row without the record's answer: the game's state on the PC is said to be unknown.
                 if (now == null) { pcMissed++; if (pcMissed >= 3) pcUnsure = true; continue }
                 pcMissed = 0; pcUnsure = false
-                if (stopped) continue
                 // Following a launch whose message was taken back: uncovered once the game runs.
                 if (following && starting && pcSays.isEmpty() && now.app == appName && now.phase == "running") { following = false; starting = false; seenRunning = true; continue }
                 // A message is shown, and the PC has moved on since (this game preparing or running again: a launch that
                 // stalled and then started, a game started again): the message goes and the screen follows the PC.
+                val newer = now.epoch != saidEpoch || now.seq > saidSeq
+                // The stream is gone (the result screen): a result shown follows each newer step of the record, said as
+                // it is now (重连 goes back to a game running again).
+                if (stopped && pcSays.isNotEmpty()) {
+                    val mine = now.app == appName
+                    val nowSays = when {
+                        mine && now.phase == "running" -> "$appName 又在电脑上运行了"
+                        mine && now.phase == "preparing" -> "启动器正在准备 $appName"
+                        mine && now.phase == "ended" -> "$appName 已在电脑上关掉了"
+                        !mine && now.phase in listOf("running", "preparing") -> "电脑上开着的是 ${now.app}"
+                        else -> null
+                    }
+                    if (newer && nowSays != null && nowSays != pcSays) say(nowSays)
+                    continue
+                }
                 if (pcSays.isNotEmpty()) {
-                    if (now.app == appName && now.phase in listOf("preparing", "running") && (now.epoch != saidEpoch || now.seq > saidSeq) && !stopped) {
-                        pcSays = ""; seenRunning = true
+                    if (now.app == appName && now.phase in listOf("preparing", "running") && newer) {
+                        seenRunning = true
+                        pcSays = ""
                         if (now.phase == "running") starting = false else { startNote = "启动器正在准备 $appName"; starting = true; following = true }
                     }
                     continue
@@ -271,7 +286,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 if (app == appName && !launcherOnly && phase in listOf("running", "preparing", "quitting", "quit_failed")) { seenRunning = true; continue }
                 val over = launcherOnly || (app == appName && phase == "ended") || (app != appName && phase in listOf("running", "preparing"))
                 // (Looked at again after the answer: a reason said meanwhile, or a stop, wins.)
-                if (seenRunning && over && pcSays.isEmpty() && !stopped) {
+                if (seenRunning && over && pcSays.isEmpty()) {
                     seenRunning = false
                     say(if (launcherOnly) now.why.ifEmpty { "$appName 已在电脑上关掉了" } else "$appName 已在电脑上关掉了")
                     starting = true

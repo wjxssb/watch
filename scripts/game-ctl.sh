@@ -25,7 +25,7 @@ of_game() { /usr/bin/python3 -I "$HERE/game-procs.py" of "$1"; }
 # A process as "pid:start" ("" when gone); those of a list still that very process; a signal to each of those only.
 proc_id() { local s; s=$(awk '{sub(/.*\) /,""); print $20}' "/proc/$1/stat" 2>/dev/null) && [ -n "$s" ] && echo "$1:$s"; }
 alive_ids() { local i; for i in "$@"; do [ "$(proc_id "${i%%:*}")" = "$i" ] && printf '%s ' "$i"; done; }
-signal_ids() { local sig=$1 i; shift; for i in $(alive_ids "$@"); do kill "-$sig" "${i%%:*}" 2>/dev/null; done; }
+signal_ids() { local sig=$1; shift; /usr/bin/python3 -I "$HERE/game-state.py" signal "$sig" "$@" >/dev/null 2>&1; }
 
 case ${1:-} in
   running)
@@ -78,14 +78,16 @@ case ${1:-} in
     lock=$RUN/opencode-watch/game-launch.lock
     mkdir -p "$RUN/opencode-watch"
     # Not the run the wearer confirmed (it ended, and the game was started again): nothing is written, nothing ends.
-    if [ -n "$run_gen" ] && ! /usr/bin/python3 -I "$HERE/game-state.py" is-run "$run_epoch" "$run_gen" "$name" 2>/dev/null; then
-      exit 0
+    # Bound to that run's launcher processes ("pid:start": Steam's reaper, Nexus's xodus-cli run) from the very scan the
+    # run was checked on: before every signal, a game whose run processes are all others is a new run (closed and opened
+    # again on the PC meanwhile), never this quit's to end. (Without a run named, as on the PC: those running now.)
+    bound=""; other_run=""
+    if [ -n "$run_gen" ]; then
+      bound=$(/usr/bin/python3 -I "$HERE/game-state.py" is-run "$run_epoch" "$run_gen" "$name" 2>/dev/null); rc=$?
+      [ $rc -eq 1 ] && exit 0
+    elif [ -n "$name" ]; then
+      bound=$(/usr/bin/python3 -I "$HERE/game-state.py" run-ids "$name" 2>/dev/null)
     fi
-    # That run's launcher processes ("pid:start": Steam's reaper, Nexus's xodus-cli run), seen just now with the run
-    # checked: before every signal, a game whose run processes are all others is a new run (closed and opened again on
-    # the PC meanwhile), never this quit's to end.
-    bound=""; [ -n "$name" ] && bound=$(/usr/bin/python3 -I "$HERE/game-state.py" run-ids "$name" 2>/dev/null)
-    other_run=""
     # Seen as closing from the moment it is asked, also while it waits for another quit to finish (the watch judges a
     # quit only once its mark is gone, and reads its outcome then).
     # A live mark of a quit already at work is left to it (its own outcome is judged on it); one game runs at a time,
@@ -119,7 +121,8 @@ case ${1:-} in
     exec 9>"$lock"; flock -w 5 9 || exit 4
     # The run the wearer confirmed is still the record's (checked under the launch lock, so no launch slips between):
     # a stop that arrives after that run ended and the game was started again ends nothing.
-    if [ -n "$run_gen" ] && ! /usr/bin/python3 -I "$HERE/game-state.py" is-run "$run_epoch" "$run_gen" "$name" 2>/dev/null; then
+    rc=0; [ -n "$run_gen" ] && { /usr/bin/python3 -I "$HERE/game-state.py" is-run "$run_epoch" "$run_gen" "$name" >/dev/null 2>&1; rc=$?; }
+    if [ $rc -eq 1 ]; then
       # (A new run began in the moment since the first check: this quit steps back; its mark goes, and the record is
       # brought back in line with what runs by the reconciler.)
       [ "$(sed -n 3p "$cancel" 2>/dev/null)" = "$$" ] && rm -f "$cancel"
@@ -189,15 +192,24 @@ case ${1:-} in
     # A scan that failed (exit 3) is never "nothing left": what it found is still ended, and the wait goes on.
     # Whether the game now runs as another run than the one bound (its run processes all different); the bound set
     # grows with run processes seen beside one of it. Once another run is seen, this quit ends nothing more.
+    # A quit bound to no run process (its game had none when confirmed: a launch not yet handed over, or a game with
+    # no launcher process): run processes appearing later are taken as its own only while it cancels that launch (its
+    # token); otherwise they are a run begun since, not this quit's.
     is_other_run() {
       [ -n "$other_run" ] && return 0
-      [ -n "$bound" ] || return 1
       local now i
       now=$(/usr/bin/python3 -I "$HERE/game-state.py" run-ids "$name" 2>/dev/null) || return 1
       [ -n "$now" ] || return 1
+      if [ -z "${bound// /}" ]; then
+        [ -n "$token" ] && { bound=$now; return 1; }
+        other_run=1; return 0
+      fi
       for i in $now; do case " $bound " in *" $i "*) bound="$bound $now"; return 1 ;; esac; done
       other_run=1; return 0
     }
+    # Signals by process identity: "pid name" lines in, each as "pid:start" right away, signalled through a pidfd only
+    # while still that very process (a pid reused meanwhile is never signalled).
+    sig_list() { local sig=$1; /usr/bin/python3 -I "$HERE/game-state.py" signal "$sig" $(cut -d' ' -f1 | while read -r p; do proc_id "$p"; done) >/dev/null 2>&1; }
     end_them() {
       local list rc own
       is_other_run && return 0
@@ -208,7 +220,7 @@ case ${1:-} in
       if [ -n "$own" ]; then
         rounds=$(( rounds + 1 )); graced="$graced$(printf '%s ' $own)"
         is_other_run && return 0
-        printf '%s\n' "$own" | xargs -r kill -TERM 2>/dev/null
+        printf '%s\n' "$own" | sig_list TERM
         for _ in $(seq 20); do          # its own programs gone (10 s at most; a new one started meanwhile: its turn next) …
           sleep 0.5
           left=$(of_game "$want") && [ -z "$(printf '%s\n' "$left" | own_programs)" ] && break
@@ -225,7 +237,7 @@ case ${1:-} in
       if [ -n "$(printf '%s\n' "$list" | new_own)" ]; then end_them; return $?; fi
       is_other_run && return 0
       printf '%s\n' "$list" | grep -qE ' (xodus-cli|reaper)$' && forced_chain=1
-      printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -TERM 2>/dev/null
+      printf '%s\n' "$list" | sig_list TERM
       # 5 s to close by itself (Wine's own helpers never answer TERM; a quit waited 15 s on them, 2026-11-30).
       for _ in $(seq 10); do
         sleep 0.5
@@ -236,7 +248,7 @@ case ${1:-} in
       if [ -n "$(printf '%s\n' "$list" | new_own)" ]; then end_them; return $?; fi
       is_other_run && return 0
       printf '%s\n' "$list" | grep -qE ' (xodus-cli|reaper)$' && forced_chain=1
-      printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -KILL 2>/dev/null     # still that game: made to close
+      printf '%s\n' "$list" | sig_list KILL     # still that game: made to close
       # Done only on a scan that worked and found nothing left (a failed scan or a survivor: not done).
       for _ in 1 2 3 4 5 6; do sleep 0.5; left=$(of_game "$want") && [ -z "$left" ] && return 0; done
       return 2
@@ -299,7 +311,8 @@ case ${1:-} in
       printf '%s\n%s\n' "${name:-$want}" "$(date +%s)" > "$RUN/opencode-watch/game-quit-failed"
       notify-send -a opencode-watch "游戏没能完全关掉" "${name:-$want}：请在电脑上关掉它" 2>/dev/null
       if [ -n "$launch_pending" ]; then
-        state quit_failed "${name:-$want}" pc "启动还没停下（显卡切换还在进行）：请在电脑上看一下 ${name:-$want}"
+        # Said as uncertain for as long as that worker lives (cause "launch": the record keeps it while it does).
+        state quit_failed "${name:-$want}" pc "启动还没停下（显卡切换还在进行）：请在电脑上看一下 ${name:-$want}" launch
       elif [ -n "$launcher_stuck" ]; then
         state quit_failed "${name:-$want}" pc "Nexus 启动器卡住了：请在电脑上关掉 Nexus（和游戏，如果还开着）" launcher "$stuck_ids"
       else
@@ -310,7 +323,15 @@ case ${1:-} in
     fi
     exec 9>"$lock"
     if flock -w 5 9; then
-      if [ -n "$token" ] && [ "$(sed -n 2p "$claim" 2>/dev/null)" = "$token" ]; then rm -f "$claim"; fi
+      if [ -n "$token" ] && [ "$(sed -n 2p "$claim" 2>/dev/null)" = "$token" ]; then
+        if [ -n "$launch_pending" ]; then
+          # Kept, marked cancelled, while its worker lives: no new launch replaces it, the launch itself never starts
+          # at its last check (its token is no longer its own), and the record tells its worker by it.
+          { sed -n 1p "$claim"; echo "cancelled-$token"; sed -n 3,5p "$claim"; } > "$claim.new" && mv "$claim.new" "$claim"
+        else
+          rm -f "$claim"
+        fi
+      fi
       [ "$(sed -n 3p "$cancel" 2>/dev/null)" = "$$" ] && rm -f "$cancel"
     fi
     exec 9>&-

@@ -58,8 +58,16 @@ fi
 if [ -f "$RES" ] && [ "$(sed -n 3p "$RES")" = up ]; then
   running_game >/dev/null; [ $? -eq 1 ] && rm -f "$RES"     # only when the scan worked and found none (3: not known)
 fi
-if [ -f "$RES" ] && [ "$(age_of "$RES" 4)" -lt 150 ]; then
+# A claim's worker (line 5, "pid:start") still that very process: its launch can still start its game, whatever the
+# claim's age (a GPU switch can take minutes), so the claim still holds the PC.
+claim_worker_alive() {
+  local w s; w=$(sed -n 5p "$RES" 2>/dev/null); case $w in [0-9]*:[0-9]*) ;; *) return 1 ;; esac
+  s=$(awk '{sub(/.*\) /,""); print $20}' "/proc/${w%%:*}/stat" 2>/dev/null); [ "${w%%:*}:$s" = "$w" ]
+}
+if [ -f "$RES" ] && { [ "$(age_of "$RES" 4)" -lt 150 ] || claim_worker_alive; }; then
   was=$(head -n 1 "$RES" | head -c 200)
+  # A launch a quit could not stop yet (its claim marked cancelled): nothing starts until it is over.
+  case $(sed -n 2p "$RES") in cancelled-*) refuse "$was 的启动还没停下：稍后再开 $name" ;; esac
   # Any launch still starting holds the PC, the same game's too (its launcher is not run twice; Sunshine runs this
   # detached, so the stream itself goes on and shows the game coming up).
   if [ "$was" != "$name" ]; then refuse "$was 还在启动：等它开起来（或关掉它）再开 $name"; fi
@@ -90,7 +98,7 @@ if [ "$how" = nexus ] && [ "$(/usr/bin/python3 -I "$(dirname "$0")/game-state.py
   # As "pid:start": every signal only to a process that is still that very one (a pid reused meanwhile is not).
   stuck=$(/usr/bin/python3 -I "$(dirname "$0")/game-state.py" owed-ids 2>/dev/null)
   alive_ids() { local i s; for i in "$@"; do s=$(awk '{sub(/.*\) /,""); print $20}' "/proc/${i%%:*}/stat" 2>/dev/null); [ "${i%%:*}:$s" = "$i" ] && printf '%s ' "$i"; done; }
-  signal_ids() { local sig=$1 i; shift; for i in $(alive_ids "$@"); do kill "-$sig" "${i%%:*}" 2>/dev/null; done; }
+  signal_ids() { local sig=$1; shift; /usr/bin/python3 -I "$(dirname "$0")/game-state.py" signal "$sig" "$@" >/dev/null 2>&1; }
   if [ -n "${stuck// /}" ]; then
     signal_ids TERM $stuck
     for _ in $(seq 20); do [ -z "$(alive_ids $stuck)" ] && break; sleep 0.5; done

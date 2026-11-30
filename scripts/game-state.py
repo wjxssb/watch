@@ -290,6 +290,8 @@ def reconcile(st, seen):
         return False
     # A quit whose game is gone but whose stuck Nexus launcher could not be closed: said until that launcher is gone
     # (the next launch would be refused by it), then ended.
+    if phase == 'quit_failed' and st.get('cause') == 'launch' and launch_worker_alive(app):
+        return True                  # a launch that could not be stopped yet: uncertain while its worker can still start it
     if phase == 'quit_failed' and st.get('cause') == 'launcher':
         # The game is gone (had anything of it run, the branches above kept it). Said while the stuck launcher is still
         # owed a close; once that is settled (a launcher running now is a new one), ended.
@@ -341,8 +343,15 @@ def main(argv):
     if argv[:1] == ['is-run'] and len(argv) == 4:
         # Exit 0 when the record is on that run: epoch, gen, game; the record first brought in line with what runs now
         # (a game closed and opened again on the PC since the last look is a new run, never the one asked about).
-        st = refresh()[0]
-        return 0 if st.get('epoch') == argv[1] and str(st.get('gen', 0)) == argv[2] and st.get('app') == argv[3] else 1
+        # Printed: that run's launcher processes from the very scan it was judged on (a quit binds itself to them; a
+        # separate later scan could already see a newer run). Exit 3: what runs could not be told (nothing is bound).
+        st, known, seen = refresh()
+        if not (st.get('epoch') == argv[1] and str(st.get('gen', 0)) == argv[2] and st.get('app') == argv[3]):
+            return 1
+        if seen is None or not known:
+            return 3
+        sys.stdout.write(' '.join(sorted(seen[5].get(argv[3]) or ())))
+        return 0
     if argv == ['gen']:
         # Which run of which game the record is on: "<gen> <app>".
         st = load()
@@ -368,6 +377,28 @@ def main(argv):
             st.pop('run_ids', None)
             event(st, 'running', argv[1][:200], 'pc', '又开了一局', new_run=True)
             save(st)
+        return 0
+    if argv[:1] == ['signal'] and len(argv) >= 2 and argv[1] in ('TERM', 'KILL'):
+        # Signals each "pid:start" only while it is still that very process: a pidfd taken first, then its start time
+        # checked (the pidfd cannot come to mean another process), then the signal through it. Prints those signalled.
+        import signal as sg
+        sent = []
+        for i in argv[2:]:
+            if not PROC_ID.fullmatch(i):
+                continue
+            try:
+                fd = os.pidfd_open(int(i.split(':')[0]))
+            except OSError:
+                continue
+            try:
+                if proc_id(i.split(':')[0]) == i:
+                    sg.pidfd_send_signal(fd, getattr(sg, 'SIG' + argv[1]))
+                    sent.append(i)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+        sys.stdout.write(' '.join(sent))
         return 0
     if argv == ['owed-ids']:
         # The stuck launcher processes still owed a close, as "pid:start" (signalled only while still those processes).

@@ -194,6 +194,12 @@ OCW_NEXUS_LAUNCHER_PATTERN="^$home/never( |\$)" "$here/game-ctl.sh" stop nexus:R
 t1=$(cut -d. -f1 /proc/uptime)
 kill -0 "$worker" 2>/dev/null; check "a stalled launch's worker is waited for, never killed" "$? $(( t1 - t0 >= 3 ))" "1 1"
 check "…the claim goes, and the quit is over only after it" "$([ -f "$home/run/opencode-watch/game-launching" ]; echo $?) $(field phase)" "1 ended"
+# Signals go by process identity: a "pid:start" whose start time is not that process's is never signalled.
+sleep 300 & victim=$!; pids+=($victim)
+/usr/bin/python3 -I "$here/game-state.py" signal TERM "$victim:1" >/dev/null; sleep 0.2
+kill -0 "$victim" 2>/dev/null; check "signal: a pid now another process (start time differs) is left alone" "$?" "0"
+vid=$(pid_id $victim)
+check "signal: that very process is signalled" "$(/usr/bin/python3 -I "$here/game-state.py" signal TERM "$vid")" "$vid"
 # A real quit through game-ctl.sh: quitting, then ended (written before its mark goes).
 set_ launching "Race Game" watch "手表点了 Race Game"
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-2\race.exe'
