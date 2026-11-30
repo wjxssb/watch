@@ -27,6 +27,9 @@ class SessionRowTest {
         assertEquals(Ic.Sliders, topicIcon("UI polish"))
         assertEquals(Ic.Book, topicIcon("M116C 期中考试速查表优化"))
         assertEquals(Ic.Branch, topicIcon("处理Git问题"))
+        assertEquals(Ic.Branch, topicIcon("处理PR问题"))
+        assertEquals(Ic.File, topicIcon("整理docs目录"))
+        assertEquals(null, topicIcon("Project print"))
         assertEquals(Ic.Wrench, topicIcon("修一个bug"))
     }
 

@@ -64,6 +64,16 @@ import kotlinx.serialization.json.buildJsonObject
 enum class GameQuality(val label: String, val width: Int, val height: Int, val kbps: Int) {
     Smooth("流畅", 640, 360, 3500),
     Sharp("清晰", 960, 540, 6000),
+    // The user, 2026-11-30: GTA V and Forza at 1920x1080, to see the details (the desktop already streams at that size).
+    Full("1080P", 1920, 1080, 15000);
+
+    companion object {
+        /** The chosen quality; 1080P unless another was picked (a new key: everyone moved to 1080P once). */
+        fun saved(ctx: Context): GameQuality =
+            entries.getOrElse(ctx.getSharedPreferences("ocw-game", Context.MODE_PRIVATE).getInt(KEY, Full.ordinal)) { Full }
+        fun save(ctx: Context, q: GameQuality) = ctx.getSharedPreferences("ocw-game", Context.MODE_PRIVATE).edit().putInt(KEY, q.ordinal).apply()
+        private const val KEY = "quality2"
+    }
 }
 
 /**
@@ -191,7 +201,7 @@ fun AppsScreen(sessionId: String) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val pins = remember { AppPins(ctx) }
-    val quality = remember { ctx.getSharedPreferences("ocw-game", Context.MODE_PRIVATE).getInt("quality", 0).let { GameQuality.entries.getOrElse(it) { GameQuality.Smooth } } }
+    val quality = remember { GameQuality.saved(ctx) }
     var armed by remember { mutableStateOf<Int?>(null) }
     var launching by remember { mutableStateOf<Job?>(null) }
     // The relay to the PC lives while this list is open (and while a stream it started runs).
@@ -326,7 +336,7 @@ fun AppsEditScreen(sessionId: String) {
     val pins = remember { AppPins(ctx) }
     var filter by remember { mutableStateOf("") }
     val search = rememberTextInput { filter = it }
-    var quality by remember { mutableStateOf(ctx.getSharedPreferences("ocw-game", Context.MODE_PRIVATE).getInt("quality", 0)) }
+    var quality by remember { mutableStateOf(GameQuality.saved(ctx).ordinal) }
     Loaded("appsEdit", "选择应用", load = { desktopApps(app) }) { all, _ ->
         val keys = allKeys(all)
         fun match(name: String) = filter.isEmpty() || name.contains(filter, true)
@@ -348,7 +358,7 @@ fun AppsEditScreen(sessionId: String) {
                 val (a, icon, _) = apps[i]
                 PickRow(a["name"].text, icon, null, pins.pinned(appKey(a), a["name"].text), morph(lc.spec)) { on -> pins.set(appKey(a), a["name"].text, on, keys) }
             }
-            // How games are streamed: smooth (lower latency, less data) or sharp.
+            // How games are streamed: smooth (lower latency, less data), sharp, or 1080P (the default: every detail).
             if (GameHub.games.isNotEmpty()) item {
                 Row(morph(lc.spec).fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     Icon(Ic.Gamepad, "游戏画质", Modifier.size(16.dp), tint = T.c.muted)
@@ -356,8 +366,8 @@ fun AppsEditScreen(sessionId: String) {
                         val on = q.ordinal == quality
                         Box(Modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(14.dp)).background(if (on) T.c.accent else T.c.surface)
                             .focusRing(RoundedCornerShape(14.dp))
-                            .combinedClickable(onClick = { quality = q.ordinal; ctx.getSharedPreferences("ocw-game", Context.MODE_PRIVATE).edit().putInt("quality", q.ordinal).apply() })
-                            .padding(horizontal = 12.dp, vertical = 6.dp)) {
+                            .combinedClickable(onClick = { quality = q.ordinal; GameQuality.save(ctx, q) })
+                            .padding(horizontal = 9.dp, vertical = 6.dp)) {
                             Text(q.label, style = T.t.small, color = if (on) T.c.onAccent else T.c.muted)
                         }
                     }
