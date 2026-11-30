@@ -55,7 +55,8 @@ def main(ident):
             name = Path(f'/proc/{p}/cmdline').read_bytes().split(b'\0')[0].decode('utf-8', 'replace').replace('\\', '/').rsplit('/', 1)[-1]
         except OSError:
             continue
-        if not LAUNCHERS.search(name) and not WINE.fullmatch(name):
+        # Only the game's own program (a Windows .exe that is not a launcher or Wine's): never a launch-chain helper.
+        if name.lower().endswith('.exe') and not LAUNCHERS.search(name) and not WINE.fullmatch(name):
             pids.add(int(p))
     if not pids:
         return 1
