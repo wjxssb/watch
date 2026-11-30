@@ -342,7 +342,18 @@ export class Live {
     } catch {}
   }
 
+  /**
+   * agent-screens' card hosts copy pixels only while someone looks at the card (its card_watch.py): this stream grabs
+   * the card's window itself, so the feed is told while it runs (every 2 s; at its start too). Never waits on it.
+   */
+  private lastWatching = 0
+  private sayWatching() {
+    this.lastWatching = Date.now()
+    void feedCall({ op: "watching", card: this.cardId }, 3000).catch(() => {})
+  }
+
   private tick() {
+    if (this.video && !this.ended && Date.now() - this.lastWatching >= 2000) this.sayWatching()
     if (Date.now() - this.heard > SILENT_MS) return this.end(4001, "watch silent")
     const backlog = this.ws.getBufferedAmount()
     if (backlog > BACKLOG_CLOSE) return this.end(1013, "watch not reading")
@@ -413,6 +424,7 @@ export class Live {
   }
 
   private startVideo() {
+    if (this.want && this.card && !this.ended) this.sayWatching()      // the host draws the window as it is now
     const want = this.want
     const card = this.card
     if (!want || !card || this.ended) return
