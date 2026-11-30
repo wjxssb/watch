@@ -45,8 +45,12 @@ export OCW_NEXUS_LAUNCHER_PATTERN="^$home/fake/xodus-nexus\\.bin( |\$)"
 set_ quit_failed "Race Game" pc "游戏关了，但 Nexus 启动器卡住了：请在电脑上关掉 Nexus" launcher
 get >/dev/null; sleep 5.2
 check "a stuck launcher's failure stays while it runs" "$(field phase)" "quit_failed"
+check "…and a retry is told it still owes closing the launcher" "$(/usr/bin/python3 -I "$here/game-state.py" cause "Race Game")" "launcher"
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-4\race.exe'; r4=${pids[-1]}
 kill "$launcher"; sleep 0.3
-check "…and ends once the launcher is gone" "$(field phase why)" "ended Nexus 启动器已经关掉了"
+check "launcher gone but the game still up: still failed" "$(field phase)" "quit_failed"
+kill "$r4"; sleep 0.3; get >/dev/null; sleep 5.2
+check "…and ends once both are gone" "$(field phase why)" "ended Nexus 启动器已经关掉了"
 unset OCW_NEXUS_LAUNCHER_PATTERN
 set_ refused "City Game" pc "电脑上还开着 X：先关掉它"
 check "a refusal is kept with its reason" "$(field phase why)" "refused 电脑上还开着 X：先关掉它"

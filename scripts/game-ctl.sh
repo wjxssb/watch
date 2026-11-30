@@ -116,6 +116,8 @@ case ${1:-} in
     # cleanup" and refuses every new launch until it starts afresh (2026-11-30), so the Nexus launcher is closed too
     # (the next launch starts it again). Only for a Nexus game; Steam is never closed.
     forced_chain=""; graced=" "; rounds=0
+    # A retry of a quit that left the Nexus launcher stuck: closing that launcher is still owed.
+    [ "$(/usr/bin/python3 -I "$HERE/game-state.py" cause "${name:-$want}" 2>/dev/null)" = launcher ] && forced_chain=1
     # The game's own programs not yet ended the graceful way (a bootstrap .exe may start the game's .exe after it got
     # its TERM: that one gets its own), while rounds are left (3 at most: the quit stays bounded).
     # Gone for good: a second empty scan 3 s after the first (a program handed over late is seen, not missed).
@@ -198,8 +200,8 @@ case ${1:-} in
     if [ $out -eq 2 ]; then
       printf '%s\n%s\n' "${name:-$want}" "$(date +%s)" > "$RUN/opencode-watch/game-quit-failed"
       notify-send -a opencode-watch "游戏没能完全关掉" "${name:-$want}：请在电脑上关掉它" 2>/dev/null
-      if [ -n "$launcher_stuck" ] && [ -z "$(of_game "$want")" ]; then
-        state quit_failed "${name:-$want}" pc "游戏关了，但 Nexus 启动器卡住了：请在电脑上关掉 Nexus" launcher
+      if [ -n "$launcher_stuck" ]; then
+        state quit_failed "${name:-$want}" pc "Nexus 启动器卡住了：请在电脑上关掉 Nexus（和游戏，如果还开着）" launcher
       else
         state quit_failed "${name:-$want}" pc "没能完全关掉：请在电脑上关掉它"
       fi

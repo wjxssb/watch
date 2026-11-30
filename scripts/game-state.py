@@ -185,7 +185,7 @@ def reconcile(st, seen):
     # A quit whose game is gone but whose stuck Nexus launcher could not be closed: said until that launcher is gone
     # (the next launch would be refused by it), then ended.
     if phase == 'quit_failed' and st.get('cause') == 'launcher':
-        if not launcher:
+        if not launcher:              # (the game is gone too: had anything of it run, the branches above kept it)
             event(st, 'ended', app, 'pc', 'Nexus 启动器已经关掉了')
         return True
     if phase in ('running', 'preparing', 'quitting', 'quit_failed'):
@@ -213,6 +213,11 @@ def main(argv):
             busy = st['phase'] == 'quitting' and argv[1] == 'refused' and quit_alive()
             event(st, argv[1], argv[2][:200], argv[3], argv[4][:300], current=not busy, cause=(argv[5] if len(argv) == 6 else '')[:20])
             save(st)
+        return 0
+    if argv[:1] == ['cause'] and len(argv) == 2:
+        # What a failed quit of <app> still owes (launcher: its stuck Nexus launcher), "" for anything else.
+        st = load()
+        sys.stdout.write((st.get('cause') or '') if st['phase'] == 'quit_failed' and st['app'] == argv[1] else '')
         return 0
     if argv != ['get']:
         sys.stderr.write('usage: game-state.py set <phase> <app> <watch|pc> <why> | get\n')
