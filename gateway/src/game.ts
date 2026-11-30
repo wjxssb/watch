@@ -295,14 +295,13 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     const app = game ? await gameApp() : ""
     // A launch still starting on the PC (game-launch.sh's claim, fresh for 150 s): its game is not up yet.
     let launching = ""
-    // launchRecent: a launch began less than 150 s ago, whether or not a process of it was seen (a launcher may come and
-    // go before the game's own program appears). claimKnown: the claim was read, or is known to be absent.
+    // launchRecent: a launch began less than 150 s ago and its game has not come up yet. claimKnown: the claim was read, or is known to be absent.
     let launchRecent = false, claimKnown = true
     try {
       const claim = join(ALLOW_DIR, "game-launching")
       const lines = readFileSync(claim, "utf8").split("\n")
       const fresh = Date.now() - statSync(claim).mtimeMs < 150_000
-      launchRecent = fresh
+      launchRecent = fresh && lines[2] !== "up"      // a game that came up and is gone again ended: never "still starting"
       // The claimed game is up: the claim is marked so (kept: a quit can still cancel that launch until it ends).
       if (game && app && lines[0] === app && lines[2] !== "up") await run([GAME_CTL, "mark-up", app], 6000)
       else if (lines[2] !== "up" && fresh) launching = lines[0].slice(0, 200)

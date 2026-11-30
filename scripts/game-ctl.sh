@@ -23,9 +23,9 @@ of_game() { /usr/bin/python3 -I "$HERE/game-procs.py" of "$1"; }
 case ${1:-} in
   running)
     # Exit 1 only when the scan worked and found none; a scan that failed is 3 (not known: never "no game").
-    all=$(games) || exit 3
+    all=$(games); scanned=$?
     first=$(printf '%s\n' "$all" | head -n 1)
-    [ -n "$first" ] || exit 1
+    if [ -z "$first" ]; then [ "$scanned" -eq 0 ] && exit 1; exit 3; fi
     printf '%s\n' "${first#* }"
     ;;
   mark-up)
@@ -45,7 +45,12 @@ case ${1:-} in
     case ${2:-} in steam:[0-9]*|nexus|nexus:*) of_game "$2" | cut -d' ' -f1 ;; *) exit 2 ;; esac
     ;;
   has)
-    case ${2:-} in steam:[0-9]*|nexus|nexus:*) [ -n "$(of_game "$2")" ] ;; *) exit 2 ;; esac
+    # 0: running; 1: the scan worked and found none; 3: the scan failed and found none (not known).
+    case ${2:-} in steam:[0-9]*|nexus|nexus:*) ;; *) exit 2 ;; esac
+    found=$(of_game "$2"); scanned=$?
+    [ -n "$found" ] && exit 0
+    [ "$scanned" -eq 0 ] && exit 1
+    exit 3
     ;;
   stop)
     want=${2:-}; name=${3:-}; admitted=${4:--}       # the token of the launch there when the quit was confirmed (- none)

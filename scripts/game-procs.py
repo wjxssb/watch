@@ -40,6 +40,16 @@ def environ_has(pid, entry):
 
 def main(argv):
     out = []
+    try:
+        return scan(argv, out)
+    except OSError:
+        # A process that could not be read (not one that ended): what was found is still printed, then "not known".
+        if out:
+            sys.stdout.write('\n'.join(out) + '\n')
+        return 3
+
+
+def scan(argv, out):
     if argv[:1] == ['games']:
         for pid, base, _ in procs():
             low = base.lower()
