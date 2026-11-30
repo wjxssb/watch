@@ -160,6 +160,10 @@ def reconcile(st, seen):
     up, prep, known, quitting, launcher = seen
     now = time.time()
     phase, app = st['phase'], st['app']
+    # The owed close of a stuck Nexus launcher is settled once no launcher runs (closed on the PC, or by a launch),
+    # whatever game runs or is prepared meanwhile.
+    if st.get('owed') == 'launcher' and not launcher:
+        st.pop('owed', None)
     if quitting:
         return known                 # a quit at work: its worker owns the record until it has written its outcome
     if up:
@@ -181,9 +185,6 @@ def reconcile(st, seen):
             ours = app == prep and phase == 'launching'
             event(st, 'preparing', prep, 'watch' if ours else 'pc', '启动器正在准备')
         return known
-    # The owed close of a stuck Nexus launcher is settled once no launcher runs (closed on the PC, or by a launch).
-    if st.get('owed') == 'launcher' and not launcher:
-        st.pop('owed', None)
     if not known:
         st.pop('gone_since', None)   # not everything could be looked at: no change on a guess, and the absence starts over
         return False

@@ -53,6 +53,13 @@ kill "$launcher"; sleep 0.3
 check "the launcher gone: the game shows as it runs, and nothing is owed any more" "$(field phase) $(/usr/bin/python3 -I "$here/game-state.py" owed)" "running "
 kill "$r4"; sleep 0.3; get >/dev/null; sleep 5.2
 check "…and ends once it is gone too" "$(field phase why)" "ended 在电脑上关掉了"
+# The debt settles while a game is being prepared too.
+"$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
+set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 xodus-cli; p5=${pids[-1]}
+kill "$launcher"; sleep 0.3
+check "the launcher gone while its game is prepared: nothing owed (the failure stays shown while that game runs)" "$(field phase) $(/usr/bin/python3 -I "$here/game-state.py" owed)" "quit_failed "
+kill "$p5"; sleep 0.3; get >/dev/null; sleep 5.2; get >/dev/null
 # A launcher failure on display with the game already gone ends once the launcher goes.
 "$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
 set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher; get >/dev/null; sleep 5.2
