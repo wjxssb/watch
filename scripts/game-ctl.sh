@@ -12,6 +12,8 @@
 set -u
 HELPERS='xalia.exe|services.exe|winedevice.exe|plugplay.exe|explorer.exe|rpcss.exe|svchost.exe|tabtip.exe|conhost.exe|steam.exe|start.exe|wineboot.exe|winemenubuilder.exe|steamwebhelper.exe|steamservice.exe|rundll32.exe|cmd.exe'
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+# Seconds since boot (the uptime clock: never set back, unlike the wall clock): deadlines use it.
+up() { cut -d' ' -f1 /proc/uptime | cut -d. -f1; }
 
 HERE=$(dirname "$(readlink -f "$0")")
 # The process scan itself (game-procs.py: one process; the shell loop forked programs per process, 0.4-0.6 s a call).
@@ -42,7 +44,7 @@ case ${1:-} in
     claim=$RUN/opencode-watch/game-launching
     exec 9>"$RUN/opencode-watch/game-launch.lock"
     if flock -w 5 9 && [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "${2:-}" ] && [ -z "$(sed -n 3p "$claim")" ]; then
-      { sed -n 1,2p "$claim"; echo up; } > "$claim.new" && touch -r "$claim" "$claim.new" && mv "$claim.new" "$claim"
+      { sed -n 1,2p "$claim"; echo up; sed -n 4p "$claim"; } > "$claim.new" && touch -r "$claim" "$claim.new" && mv "$claim.new" "$claim"
     fi
     ;;
   token)
@@ -65,11 +67,16 @@ case ${1:-} in
     ;;
   stop)
     want=${2:-}; name=${3:-}; admitted=${4:--}       # the token of the launch there when the quit was confirmed (- none)
+    run_epoch=${5:-}; run_gen=${6:-}                 # the run the wearer confirmed (the game record's epoch and gen)
     case $want in steam:[0-9]*|nexus|nexus:*) ;; *) echo "game-ctl.sh stop steam:<appid>|nexus [name]" >&2; exit 2 ;; esac
     claim=$RUN/opencode-watch/game-launching
     cancel=$RUN/opencode-watch/game-cancelling
     lock=$RUN/opencode-watch/game-launch.lock
     mkdir -p "$RUN/opencode-watch"
+    # Not the run the wearer confirmed (it ended, and the game was started again): nothing is written, nothing ends.
+    if [ -n "$run_gen" ] && ! /usr/bin/python3 -I "$HERE/game-state.py" is-run "$run_epoch" "$run_gen" "$name" 2>/dev/null; then
+      exit 0
+    fi
     # Seen as closing from the moment it is asked, also while it waits for another quit to finish (the watch judges a
     # quit only once its mark is gone, and reads its outcome then).
     # A live mark of a quit already at work is left to it (its own outcome is judged on it); one game runs at a time,
@@ -79,7 +86,7 @@ case ${1:-} in
     # process now (a reused pid), is stale (scripts/game-state.py quit-alive).
     self_start=$(awk '{sub(/.*\) /,""); print $20}' /proc/$$/stat)
     if flock -w 5 9 && ! /usr/bin/python3 -I "$HERE/game-state.py" quit-alive 2>/dev/null; then
-      printf '%s\n%s\n%s\n%s\n' "$name" "$(date +%s)" "$$" "$self_start" > "$cancel"
+      printf '%s\n%s\n%s\n%s\n' "$name" "$(up)" "$$" "$self_start" > "$cancel"
     fi
     exec 9>&-
     rm -f "$RUN/opencode-watch/game-quit-failed"
@@ -99,8 +106,16 @@ case ${1:-} in
 
     # Under the launch lock, at once: the launch of this game still in its claim's life (its token and deadline), and
     # a mark that a quit is cancelling it (game-launch.sh refuses to start this game again until it is done).
-    token=""; until=$(date +%s)
+    token=""; until=$(up)
     exec 9>"$lock"; flock -w 5 9 || exit 4
+    # The run the wearer confirmed is still the record's (checked under the launch lock, so no launch slips between):
+    # a stop that arrives after that run ended and the game was started again ends nothing.
+    if [ -n "$run_gen" ] && ! /usr/bin/python3 -I "$HERE/game-state.py" is-run "$run_epoch" "$run_gen" "$name" 2>/dev/null; then
+      # (A new run began in the moment since the first check: this quit steps back; its mark goes, and the record is
+      # brought back in line with what runs by the reconciler.)
+      [ "$(sed -n 3p "$cancel" 2>/dev/null)" = "$$" ] && rm -f "$cancel"
+      exit 0
+    fi
     # A launch of this game other than the one there when the quit was confirmed is a new one (begun since, perhaps
     # while this quit waited for another): never this quit's to end.
     if [ -n "$name" ] && [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "$name" ] && [ "$(sed -n 2p "$claim")" != "$admitted" ]; then
@@ -110,8 +125,11 @@ case ${1:-} in
       exit 0
     fi
     if [ -n "$name" ] && [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "$name" ]; then
-      deadline=$(( $(stat -c %Y "$claim") + 150 ))
-      if [ "$deadline" -gt "$(date +%s)" ]; then token=$(sed -n 2p "$claim"); until=$deadline; fi
+      # 150 s from the claim, on the uptime clock (its line 4; a claim without it: its mtime, converted).
+      cu=$(sed -n 4p "$claim")
+      case $cu in ''|*[!0-9]*) cu=$(( $(up) - ($(date +%s) - $(stat -c %Y "$claim")) )) ;; esac
+      deadline=$(( cu + 150 ))
+      if [ "$deadline" -gt "$(up)" ]; then token=$(sed -n 2p "$claim"); until=$deadline; fi
     fi
     printf '%s\n%s\n%s\n%s\n' "$name" "$until" "$$" "$self_start" > "$cancel"      # held while this worker lives
     exec 9>&-
@@ -196,7 +214,7 @@ case ${1:-} in
     }
     end_them
     # Until that launch can no longer produce a process; never past a newer launch replacing its claim.
-    while [ "$(date +%s)" -lt "$until" ]; do
+    while [ "$(up)" -lt "$until" ]; do
       [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" != "$token" ] && break
       sleep 1; end_them >/dev/null
     done

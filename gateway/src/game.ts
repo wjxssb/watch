@@ -298,6 +298,13 @@ const CARDS_DIR = join(process.env.XDG_STATE_HOME || join(HOME, ".local/state"),
 
 const ALLOW_DIR = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`, "opencode-watch")
 const ALLOW_PATH = join(ALLOW_DIR, "game-allow")
+/** Seconds since boot (the uptime clock: never set back, unlike the wall clock). */
+function uptimeSeconds(): number { return Math.floor(Number(readFileSync("/proc/uptime", "utf8").split(" ")[0])) }
+/** Age in seconds of a launch claim: from the uptime its line 4 holds (its mtime, on the wall clock, if it has none). */
+function claimAge(path: string, lines: string[]): number {
+  const t = Number(lines[3])
+  return lines[3] && Number.isFinite(t) ? uptimeSeconds() - t : (Date.now() - statSync(path).mtimeMs) / 1000
+}
 
 /** Until Sunshine's web API answers (after a start or restart), at most 10 s. */
 async function waitForWeb() {
@@ -347,7 +354,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     try {
       const claim = join(ALLOW_DIR, "game-launching")
       const lines = readFileSync(claim, "utf8").split("\n")
-      const fresh = Date.now() - statSync(claim).mtimeMs < 150_000
+      const fresh = claimAge(claim, lines) < 150
       launchRecent = fresh && lines[2] !== "up"      // a game that came up and is gone again ended: never "still starting"
       // The claimed game is up: the claim is marked so (kept: a quit can still cancel that launch until it ends).
       if (game && app && lines[0] === app && lines[2] !== "up") await run([GAME_CTL, "mark-up", app], 6000)
@@ -456,7 +463,8 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     if (!app) return json({ error: "bad_request" }, 400)
     mkdirSync(ALLOW_DIR, { recursive: true, mode: 0o700 })
     // Written whole, then renamed into place: the launch script never reads half a confirmation.
-    writeFileSync(ALLOW_PATH + ".new", app, { mode: 0o600 })
+    // The app and the uptime it was given at (line 2): its 60 s are judged on the uptime clock, never the wall clock.
+    writeFileSync(ALLOW_PATH + ".new", app + "\n" + uptimeSeconds() + "\n", { mode: 0o600 })
     renameSync(ALLOW_PATH + ".new", ALLOW_PATH)
     return json({ ok: true })
   }
@@ -469,15 +477,16 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     const id = gameIdentity(app)
     // The run the wearer confirmed (the record's gen shown on the watch): a stop delayed or sent twice, arriving after
     // that run ended and the game was started again, never ends the newer run.
-    if (typeof b.gen === "number") {
-      const cur = (await run(["/usr/bin/python3", "-I", GAME_STATE, "gen"], 3000)).out.trim()
-      const sp = cur.indexOf(" ")
-      const curGen = Number(sp > 0 ? cur.slice(0, sp) : cur), curApp = sp > 0 ? cur.slice(sp + 1) : ""
-      if (!cur || curApp !== app || curGen !== b.gen) return json({ error: "stale" }, 409)
-    }
+    // Required (epoch + gen): a stop that cannot say which run it is for ends nothing. Checked here for a quick answer, and
+    // again by the quit worker under the launch lock (nothing can start between that check and the quit).
+    if (typeof b.gen !== "number" || typeof b.epoch !== "string") return json({ error: "no_run" }, 409)
+    if ((await run(["/usr/bin/python3", "-I", GAME_STATE, "is-run", b.epoch, String(b.gen), app], 3000)).code !== 0) return json({ error: "stale" }, 409)
     // Only the game that was confirmed, and only while it runs (or is still starting): anything else is refused.
     let starting = false
-    try { starting = readFileSync(join(ALLOW_DIR, "game-launching"), "utf8").split("\n")[0] === app && Date.now() - statSync(join(ALLOW_DIR, "game-launching")).mtimeMs < 150_000 } catch {}
+    try {
+      const cl = join(ALLOW_DIR, "game-launching"), ls = readFileSync(cl, "utf8").split("\n")
+      starting = ls[0] === app && claimAge(cl, ls) < 150
+    } catch {}
     // Running, or still being prepared by its launcher (also one started in Steam or Nexus itself): any process of it;
     // a scan that failed is not "none": the quit is tried (it ends only what is that game's).
     const procs = id ? await run([GAME_CTL, "pids", id], 4000) : null
@@ -490,7 +499,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // start again meanwhile); it stops cancelling when a newer launch replaces that one.
     // The launch there now (its token, "-" none): the worker never ends another one.
     const token = (await run([GAME_CTL, "token", app], 4000)).out.trim() || "-"
-    Bun.spawn(["setsid", "-f", GAME_CTL, "stop", id, app, token], { stdout: "ignore", stderr: "ignore", stdin: "ignore" })
+    Bun.spawn(["setsid", "-f", GAME_CTL, "stop", id, app, token, b.epoch, String(b.gen)], { stdout: "ignore", stderr: "ignore", stdin: "ignore" })
     return json({ ok: true }, 202)
   }
   // 工作台: swipe a window left and confirm twice: the program is quit on the PC completely (resources freed), not

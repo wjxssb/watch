@@ -158,6 +158,17 @@ kill "$r7"; sleep 0.3; get >/dev/null; sleep 5.2; get >/dev/null
 printf 'Race Game\n%s\n%s\n%s\n' "$(date +%s)" "$$" "1" > "$home/run/opencode-watch/game-cancelling"
 /usr/bin/python3 -I "$here/game-state.py" quit-alive; check "a mark whose pid is now another process (start time differs): stale" "$?" "1"
 rm -f "$home/run/opencode-watch/game-cancelling"
+# A stop for a run that is over (the game was started again since): nothing written, nothing ended.
+set_ launching "Race Game" watch "手表点了 Race Game"
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-8\race.exe'; r8=${pids[-1]}
+ep=$(field epoch); gn=$(field gen); seq0=$(field seq)
+/usr/bin/python3 -I "$here/game-state.py" is-run "$ep" "$gn" "Race Game"; check "is-run: the record's own run" "$?" "0"
+/usr/bin/python3 -I "$here/game-state.py" is-run "$ep" "$((gn - 1))" "Race Game"; check "is-run: an older run is not it" "$?" "1"
+OCW_NEXUS_LAUNCHER_PATTERN="^$home/never( |\$)" "$here/game-ctl.sh" stop nexus:Race-Game "Race Game" - "$ep" "$((gn - 1))" >/dev/null
+kill -0 "$r8" 2>/dev/null; check "a stop for an older run ends nothing" "$?" "0"
+check "…and writes nothing (the record still on the running game)" "$(field phase seq)" "running $seq0"
+OCW_NEXUS_LAUNCHER_PATTERN="^$home/never( |\$)" "$here/game-ctl.sh" stop nexus:Race-Game "Race Game" - "$ep" "$gn" >/dev/null
+kill -0 "$r8" 2>/dev/null; check "a stop for the run itself ends it" "$?" "1"
 # A real quit through game-ctl.sh: quitting, then ended (written before its mark goes).
 set_ launching "Race Game" watch "手表点了 Race Game"
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-2\race.exe'

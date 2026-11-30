@@ -648,6 +648,8 @@ fun WorkbenchScreen(sessionId: String?) {
             runCatching { app.api.get("/watch/game").obj }.getOrNull()?.let { g ->
                 // The record when it could tell what runs; when not (its scans failed), the live checks decide.
                 val st = (g["state"] as? kotlinx.serialization.json.JsonObject)?.takeIf { it["phase"].text.isNotEmpty() && it["known"]?.toString() != "false" }
+                // The record could not tell what runs (its scans failed): no answer about the game, never an empty one.
+                if (st == null) { pcMissed++; return@let }
                 pcState = st
                 if (st != null) {
                     // Shown as the PC's record says, nothing pieced together here.
@@ -726,8 +728,10 @@ fun WorkbenchScreen(sessionId: String?) {
                     store.act("退出游戏") {
                         try {
                             // The run shown when the wearer confirmed it: the PC refuses the stop if that run is over.
-                            val gen = pcState?.takeIf { it["app"].text == name }?.get("gen")?.long
-                            app.api.post("/watch/game/stop", if (gen != null) jsonOf("app" to name, "gen" to gen) else jsonOf("app" to name))
+                            val rec = pcState?.takeIf { it["app"].text == name }
+                            val gen = rec?.get("gen")?.long; val epoch = rec?.get("epoch")?.text
+                            if (gen == null || epoch.isNullOrEmpty()) { GameQuits.asked.remove(name); store.toast("电脑的游戏状态不确定，稍后再试"); return@act }
+                            app.api.post("/watch/game/stop", jsonOf("app" to name, "gen" to gen, "epoch" to epoch))
                             store.toast("正在关闭 $name")
                         } catch (e: io.ocwatch.app.net.ApiException) {
                             GameQuits.asked.remove(name)

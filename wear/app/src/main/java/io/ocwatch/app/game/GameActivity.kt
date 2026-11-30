@@ -247,13 +247,18 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         if (!isDesktop) lifecycleScope.launch {
             while (!stopped) {
                 delay(5_000)
-                val now = pcNow() ?: continue
+                val now = pcNow()
+                // Three reads in a row without the record's answer: the game's state on the PC is said to be unknown.
+                if (now == null) { pcMissed++; if (pcMissed >= 3) pcUnsure = true; continue }
+                pcMissed = 0; pcUnsure = false
+                // Following a launch whose message was taken back: uncovered once the game runs.
+                if (following && starting && pcSays.isEmpty() && now.app == appName && now.phase == "running") { following = false; starting = false; seenRunning = true; continue }
                 // A message is shown, and the PC has moved on since (this game preparing or running again: a launch that
                 // stalled and then started, a game started again): the message goes and the screen follows the PC.
                 if (pcSays.isNotEmpty()) {
                     if (now.app == appName && now.phase in listOf("preparing", "running") && (now.epoch != saidEpoch || now.seq > saidSeq) && !stopped) {
                         pcSays = ""; seenRunning = true
-                        if (now.phase == "running") starting = false else { startNote = "启动器正在准备 $appName"; starting = true }
+                        if (now.phase == "running") starting = false else { startNote = "启动器正在准备 $appName"; starting = true; following = true }
                     }
                     continue
                 }
@@ -352,6 +357,10 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     /** Says [msg] on the screen, noting the record step it was said at (a later step may take it back). */
     private fun say(msg: String) { pcSays = msg; saidSeq = recSeq; saidEpoch = recEpoch }
 
+    @Volatile private var pcMissed = 0                  // record reads in a row without an answer (the stream's watcher)
+    private var pcUnsure by mutableStateOf(false)       // the game's state on the PC cannot be told now (said on screen)
+    @Volatile private var following = false            // a launch's message was taken back: uncovered once it runs
+
     /** The PC record's current state, or null when it did not answer or could not tell what runs. */
     private suspend fun pcNow(): PcNow? {
         val rec = kotlinx.coroutines.withTimeoutOrNull(5_000) {
@@ -428,6 +437,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             }
             // Typing into the PC: a field on the stream itself (the system keyboard opens over it). Done sends the text.
             if (typing) TypeField(onDone = { t -> typing = false; if (t.isNotEmpty()) conn.sendUtf8Text(t); takeInput() })
+            // The PC's game record not answering: said on the picture (its state there cannot be told), gone on its next answer.
+            if (pcUnsure && !starting && status.isEmpty()) Text("电脑没有回答 · 游戏状态不确定", color = Color(0xFFE8E2DA), fontSize = 12.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 34.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xCC151518)).padding(horizontal = 10.dp, vertical = 4.dp))
             if (status.isNotEmpty() && !starting) Text(status, color = Color(0xFFE8E2DA), fontSize = 13.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(30.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xCC151518)).padding(horizontal = 12.dp, vertical = 6.dp))
             androidx.compose.animation.AnimatedVisibility(starting, enter = fadeIn(), exit = fadeOut(tween(450))) { Starting() }
@@ -491,6 +503,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
                         if (!stopped) Text("看画面", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
                             .clickable { pcSays = ""; seenRunning = false; starting = false }.padding(horizontal = 16.dp, vertical = 8.dp))
+                        // The stream is gone (cut off, or the PC ended it): a fresh connection to the same game, this screen built anew.
+                        if (stopped && !isFinishing) Text("重连", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
+                            .clickable { recreate() }.padding(horizontal = 16.dp, vertical = 8.dp))
                         Text("离开", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
                             .clickable { leave() }.padding(horizontal = 16.dp, vertical = 8.dp))
                     }
@@ -656,7 +671,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             // stays and says why, from the PC's record (the loading coroutine's last look). Otherwise: gone, as before.
             if (errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION && starting && !isDesktop) { status = "电脑结束了串流"; stopStream() }
             else if (errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) leave()
-            else { status = "串流中断（$errorCode）"; stopStream() }
+            // Cut off (the network, the PC): the overlay says so, with 重连 (a fresh connection) and 离开; never a frozen picture.
+            else { status = "串流中断（$errorCode）"; stopStream(); starting = true }
         }
     }
     override fun connectionStatusUpdate(connectionStatus: Int) {

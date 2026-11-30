@@ -11,6 +11,10 @@ set -u
 name=${1:?app name}; how=${2:?gpu-mode command}; shift 2
 case $how in game|nexus) ;; *) echo "game-launch.sh: $how?" >&2; exit 2 ;; esac
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+# Seconds since boot (the uptime clock: never set back, unlike the wall clock): claim and confirmation ages use it.
+up() { cut -d' ' -f1 /proc/uptime | cut -d. -f1; }
+# Age in seconds of a file whose line <n> holds the uptime it was written at (its mtime, on the wall clock, if not).
+age_of() { local t; t=$(sed -n "${2}p" "$1" 2>/dev/null); case $t in ''|*[!0-9]*) echo $(( $(date +%s) - $(stat -c %Y "$1") )) ;; *) echo $(( $(up) - t )) ;; esac; }
 # The one record of what the game is doing (scripts/game-state.py): each step of this launch is written there.
 state() { /usr/bin/python3 -I "$(dirname "$0")/game-state.py" set "$@" >/dev/null 2>&1 || true; }
 # A Nexus game is started by Nexus itself, straight into the game (2026-11-30: opening the launcher alone left its page
@@ -54,7 +58,7 @@ fi
 if [ -f "$RES" ] && [ "$(sed -n 3p "$RES")" = up ]; then
   running_game >/dev/null; [ $? -eq 1 ] && rm -f "$RES"     # only when the scan worked and found none (3: not known)
 fi
-if [ -f "$RES" ] && [ $(( $(date +%s) - $(stat -c %Y "$RES") )) -lt 150 ]; then
+if [ -f "$RES" ] && [ "$(age_of "$RES" 4)" -lt 150 ]; then
   was=$(head -n 1 "$RES" | head -c 200)
   # Any launch still starting holds the PC, the same game's too (its launcher is not run twice; Sunshine runs this
   # detached, so the stream itself goes on and shows the game coming up).
@@ -93,7 +97,7 @@ if [ "$how" = nexus ] && [ "$(/usr/bin/python3 -I "$(dirname "$0")/game-state.py
   /usr/bin/python3 -I "$(dirname "$0")/game-state.py" paid >/dev/null 2>&1
 fi
 mine="$$-$(date +%s%N)"
-printf '%s\n%s\n' "$name" "$mine" > "$RES"
+printf '%s\n%s\n\n%s\n' "$name" "$mine" "$(up)" > "$RES"      # name, token, (up), uptime at claim
 state launching "$name" watch "手表点了 $name"
 exec 9>&-                # the claim is the file; the lock was only for checking and claiming at once
 ALLOW=$RUN/opencode-watch/game-allow
@@ -102,8 +106,8 @@ mode=$("$GPU" status 2>/dev/null | sed -n 's/^模式:[[:space:]]*//p' | head -1)
 case $mode in *游戏*) exec "$GPU" "$how" "$@" ;; esac
 claim=$ALLOW.$$
 if mv "$ALLOW" "$claim" 2>/dev/null; then
-  age=$(( $(date +%s) - $(stat -c %Y "$claim") ))
-  for_app=$(head -c 200 "$claim")
+  age=$(age_of "$claim" 2)
+  for_app=$(sed -n 1p "$claim" | head -c 200)
   rm -f "$claim"
   if [ "$age" -le 60 ] && [ "$for_app" = "$name" ]; then exec "$GPU" "$how" "$@"; fi
 fi

@@ -272,6 +272,10 @@ def main(argv):
                 save(st)
                 return 0
         return 1
+    if argv[:1] == ['is-run'] and len(argv) == 4:
+        # Exit 0 when the record is on that run: epoch, gen, game.
+        st = load()
+        return 0 if st.get('epoch') == argv[1] and str(st.get('gen', 0)) == argv[2] and st.get('app') == argv[3] else 1
     if argv == ['gen']:
         # Which run of which game the record is on: "<gen> <app>".
         st = load()
