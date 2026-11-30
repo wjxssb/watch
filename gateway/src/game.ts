@@ -306,6 +306,17 @@ function claimAge(path: string, lines: string[]): number {
   return lines[3] && Number.isFinite(t) ? uptimeSeconds() - t : (Date.now() - statSync(path).mtimeMs) / 1000
 }
 
+/** Whether a launch claim's worker (its line 5, "pid:start": game-launch.sh, then gpu-mode) is still that very process:
+ *  while it is, the launch can still start its game (a GPU switch can take minutes), whatever the claim's age. */
+function claimWorkerAlive(lines: string[]): boolean {
+  const m = /^(\d+):(\d+)$/.exec(lines[4] ?? "")
+  if (!m) return false
+  try {
+    const stat = readFileSync(`/proc/${m[1]}/stat`, "utf8")
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] === m[2]
+  } catch { return false }
+}
+
 /** Until Sunshine's web API answers (after a start or restart), at most 10 s. */
 async function waitForWeb() {
   for (let i = 0; i < 40; i++) {
@@ -355,7 +366,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
       const claim = join(ALLOW_DIR, "game-launching")
       const lines = readFileSync(claim, "utf8").split("\n")
       const fresh = claimAge(claim, lines) < 150
-      launchRecent = fresh && lines[2] !== "up"      // a game that came up and is gone again ended: never "still starting"
+      launchRecent = (fresh || claimWorkerAlive(lines)) && lines[2] !== "up"      // a game that came up and is gone again ended: never "still starting"
       // The claimed game is up: the claim is marked so (kept: a quit can still cancel that launch until it ends).
       if (game && app && lines[0] === app && lines[2] !== "up") await run([GAME_CTL, "mark-up", app], 6000)
       else if (lines[2] !== "up" && fresh) launching = lines[0].slice(0, 200)
@@ -480,12 +491,15 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // Required (epoch + gen): a stop that cannot say which run it is for ends nothing. Checked here for a quick answer, and
     // again by the quit worker under the launch lock (nothing can start between that check and the quit).
     if (typeof b.gen !== "number" || typeof b.epoch !== "string") return json({ error: "no_run" }, 409)
-    if ((await run(["/usr/bin/python3", "-I", GAME_STATE, "is-run", b.epoch, String(b.gen), app], 3000)).code !== 0) return json({ error: "stale" }, 409)
+    // (is-run looks at what runs first, up to 3 s: a game closed and opened again since is a new run.)
+    const isRun = await run(["/usr/bin/python3", "-I", GAME_STATE, "is-run", b.epoch, String(b.gen), app], 7000)
+    if (isRun.timedOut) return json({ error: "busy" }, 503)
+    if (isRun.code !== 0) return json({ error: "stale" }, 409)
     // Only the game that was confirmed, and only while it runs (or is still starting): anything else is refused.
     let starting = false
     try {
       const cl = join(ALLOW_DIR, "game-launching"), ls = readFileSync(cl, "utf8").split("\n")
-      starting = ls[0] === app && claimAge(cl, ls) < 150
+      starting = ls[0] === app && (claimAge(cl, ls) < 150 || claimWorkerAlive(ls))
     } catch {}
     // Running, or still being prepared by its launcher (also one started in Steam or Nexus itself): any process of it;
     // a scan that failed is not "none": the quit is tried (it ends only what is that game's).

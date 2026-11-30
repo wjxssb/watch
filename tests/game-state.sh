@@ -179,7 +179,11 @@ check "its program handed over inside the same run (same reaper): the same run" 
 kill "$ra" "$cb"; spawn SteamAppId=4242 reaper; rb=${pids[-1]}; spawn SteamAppId=4242 'C:\city\city.exe'; cc=${pids[-1]}
 check "closed and opened again with no look between: a new run, said so" "$(field phase why) $(( $(field gen) > g1 ))" "running 又开了一局 1"
 /usr/bin/python3 -I "$here/game-state.py" is-run "$ep" "$g1" "City Game"; check "…a stop meant for the old run is not this one" "$?" "1"
-kill "$rb" "$cc"; sleep 0.3; get >/dev/null; sleep 5.2; get >/dev/null
+check "run-ids: the game's launcher run process now" "$(/usr/bin/python3 -I "$here/game-state.py" run-ids "City Game")" "$(pid_id $rb)"
+g2=$(field gen)
+kill "$rb" "$cc"; spawn SteamAppId=4242 reaper; rc=${pids[-1]}; spawn SteamAppId=4242 'C:\city\city.exe'; cd_=${pids[-1]}
+/usr/bin/python3 -I "$here/game-state.py" is-run "$ep" "$g2" "City Game"; check "is-run looks first: closed and opened again with no read at all since, the old run is not it" "$?" "1"
+kill "$rc" "$cd_"; sleep 0.3; get >/dev/null; sleep 5.2; get >/dev/null
 # A quit while a launch's worker still runs (a GPU switch that stalled past the claim's 150 s): the quit waits for that
 # worker to be gone (it may still start the game), never kills it, and is not over before.
 sleep 3 & worker=$!; pids+=($worker)

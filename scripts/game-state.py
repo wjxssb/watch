@@ -161,6 +161,18 @@ def quit_alive():
     return bool(start) and proc_id(pid) == f'{pid}:{start}' if pid.isdigit() else False
 
 
+def launch_worker_alive(app):
+    """The launch claim of [app] names its worker (line 5, "pid:start": game-launch.sh, then gpu-mode) and that very
+    process still runs: the launch can still start the game."""
+    try:
+        lines = (RUN / 'game-launching').read_text().split('\n')
+    except OSError:
+        return False
+    if len(lines) < 5 or lines[0] != app or not PROC_ID.fullmatch(lines[4]):
+        return False
+    return proc_id(lines[4].split(':')[0]) == lines[4]
+
+
 def observe():
     """What runs, scanned outside the record's lock: (up app, preparing app, all known, a quit worker alive)."""
     quitting = quit_alive()
@@ -208,7 +220,7 @@ def same_run(st, app, runs):
     different from those seen in this run (closed and started again between two looks); the record keeps them."""
     now = set(runs.get(app) or ())
     before = set(st.get('run_ids') or ())
-    going = st.get('phase') in ('preparing', 'running', 'quit_failed')
+    going = st.get('phase') in ('preparing', 'running', 'quitting', 'quit_failed')
     if going and st.get('app') == app and before and now and not (before & now):
         return False
     return True
@@ -293,7 +305,10 @@ def reconcile(st, seen):
             why = {'running': '在电脑上关掉了', 'preparing': '启动器停下了，没有开起来',
                    'quitting': '已不在运行（关闭的结果没有记下）', 'quit_failed': '已经关掉了（在电脑上）'}[phase]
             event(st, 'ended', app, 'pc', why)
-    elif phase == 'launching' and time.monotonic() - float(st.get('since_mono') or 0) > LAUNCH_GIVE_UP:
+    elif phase == 'launching' and time.monotonic() - float(st.get('since_mono') or 0) > LAUNCH_GIVE_UP \
+            and not launch_worker_alive(app):
+        # (While the launch's own worker still runs, a GPU switch can take minutes: it is still launching, and a quit
+        # can still cancel it.)
         # Said as what it is: nothing of it came in 90 s. Should it still start later, the record follows (running).
         event(st, 'ended', app, 'pc', '还没开起来：启动器 90 秒没有动静')
     return True
@@ -324,13 +339,39 @@ def main(argv):
                 return 0
         return 1
     if argv[:1] == ['is-run'] and len(argv) == 4:
-        # Exit 0 when the record is on that run: epoch, gen, game.
-        st = load()
+        # Exit 0 when the record is on that run: epoch, gen, game; the record first brought in line with what runs now
+        # (a game closed and opened again on the PC since the last look is a new run, never the one asked about).
+        st = refresh()[0]
         return 0 if st.get('epoch') == argv[1] and str(st.get('gen', 0)) == argv[2] and st.get('app') == argv[3] else 1
     if argv == ['gen']:
         # Which run of which game the record is on: "<gen> <app>".
         st = load()
         sys.stdout.write(f"{st.get('gen', 0)} {st.get('app', '')}")
+        return 0
+    if argv[:1] == ['run-ids'] and len(argv) == 2:
+        # The launcher run processes of that game now ("pid:start" each); exit 3 when they could not be told.
+        ident = dict(apps()).get(argv[1])
+        if not ident:
+            return 2
+        try:
+            _, _, known, runs = scan(ident, SCAN_BUDGET)
+        except (OSError, subprocess.SubprocessError):
+            return 3
+        sys.stdout.write(' '.join(sorted(runs)))
+        return 0 if known else 3
+    if argv[:1] == ['new-run'] and len(argv) == 2:
+        # A quit found its game closed and opened again on the PC meanwhile: the record moves to a new run at once (a
+        # stop still on its way for the old one is then refused), before the next look fills in the rest.
+        with open(LOCK, 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            st = load()
+            st.pop('run_ids', None)
+            event(st, 'running', argv[1][:200], 'pc', '又开了一局', new_run=True)
+            save(st)
+        return 0
+    if argv == ['owed-ids']:
+        # The stuck launcher processes still owed a close, as "pid:start" (signalled only while still those processes).
+        sys.stdout.write(' '.join(p for p in load().get('owed_procs') or [] if proc_id(p.split(':')[0]) == p))
         return 0
     if argv == ['quit-alive']:
         return 0 if quit_alive() else 1
@@ -354,6 +395,15 @@ def main(argv):
     if argv != ['get']:
         sys.stderr.write('usage: game-state.py set <phase> <app> <watch|pc> <why> | get\n')
         return 2
+    st, known, seen = refresh()
+    out = dict(st, known=known, history=st.get('history', [])[-10:], present=present(st, seen) if known else None)
+    out.pop('gone_since', None); out.pop('run_ids', None)
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\n')
+    return 0
+
+
+def refresh():
+    """The record brought in line with a scan of what runs now: (record, fully known, what was seen)."""
     # Scanned without the lock (an actor's step is never held up behind a scan), then applied under it, and only when
     # no step was written since the scan began (a scan older than a quit's outcome never overrides it).
     started = load().get('seq')          # the record's revision before the scan (never the wall clock)
@@ -375,10 +425,7 @@ def main(argv):
                 st.pop('gone_since', None)       # the scan failed: not known, and an absence being timed starts over
             if mark() != before:
                 save(st)
-        out = dict(st, known=known, history=st.get('history', [])[-10:], present=present(st, seen) if known else None)
-        out.pop('gone_since', None); out.pop('run_ids', None)
-        sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\n')
-        return 0
+        return st, known, seen
 
 
 if __name__ == '__main__':

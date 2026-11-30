@@ -738,7 +738,8 @@ fun WorkbenchScreen(sessionId: String?) {
                         } catch (e: io.ocwatch.app.net.ApiException) {
                             GameQuits.asked.remove(name)
                             // That run is over (the game was started again since): this quit is not for the new one.
-                            if (e.code == "stale") store.toast("$name 已经重新开过了：这次关闭不作数") else throw e
+                            if (e.code == "stale") store.toast("$name 已经重新开过了：这次关闭不作数")
+                            else if (e.code == "busy") store.toast("电脑正忙：稍后再关 $name") else throw e
                         } catch (e: Exception) {
                             GameQuits.asked.remove(name)
                             throw e

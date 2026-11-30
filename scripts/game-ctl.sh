@@ -22,6 +22,10 @@ games() { /usr/bin/python3 -I "$HERE/game-procs.py" games; }
 
 # "pid name" of every process of one game (its whole tree, Wine's helpers for it included).
 of_game() { /usr/bin/python3 -I "$HERE/game-procs.py" of "$1"; }
+# A process as "pid:start" ("" when gone); those of a list still that very process; a signal to each of those only.
+proc_id() { local s; s=$(awk '{sub(/.*\) /,""); print $20}' "/proc/$1/stat" 2>/dev/null) && [ -n "$s" ] && echo "$1:$s"; }
+alive_ids() { local i; for i in "$@"; do [ "$(proc_id "${i%%:*}")" = "$i" ] && printf '%s ' "$i"; done; }
+signal_ids() { local sig=$1 i; shift; for i in $(alive_ids "$@"); do kill "-$sig" "${i%%:*}" 2>/dev/null; done; }
 
 case ${1:-} in
   running)
@@ -77,6 +81,11 @@ case ${1:-} in
     if [ -n "$run_gen" ] && ! /usr/bin/python3 -I "$HERE/game-state.py" is-run "$run_epoch" "$run_gen" "$name" 2>/dev/null; then
       exit 0
     fi
+    # That run's launcher processes ("pid:start": Steam's reaper, Nexus's xodus-cli run), seen just now with the run
+    # checked: before every signal, a game whose run processes are all others is a new run (closed and opened again on
+    # the PC meanwhile), never this quit's to end.
+    bound=""; [ -n "$name" ] && bound=$(/usr/bin/python3 -I "$HERE/game-state.py" run-ids "$name" 2>/dev/null)
+    other_run=""
     # Seen as closing from the moment it is asked, also while it waits for another quit to finish (the watch judges a
     # quit only once its mark is gone, and reads its outcome then).
     # A live mark of a quit already at work is left to it (its own outcome is judged on it); one game runs at a time,
@@ -132,7 +141,8 @@ case ${1:-} in
       # Its token whatever its age: a launch older than its 150 s whose worker still lives (a GPU switch that stalled)
       # can still start the game, so it is watched below all the same.
       token=$(sed -n 2p "$claim")
-      [ "$deadline" -gt "$(up)" ] && until=$deadline
+      # A launch whose game already came up (line 3) has handed over: nothing more of it to wait for.
+      [ "$deadline" -gt "$(up)" ] && [ "$(sed -n 3p "$claim")" != up ] && until=$deadline
     fi
     printf '%s\n%s\n%s\n%s\n' "$name" "$until" "$$" "$self_start" > "$cancel"      # held while this worker lives
     exec 9>&-
@@ -158,16 +168,17 @@ case ${1:-} in
       local pat=${OCW_NEXUS_LAUNCHER_PATTERN:-'^[^ ]*/xodus-nexus\.bin( |$)'}     # (the tests give their own stand-in's)
       # Two reasons, each with its own targets: an earlier quit's owed close (only those very stuck processes, never a
       # launcher opened since), and this quit's own forced run (the launcher running now).
-      local targets=""
-      [ -n "$owed_close" ] && targets="$targets $(/usr/bin/python3 -I "$HERE/game-state.py" owed-pids 2>/dev/null)"
-      [ -n "$forced_chain" ] && targets="$targets $(pgrep -u "$(id -u)" -f "$pat" | tr '\n' ' ')"
-      targets=$(printf '%s\n' $targets | sort -u | tr '\n' ' ')
+      # As "pid:start", and every signal only to a process that is still that very one (a pid reused meanwhile is not).
+      local targets="" p
+      [ -n "$owed_close" ] && targets="$targets $(/usr/bin/python3 -I "$HERE/game-state.py" owed-ids 2>/dev/null)"
+      [ -n "$forced_chain" ] && for p in $(pgrep -u "$(id -u)" -f "$pat"); do targets="$targets $(proc_id "$p")"; done
+      targets=$(printf '%s\n' $targets | grep -E '^[0-9]+:[0-9]+$' | sort -u | tr '\n' ' ')
       [ -n "${targets// /}" ] || return 0
-      kill -TERM $targets 2>/dev/null
-      for _ in $(seq 20); do alive=""; for p in $targets; do kill -0 "$p" 2>/dev/null && alive=1; done; [ -z "$alive" ] && return 0; sleep 0.5; done
-      kill -KILL $targets 2>/dev/null
-      for _ in 1 2 3 4; do sleep 0.5; alive=""; for p in $targets; do kill -0 "$p" 2>/dev/null && alive=1; done; [ -z "$alive" ] && return 0; done
-      stuck_ids=""; for p in $targets; do s=$(awk '{sub(/.*\) /,""); print $20}' /proc/$p/stat 2>/dev/null) && [ -n "$s" ] && stuck_ids="$stuck_ids $p:$s"; done
+      signal_ids TERM $targets
+      for _ in $(seq 20); do [ -z "$(alive_ids $targets)" ] && return 0; sleep 0.5; done
+      signal_ids KILL $targets
+      for _ in 1 2 3 4; do sleep 0.5; [ -z "$(alive_ids $targets)" ] && return 0; done
+      stuck_ids=$(alive_ids $targets)
       return 1
     }
     # Ended as its launcher expects (2026-11-30: Forza's run cut short by force left Nexus stuck, and a launcher saves
@@ -176,14 +187,27 @@ case ${1:-} in
     # program of its own yet) is a launch being cancelled: its chain is ended at once. The graceful way is taken the first
     # time the game's own program is seen, in whichever call (also one that came up while a launch was being cancelled).
     # A scan that failed (exit 3) is never "nothing left": what it found is still ended, and the wait goes on.
+    # Whether the game now runs as another run than the one bound (its run processes all different); the bound set
+    # grows with run processes seen beside one of it. Once another run is seen, this quit ends nothing more.
+    is_other_run() {
+      [ -n "$other_run" ] && return 0
+      [ -n "$bound" ] || return 1
+      local now i
+      now=$(/usr/bin/python3 -I "$HERE/game-state.py" run-ids "$name" 2>/dev/null) || return 1
+      [ -n "$now" ] || return 1
+      for i in $now; do case " $bound " in *" $i "*) bound="$bound $now"; return 1 ;; esac; done
+      other_run=1; return 0
+    }
     end_them() {
       local list rc own
+      is_other_run && return 0
       list=$(of_game "$want"); rc=$?
       [ -n "$list" ] || return $(( rc == 0 ? 1 : 2 ))
       printf '%s\n' "$list" | cut -d' ' -f2- | sort -u
       own=$(printf '%s\n' "$list" | new_own)
       if [ -n "$own" ]; then
         rounds=$(( rounds + 1 )); graced="$graced$(printf '%s ' $own)"
+        is_other_run && return 0
         printf '%s\n' "$own" | xargs -r kill -TERM 2>/dev/null
         for _ in $(seq 20); do          # its own programs gone (10 s at most; a new one started meanwhile: its turn next) …
           sleep 0.5
@@ -199,6 +223,7 @@ case ${1:-} in
       list=$(of_game "$want")
       # The game's own program among what is about to be ended (it came up since the first look): the graceful way.
       if [ -n "$(printf '%s\n' "$list" | new_own)" ]; then end_them; return $?; fi
+      is_other_run && return 0
       printf '%s\n' "$list" | grep -qE ' (xodus-cli|reaper)$' && forced_chain=1
       printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -TERM 2>/dev/null
       # 5 s to close by itself (Wine's own helpers never answer TERM; a quit waited 15 s on them, 2026-11-30).
@@ -209,6 +234,7 @@ case ${1:-} in
       list=$(of_game "$want")
       # Its own program came up meanwhile (a launch that was being cancelled got there): the graceful way first.
       if [ -n "$(printf '%s\n' "$list" | new_own)" ]; then end_them; return $?; fi
+      is_other_run && return 0
       printf '%s\n' "$list" | grep -qE ' (xodus-cli|reaper)$' && forced_chain=1
       printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -KILL 2>/dev/null     # still that game: made to close
       # Done only on a scan that worked and found nothing left (a failed scan or a survivor: not done).
@@ -226,21 +252,41 @@ case ${1:-} in
       local p=${worker%%:*} s=${worker#*:}
       [ "$(awk '{sub(/.*\) /,""); print $20}' /proc/$p/stat 2>/dev/null)" = "$s" ]
     }
+    # A worker already gone: at most 30 s more for what it handed over (never the claim's whole 150 s).
+    if [ -n "$worker" ] && ! worker_alive; then
+      worker=""; [ "$until" -gt $(( $(up) + 30 )) ] && until=$(( $(up) + 30 ))
+    fi
     cap=$(( $(up) + 600 ))
-    while [ "$(up)" -lt "$until" ] || { worker_alive && [ "$(up)" -lt "$cap" ]; }; do
+    while [ -z "$other_run" ] && { [ "$(up)" -lt "$until" ] || { worker_alive && [ "$(up)" -lt "$cap" ]; }; }; do
       [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" != "$token" ] && break
       sleep 1; end_them >/dev/null
       if [ -n "$worker" ] && ! worker_alive; then
-        worker=""; [ "$until" -lt $(( $(up) + 30 )) ] && until=$(( $(up) + 30 ))   # gone: 30 s for what it started
+        worker=""; until=$(( $(up) + 30 ))     # gone: 30 s from now for what it handed over, no more, no less
       fi
     done
+    # Still alive after 10 minutes: it may yet start the game, so this quit is not said to be done (the record follows
+    # whatever happens: a game that comes up later is running again).
+    launch_pending=""; worker_alive && launch_pending=1
     # The outcome, from the end only: done when a scan works and finds nothing of the game (whatever happened on the
     # way); else ended again and looked at again for 10 s, and if still not, not done.
     out=2
     for _ in $(seq 10); do
+      [ -n "$other_run" ] && break
       left=$(of_game "$want") && [ -z "$left" ] && quiet && { out=0; break; }
       end_them >/dev/null; sleep 1
     done
+    if [ -n "$other_run" ]; then
+      # The game was closed and opened again on the PC meanwhile: that new run is not this quit's. Nothing is said
+      # about it here beyond that it is a new run (the record follows it); only this quit's own claim and mark go.
+      /usr/bin/python3 -I "$HERE/game-state.py" new-run "$name" >/dev/null 2>&1
+      exec 9>"$lock"
+      if flock -w 5 9; then
+        [ -n "$token" ] && [ "$(sed -n 2p "$claim" 2>/dev/null)" = "$token" ] && rm -f "$claim"
+        [ "$(sed -n 3p "$cancel" 2>/dev/null)" = "$$" ] && rm -f "$cancel"
+      fi
+      exit 0
+    fi
+    [ -n "$launch_pending" ] && out=2
     launcher_stuck=""
     if close_nexus_if_forced; then
       [ -n "$owed_close" ] && /usr/bin/python3 -I "$HERE/game-state.py" paid >/dev/null 2>&1
@@ -252,7 +298,9 @@ case ${1:-} in
     if [ $out -eq 2 ]; then
       printf '%s\n%s\n' "${name:-$want}" "$(date +%s)" > "$RUN/opencode-watch/game-quit-failed"
       notify-send -a opencode-watch "游戏没能完全关掉" "${name:-$want}：请在电脑上关掉它" 2>/dev/null
-      if [ -n "$launcher_stuck" ]; then
+      if [ -n "$launch_pending" ]; then
+        state quit_failed "${name:-$want}" pc "启动还没停下（显卡切换还在进行）：请在电脑上看一下 ${name:-$want}"
+      elif [ -n "$launcher_stuck" ]; then
         state quit_failed "${name:-$want}" pc "Nexus 启动器卡住了：请在电脑上关掉 Nexus（和游戏，如果还开着）" launcher "$stuck_ids"
       else
         state quit_failed "${name:-$want}" pc "没能完全关掉：请在电脑上关掉它"

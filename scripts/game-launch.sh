@@ -87,12 +87,15 @@ elif [ $seen -ne 1 ]; then refuse "电脑上正在运行的游戏查不清楚：
 # launch starts a fresh one; one that will not close: said, and nothing starts.
 if [ "$how" = nexus ] && [ "$(/usr/bin/python3 -I "$(dirname "$0")/game-state.py" owed 2>/dev/null)" = launcher ]; then
   # Only those very stuck processes (pid and start time recorded by the quit), never a Nexus opened since.
-  stuck=$(/usr/bin/python3 -I "$(dirname "$0")/game-state.py" owed-pids 2>/dev/null)
+  # As "pid:start": every signal only to a process that is still that very one (a pid reused meanwhile is not).
+  stuck=$(/usr/bin/python3 -I "$(dirname "$0")/game-state.py" owed-ids 2>/dev/null)
+  alive_ids() { local i s; for i in "$@"; do s=$(awk '{sub(/.*\) /,""); print $20}' "/proc/${i%%:*}/stat" 2>/dev/null); [ "${i%%:*}:$s" = "$i" ] && printf '%s ' "$i"; done; }
+  signal_ids() { local sig=$1 i; shift; for i in $(alive_ids "$@"); do kill "-$sig" "${i%%:*}" 2>/dev/null; done; }
   if [ -n "${stuck// /}" ]; then
-    kill -TERM $stuck 2>/dev/null
-    for _ in $(seq 20); do alive=""; for p in $stuck; do kill -0 "$p" 2>/dev/null && alive=1; done; [ -z "$alive" ] && break; sleep 0.5; done
-    kill -KILL $stuck 2>/dev/null; sleep 0.5
-    for p in $stuck; do kill -0 "$p" 2>/dev/null && refuse "Nexus 启动器卡住了，关不掉：请在电脑上关掉 Nexus 再开 $name"; done
+    signal_ids TERM $stuck
+    for _ in $(seq 20); do [ -z "$(alive_ids $stuck)" ] && break; sleep 0.5; done
+    signal_ids KILL $stuck; sleep 0.5
+    [ -n "$(alive_ids $stuck)" ] && refuse "Nexus 启动器卡住了，关不掉：请在电脑上关掉 Nexus 再开 $name"
   fi
   /usr/bin/python3 -I "$(dirname "$0")/game-state.py" paid >/dev/null 2>&1
 fi

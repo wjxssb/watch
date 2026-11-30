@@ -244,13 +244,16 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         // The record read right before: this game already running there (reconnecting to it) counts as seen.
         seenRunning = intent.getBooleanExtra(EXTRA_STATE_RUNNING, false)
         // Also while the loading screen shows (a reconnected game may close then); a reason it already says stays.
+        // Also after the stream ended (the result screen): there it only tells whether the PC still answers, so a
+        // result shown is marked as the last one known when it does not.
         if (!isDesktop) lifecycleScope.launch {
-            while (!stopped) {
+            while (!isFinishing) {
                 delay(5_000)
                 val now = pcNow()
                 // Three reads in a row without the record's answer: the game's state on the PC is said to be unknown.
                 if (now == null) { pcMissed++; if (pcMissed >= 3) pcUnsure = true; continue }
                 pcMissed = 0; pcUnsure = false
+                if (stopped) continue
                 // Following a launch whose message was taken back: uncovered once the game runs.
                 if (following && starting && pcSays.isEmpty() && now.app == appName && now.phase == "running") { following = false; starting = false; seenRunning = true; continue }
                 // A message is shown, and the PC has moved on since (this game preparing or running again: a launch that
@@ -499,7 +502,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 Text(if (pcSays.isNotEmpty()) pcSays else if (status.isNotEmpty() && status != "连接中…") status else if (slow) "还没加载好" else startNote, color = ACCENT.copy(alpha = glow), fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 36.dp))
                 // The PC has not answered for a while: what is said above is the last thing known, never asserted as now.
-                if (pcUnsure && !stopped) {
+                if (pcUnsure) {
                     Spacer(Modifier.height(4.dp))
                     Text(if (pcSays.isNotEmpty()) "电脑没有回答 · 这是上次的结果" else "电脑没有回答 · 游戏状态不确定", color = Color(0xFFB8B0A8), fontSize = 11.sp,
                         textAlign = TextAlign.Center, maxLines = 2, modifier = Modifier.padding(horizontal = 36.dp))
