@@ -106,11 +106,10 @@ private fun isLive(d: BluetoothDevice, names: Set<String>): Boolean {
 }
 
 /**
- * Pairs one device, start to end, one attempt at a time. A controller like Xbox's pairs over Bluetooth LE and its bond
- * goes through reliably only on a link that is already up (asked for straight from discovery, the link timed out at
- * once on the watch: "LE authentication failed with reason 105", 2026-11-29): discovery is stopped first, the LE link
- * opened, then the bond asked for on it; classic devices bond directly. Every way it can fail (refused, the link lost,
- * no answer within 20 s, the bond refused) comes to one place: one retry, then the end. Work and callbacks of an attempt
+ * Pairs one device, start to end, one attempt at a time, as the watch's own settings do: discovery stopped, a moment
+ * for the radio to settle (an LE device asked while it still scanned timed out at once: reason 105), then the bond
+ * alone; the system shows the passkey and finishes it. Every way it can fail (refused, no answer within 20 s, the
+ * bond refused) comes to one place: one retry, then the end. Work and callbacks of an attempt
  * that is over (superseded, or the screen left) do nothing but close what they opened.
  */
 @SuppressLint("MissingPermission")
@@ -119,7 +118,6 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
     private var gen = 0
     private var attempt = 0
     private var ended = false
-    private var link: android.bluetooth.BluetoothGatt? = null
     private var bondingIn = -1                // the attempt the running bond belongs to (its news counts, no other's)
     private var deadline: Runnable? = null
 
@@ -134,7 +132,6 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
     private fun run() {
         val my = ++gen
         main.removeCallbacksAndMessages(null)
-        closeLink()
         runCatching { adapter.cancelDiscovery() }
         val le = device.type == BluetoothDevice.DEVICE_TYPE_LE || device.type == BluetoothDevice.DEVICE_TYPE_DUAL
         // A bond the system is still working on (its dialog open, an earlier attempt's): waited for, never doubled.
@@ -159,30 +156,15 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
             fail(my)
         }
         main.postDelayed(deadline!!, 20_000)
+        // Asked as the watch's own settings ask: the bond alone, once discovery has stopped (an LE connection made while
+        // the radio still scans fails at once: reason 105). Never a GATT link of ours first: on the watch it raced the
+        // bond's own connection ("Ignore connection from"), and after the passkey was typed the encryption never
+        // started (SMP_STATE_ENCRYPTION_PENDING until the keyboard gave up, 2026-11-29).
         main.postDelayed({
             if (my != gen || ended) return@postDelayed
             if (device.bondState == BluetoothDevice.BOND_BONDING) { bondingIn = my; return@postDelayed }   // started meanwhile: waited for
-            if (!le) { if (!askBond(my)) fail(my); return@postDelayed }
-            val opened = runCatching {
-                device.connectGatt(ctx, false, object : android.bluetooth.BluetoothGattCallback() {
-                    override fun onConnectionStateChange(g: android.bluetooth.BluetoothGatt, status: Int, newState: Int) {
-                        main.post {
-                            if (my != gen || ended || aborting || g !== link) { runCatching { g.close() }; return@post }
-                            if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
-                                main.postDelayed({
-                                    if (my == gen && !ended && !aborting && device.bondState == BluetoothDevice.BOND_NONE && !askBond(my)) fail(my)
-                                }, 600)
-                            } else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED && device.bondState == BluetoothDevice.BOND_NONE && bondingIn != my) {
-                                fail(my)       // (a bond still running when the link drops is not failed here: its own news decides)
-                            }
-                        }
-                    }
-                }, BluetoothDevice.TRANSPORT_LE)
-            }.getOrNull()
-            if (my != gen || ended) { runCatching { opened?.close() }; return@postDelayed }
-            link = opened
-            if (opened == null) fail(my)
-        }, 500)
+            if (!askBond(my)) fail(my)
+        }, if (le) 1_200 else 500)
     }
 
     /** The bond's news for this device (from the screen's receiver). */
@@ -210,7 +192,6 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         if (ended) return
         ended = true
         main.removeCallbacksAndMessages(null)
-        closeLink()
         onEnd(ok)
     }
 
@@ -218,7 +199,6 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
     fun cancel() {
         ended = true
         main.removeCallbacksAndMessages(null)
-        closeLink()
     }
 
     /** Asked to stop by the wearer; it ends when the system says how its bond ended (or at once when none was asked). */
@@ -243,7 +223,6 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
     private fun stopBond(): Boolean =
         runCatching { device.javaClass.getMethod("cancelBondProcess").invoke(device) as? Boolean ?: false }.getOrDefault(false)
 
-    private fun closeLink() { runCatching { link?.disconnect(); link?.close() }; link = null }
 }
 
 /** Unpairs (the watch's own settings do the same); false when the system does not let an app do it. */
