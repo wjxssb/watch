@@ -8,9 +8,9 @@ import java.io.ByteArrayOutputStream;
  *
  * Why: the PC's AMD encoder (Mesa VCN through VAAPI, 2026-11-30) rounds the coded height up to a multiple of 16 in the
  * SPS it writes itself (640x360 becomes 640x368) and does not say that the extra rows are padding. Every decoder then
- * shows those rows, which hold no picture: an 8-row green band under the game. A picture larger than the stream that
- * was asked for, by less than one coding block (64), is that padding; the window here crops it at the right and the
- * bottom, where the padding always is. Anything this cannot read, or that already has a window, is left as it was.
+ * shows those rows, which hold no picture: an 8-row green band under the game. A coded size that is exactly the asked
+ * size rounded up to a block (8 to 64) is that padding; the window here crops it at the right and the bottom, where
+ * the padding always is. Anything this cannot read, or that already has a window, is left as it was.
  */
 public final class HevcSpsCrop {
     private HevcSpsCrop() {}
@@ -44,8 +44,10 @@ public final class HevcSpsCrop {
         int picH = r.ue();
         int flagAt = r.pos;
         if (r.u(1) == 1) return null;               // the encoder gave a window: it knows best
+        // Only the encoder's own rounding counts as padding: each coded side is the asked side rounded up to one block
+        // size (8, 16, 32 or 64), nothing else (a stream that is really larger is left as it is).
+        if (!roundedUp(picW, width) || !roundedUp(picH, height) || (picW == width && picH == height)) return null;
         int padW = picW - width, padH = picH - height;
-        if (padW < 0 || padH < 0 || (padW == 0 && padH == 0) || padW >= 64 || padH >= 64) return null;
         int subW = (chroma == 1 || chroma == 2) ? 2 : 1;
         int subH = chroma == 1 ? 2 : 1;
         if (padW % subW != 0 || padH % subH != 0) return null;
@@ -67,6 +69,16 @@ public final class HevcSpsCrop {
         out.write(nal, 0, sc + 2);                  // start code and NAL header as they came
         escape(w.buf, w.pos / 8, out);
         return out.toByteArray();
+    }
+
+    /** [coded] is [asked] itself, or [asked] rounded up to a multiple of 8, 16, 32 or 64. */
+    static boolean roundedUp(int coded, int asked) {
+        if (asked <= 0) return false;
+        if (coded == asked) return true;
+        for (int block = 8; block <= 64; block <<= 1) {
+            if (coded == (asked + block - 1) / block * block) return true;
+        }
+        return false;
     }
 
     private static void skipProfileTierLevel(Bits r, int maxSubLayersMinus1) {

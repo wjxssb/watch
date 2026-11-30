@@ -238,11 +238,13 @@ internal fun forgetDevice(d: BluetoothDevice): Boolean =
 
 /** How an in-app 连接 ended. */
 internal enum class Joined {
-    /** It is an input device of the watch now. */
+    /** The system's HID host has this very device connected (its address, not a name). */
     Connected,
     /** No link came within the time: the device is off, asleep, or connected to another host. */
     NotOn,
-    /** A link came, but the device would not use this watch's bond (it was paired elsewhere since, or forgot it). */
+    /** A link came but the HID host did not take it, or it ended: the bond may well be fine (out of range, a radio hiccup, or the system not letting it be an input device). */
+    Dropped,
+    /** The device no longer takes this watch's bond: its keys reported missing, authentication failed, or the bond is gone. */
     Refused,
     /** A Bluetooth Classic device the system would not let the app ask (it connects itself at a key press). */
     NoWay,
@@ -255,35 +257,31 @@ internal enum class Joined {
  * said no here, the watch's Bluetooth settings opened instead, and the connection failed there too (2026-11-30, the
  * Xbox controller's second connection). What an app may do is open the device's Bluetooth LE link itself. The system's
  * HID host is waiting for that device (it went on the stack's accept list when it was paired), takes the link over,
- * encrypts it with the existing bond, and the controller becomes an input device: connected.
+ * encrypts it with the existing bond, and the controller becomes an input device.
  *
  * In order: any discovery is stopped first and the radio given a moment (the device list starts one each time it
  * opens, and an LE connection asked while the radio scans fails at once: reason 105, seen while pairing 2026-11-29);
- * then the link. Done when the system has the input device; no link within 35 s is [Joined.NotOn]; a link that ends
- * without one, the bond's keys reported missing, or the bond gone is [Joined.Refused]. Only our own client is closed
- * at the end: a link the HID host took over stays up.
+ * then the link. Connected is the HID host's own state for this address (its broadcast, and its proxy asked), never an
+ * input device's name (another controller of the same model would count). Only firm evidence makes [Joined.Refused]
+ * (keys missing, an authentication failure, the bond gone); a link that ends or is not taken over is [Joined.Dropped]
+ * and the bond is kept. Only our own client is closed at the end: a link the HID host took over stays up.
  */
 @SuppressLint("MissingPermission")
 internal class Reconnect(ctx: Context, private val adapter: BluetoothAdapter, val device: BluetoothDevice, private val onEnd: (Joined) -> Unit) {
     private val app = ctx.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private var gatt: android.bluetooth.BluetoothGatt? = null
+    private var hid: android.bluetooth.BluetoothProfile? = null
     private var ended = false
     private var registered = false
     private var linked = false
-    private val im = app.getSystemService(InputManager::class.java)
-
-    private val inputs = object : InputManager.InputDeviceListener {
-        override fun onInputDeviceAdded(id: Int) = check()
-        override fun onInputDeviceChanged(id: Int) = check()
-        override fun onInputDeviceRemoved(id: Int) {}
-    }
 
     private val news = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             val d = androidx.core.content.IntentCompat.getParcelableExtra(i, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
             if (d?.address != device.address) return
             when (i.action) {
+                ACTION_HID_STATE -> if (i.getIntExtra(android.bluetooth.BluetoothProfile.EXTRA_STATE, -1) == android.bluetooth.BluetoothProfile.STATE_CONNECTED) finish(Joined.Connected)
                 ACTION_KEY_MISSING -> finish(Joined.Refused)
                 BluetoothDevice.ACTION_BOND_STATE_CHANGED ->
                     if (i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_BONDED) == BluetoothDevice.BOND_NONE) finish(Joined.Refused)
@@ -296,29 +294,45 @@ internal class Reconnect(ctx: Context, private val adapter: BluetoothAdapter, va
             main.post {
                 if (ended) return@post
                 if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
-                    // The HID host takes the link from here; the input device follows within seconds.
+                    // The HID host takes the link from here (encryption, its services, the input device): within seconds.
                     linked = true
-                    main.postDelayed({ if (!isLive()) finish(Joined.Refused) }, 15_000)
                     check()
+                    main.postDelayed({ if (!ended) finish(if (hidConnected()) Joined.Connected else Joined.Dropped) }, 20_000)
                 } else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED) {
-                    finish(if (linked || status in AUTH_FAILURES || device.bondState != BluetoothDevice.BOND_BONDED) Joined.Refused else Joined.NotOn)
+                    finish(when {
+                        hidConnected() -> Joined.Connected
+                        status in AUTH_FAILURES || device.bondState != BluetoothDevice.BOND_BONDED -> Joined.Refused
+                        linked -> Joined.Dropped
+                        else -> Joined.NotOn
+                    })
                 }
             }
         }
     }
 
     fun start() {
-        if (isLive()) { finish(Joined.Connected); return }
-        runCatching { adapter.cancelDiscovery() }
-        im?.registerInputDeviceListener(inputs, main)
         ContextCompat.registerReceiver(app, news, IntentFilter().apply {
-            addAction(ACTION_KEY_MISSING); addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            addAction(ACTION_HID_STATE); addAction(ACTION_KEY_MISSING); addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
         }, ContextCompat.RECEIVER_EXPORTED)
         registered = true
+        // The HID host's proxy: asked for this address's state (already connected, and after the link came).
+        runCatching {
+            adapter.getProfileProxy(app, object : android.bluetooth.BluetoothProfile.ServiceListener {
+                override fun onServiceConnected(profile: Int, proxy: android.bluetooth.BluetoothProfile) {
+                    main.post {
+                        if (ended) { runCatching { adapter.closeProfileProxy(HID_HOST, proxy) }; return@post }
+                        hid = proxy
+                        check()
+                    }
+                }
+                override fun onServiceDisconnected(profile: Int) { main.post { hid = null } }
+            }, HID_HOST)
+        }
+        runCatching { adapter.cancelDiscovery() }
         if (device.type == BluetoothDevice.DEVICE_TYPE_CLASSIC) {
             // No LE link to open: the HID host is asked where the system allows it; else the device connects itself.
-            askHidHost(app, adapter, device) { ok -> main.post { if (!ok) finish(Joined.NoWay) } }
-            main.postDelayed({ finish(Joined.NoWay) }, 15_000)
+            askHidHost(app, adapter, device) { ok -> main.post { if (!ok && !ended) finish(Joined.NoWay) } }
+            main.postDelayed({ if (!ended) finish(if (hidConnected()) Joined.Connected else Joined.NoWay) }, 15_000)
             return
         }
         main.postDelayed({
@@ -326,15 +340,16 @@ internal class Reconnect(ctx: Context, private val adapter: BluetoothAdapter, va
             gatt = runCatching { device.connectGatt(app, false, callback, BluetoothDevice.TRANSPORT_LE) }.getOrNull()
             if (gatt == null) finish(Joined.NotOn)
         }, 600)
-        main.postDelayed({ finish(Joined.NotOn) }, 35_000)
+        main.postDelayed({ if (!ended && !linked) finish(Joined.NotOn) }, 35_000)
     }
 
     /** The screen is left: nothing more is said; a link the HID host took stays, ours is closed. */
-    fun cancel() { if (!ended) end() }
+    fun cancel() { if (!ended) end(dropLink = !hidConnected()) }
 
-    private fun isLive() = isLive(device, connectedNames(app))
+    private fun hidConnected(): Boolean =
+        runCatching { hid?.getConnectionState(device) == android.bluetooth.BluetoothProfile.STATE_CONNECTED }.getOrDefault(false)
 
-    private fun check() { if (!ended && isLive()) finish(Joined.Connected) }
+    private fun check() { if (!ended && hidConnected()) finish(Joined.Connected) }
 
     private fun finish(how: Joined) {
         if (ended) return
@@ -342,22 +357,23 @@ internal class Reconnect(ctx: Context, private val adapter: BluetoothAdapter, va
         onEnd(how)
     }
 
-    private fun end(dropLink: Boolean = false) {
+    private fun end(dropLink: Boolean) {
         ended = true
         main.removeCallbacksAndMessages(null)
-        if (registered) {
-            registered = false
-            im?.unregisterInputDeviceListener(inputs)
-            runCatching { app.unregisterReceiver(news) }
-        }
+        if (registered) { registered = false; runCatching { app.unregisterReceiver(news) } }
         gatt?.let { g -> if (dropLink) runCatching { g.disconnect() }; runCatching { g.close() } }
         gatt = null
+        hid?.let { p -> runCatching { adapter.closeProfileProxy(HID_HOST, p) } }
+        hid = null
     }
 
     private companion object {
+        const val HID_HOST = 4                  // BluetoothProfile.HID_HOST
+        /** BluetoothHidHost.ACTION_CONNECTION_STATE_CHANGED (the class is hidden; the broadcast reaches apps with BLUETOOTH_CONNECT). */
+        const val ACTION_HID_STATE = "android.bluetooth.input.profile.action.CONNECTION_STATE_CHANGED"
         /** Android 15's broadcast when the device no longer has this watch's keys (hidden constant). */
         const val ACTION_KEY_MISSING = "android.bluetooth.device.action.KEY_MISSING"
-        /** Link ends that mean the keys did not match: authentication failure, key missing, insufficient auth/encryption, MIC failure. */
+        /** Link ends that mean the keys did not match: authentication failure, key missing, insufficient encryption, MIC failure, GATT auth failure. */
         val AUTH_FAILURES = setOf(0x05, 0x06, 0x0F, 0x3D, 0x89)
     }
 }
@@ -616,6 +632,7 @@ fun DeviceScreen(address: String) {
     var sure by remember { mutableStateOf(false) }
     var joining by remember { mutableStateOf<Reconnect?>(null) }   // an in-app 连接 running
     var refused by remember { mutableStateOf(false) }               // the last 连接 found the bond no longer accepted
+    var dropped by remember { mutableStateOf(false) }               // the last 连接 linked but was not taken as an input device
     if (d == null || adapter == null) { LaunchedEffect(Unit) { nav.back() }; return }
     DisposableEffect(address) { onDispose { joining?.cancel(); joining = null } }
     DisposableEffect(address) {
@@ -656,19 +673,27 @@ fun DeviceScreen(address: String) {
             Item(if (busy) "正在连接…" else "连接", sub = if (busy) (if (kind == InputKind.Pad) "手柄要开着（按一下 Xbox 键）" else "它要开着") else "用已有的配对，直接连上",
                 icon = Ic.Bluetooth, modifier = morph(lc.spec)) {
                 if (joining != null) return@Item
-                refused = false
+                refused = false; dropped = false
                 lateinit var r: Reconnect
                 r = Reconnect(ctx, adapter, d) { how ->
                     if (joining === r) joining = null
                     when (how) {
                         Joined.Connected -> { Haptics.done(ctx); store.toast("已连接") }
                         Joined.NotOn -> store.toast(if (kind == InputKind.Pad) "没找到手柄：按一下 Xbox 键打开它，再点连接" else "没找到它：打开它（按一下键），再点连接")
+                        Joined.Dropped -> { dropped = true; store.toast("连上又断了：靠近一点再点连接") }
                         Joined.Refused -> { refused = true; store.toast("它不认这次配对了（多半在别的设备上配对过）：点「重新配对」") }
                         Joined.NoWay -> store.toast("按一下它的键，它会自己连上")
                     }
                 }
                 joining = r
                 r.start()
+            }
+        }
+        // Linked but not taken as an input device, again and again: the system may keep it from being one (its
+        // 「输入设备」 switch off). Only the system's settings can change that: offered, never opened by itself.
+        if (!connected && dropped) item {
+            Item("在系统蓝牙设置里看看", sub = "它的「输入设备」要打开", icon = Ic.Bluetooth, modifier = morph(lc.spec)) {
+                systemSettings("点它，打开「输入设备」")
             }
         }
         if (!connected && refused) item {
