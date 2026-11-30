@@ -229,23 +229,39 @@ fun AppsScreen(sessionId: String) {
     // The NVIDIA cards: given to the local models or to games, switched here either way (a first tap says what will
     // happen, a second one does it). After a switch the chip follows the PC until it has finished.
     var gpuArmed by remember { mutableStateOf(false) }
-    var gpuSwitching by remember { mutableStateOf(false) }
+    var gpuLoops by remember { mutableStateOf(0) }           // switches asked here and still being followed
+    val gpuSwitching = gpuLoops > 0
+    var goingTo by remember { mutableStateOf("") }            // where the switch under way is going ("" not known)
+    // What a switch now would do: during a switch, the other way once it has finished (queued on the PC); with a
+    // hand-back owed, stay with games; otherwise the other side of where the cards are.
+    fun gpuBusy() = gpuSwitching || GameHub.gpu == "switching"
+    fun gpuTarget(): String = when {
+        gpuBusy() -> if (goingTo == "model" || (goingTo.isEmpty() && GameHub.handback)) "game" else "model"
+        GameHub.handback && GameHub.gpu == "game" -> "game"
+        GameHub.gpu == "game" -> "model"
+        else -> "game"
+    }
     // A hand-back the PC owes (after a game): followed while this screen is up, so the chip shows when it has landed.
     LaunchedEffect(GameHub.handback) { while (GameHub.handback) { kotlinx.coroutines.delay(5000); GameHub.gpuNow(app) } }
     fun switchGpu() {
-        // An owed hand-back (the cards on their way back to the models): the switch offered is to stay with games.
-        val owed = GameHub.handback && GameHub.gpu == "game"
-        val to = if (GameHub.gpu == "game" && !owed) "model" else "game"
+        val owed = GameHub.handback && GameHub.gpu == "game" && !gpuBusy()
+        val to = gpuTarget()
         if (!gpuArmed) { gpuArmed = true; armed = null; return }
         gpuArmed = false
         scope.launch {
+            gpuLoops++
             try {
-                app.store.api.post("/watch/game/mode", buildJsonObject { put("mode", JsonPrimitive(to)) })
-                gpuSwitching = true
-                store.toast(if (to == "model") "正在切回本地模型（1–3 分钟）" else if (owed) "显卡留给游戏" else "正在把显卡给游戏")
-                // Followed until the PC says it is done (3 minutes at most: then the chip shows what the PC says).
+                val r = app.store.api.post("/watch/game/mode", buildJsonObject { put("mode", JsonPrimitive(to)) }).obj
+                goingTo = to
+                store.toast(when {
+                    r["queued"].bool -> if (to == "model") "切换完后切回本地模型" else "切换完后显卡留给游戏"
+                    to == "model" -> "正在切回本地模型（1–3 分钟）"
+                    owed -> "显卡留给游戏"
+                    else -> "正在把显卡给游戏"
+                })
+                // Followed until the PC says it is done (5 minutes at most: then the chip shows what the PC says).
                 var reached = false
-                for (i in 0 until 90) {
+                for (i in 0 until 150) {
                     kotlinx.coroutines.delay(2000)
                     if (GameHub.gpuNow(app) == to) { reached = true; break }
                 }
@@ -259,7 +275,8 @@ fun AppsScreen(sessionId: String) {
             } catch (e: Exception) {
                 store.toast(store.describe(e))
             } finally {
-                gpuSwitching = false
+                gpuLoops--
+                if (gpuLoops == 0) goingTo = ""
             }
         }
     }
@@ -352,7 +369,7 @@ fun AppsScreen(sessionId: String) {
                         val forGames = GameHub.gpu == "game"
                         Box(Modifier.size(30.dp).clip(CircleShape).background(if (gpuArmed) T.c.yellow.copy(alpha = 0.25f) else T.c.surface).focusRing(CircleShape)
                             .combinedClickable(onClick = {
-                    if (!gpuSwitching && GameHub.gpu != "switching") switchGpu()
+                    switchGpu()
                 }), contentAlignment = Alignment.Center) {
                             val owed = GameHub.handback && GameHub.gpu == "game"
                             if (gpuSwitching || GameHub.gpu == "switching") Dots(modifier = Modifier.size(18.dp, 5.dp))
@@ -401,11 +418,13 @@ fun AppsScreen(sessionId: String) {
             }
             if (gpuArmed) item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    val owed = GameHub.handback && GameHub.gpu == "game"
-                    Icon(if (GameHub.gpu == "game" && !owed) Ic.Model else Ic.Gamepad, null, Modifier.size(13.dp), tint = T.c.yellow)
+                    val to = gpuTarget()
+                    val owed = GameHub.handback && GameHub.gpu == "game" && !gpuBusy()
+                    Icon(if (to == "model") Ic.Model else Ic.Gamepad, null, Modifier.size(13.dp), tint = T.c.yellow)
                     Text(when {
+                        gpuBusy() -> if (to == "model") " 再点一次 · 切换完后切回本地模型" else " 再点一次 · 切换完后留在游戏"
                         owed -> " 再点一次 · 留在游戏（不切回本地模型）"
-                        GameHub.gpu == "game" -> " 再点一次 · 切回本地模型（Steam、Nexus 会关）"
+                        to == "model" -> " 再点一次 · 切回本地模型（Steam、Nexus 会关）"
                         else -> " 再点一次 · 显卡给游戏（本地模型会停）"
                     }, style = T.t.tiny, color = T.c.yellow)
                 }
