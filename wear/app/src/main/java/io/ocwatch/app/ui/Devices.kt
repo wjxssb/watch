@@ -77,7 +77,7 @@ internal fun inputKind(d: BluetoothDevice): InputKind? {
     val name = runCatching { d.name }.getOrNull().orEmpty().lowercase()
     return when {
         Regex("controller|gamepad|xbox|dualsense|dualshock|wireless controller|pro controller|8bitdo|joy-?con|手柄").containsMatchIn(name) -> InputKind.Pad
-        Regex("keyboard|keys|键盘|k380|mx keys").containsMatchIn(name) -> InputKind.Keyboard
+        Regex("keyboard|keys|键盘|k\\d{3}|mx keys|mx mechanical|mechanical|keychron|hhkb").containsMatchIn(name) -> InputKind.Keyboard
         Regex("mouse|鼠标|mx anywhere|mx master|trackpad").containsMatchIn(name) -> InputKind.Mouse
         else -> null
     }
@@ -119,7 +119,8 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
     private var attempt = 0
     private var ended = false
     private var link: android.bluetooth.BluetoothGatt? = null
-    private var bondingIn = -1                // the attempt that asked for the bond (its news counts, no other's)
+    private var bondingIn = -1                // the attempt the running bond belongs to (its news counts, no other's)
+    private var deadline: Runnable? = null
 
     fun start() { attempt++; run() }
 
@@ -135,7 +136,12 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         closeLink()
         runCatching { adapter.cancelDiscovery() }
         val le = device.type == BluetoothDevice.DEVICE_TYPE_LE || device.type == BluetoothDevice.DEVICE_TYPE_DUAL
-        main.postDelayed({ if (my == gen && !ended) fail(my) }, 20_000)          // no answer: a failure like any other
+        // A bond the system is still working on (its dialog open, an earlier attempt's): waited for, never doubled.
+        if (device.bondState == BluetoothDevice.BOND_BONDING) { bondingIn = my; return }
+        // Getting to a bond: no answer within 20 s is a failure like any other (the system's own dialog, once the bond
+        // runs, has its own time and decides).
+        deadline = Runnable { if (my == gen && !ended && bondingIn != my) fail(my) }
+        main.postDelayed(deadline!!, 20_000)
         main.postDelayed({
             if (my != gen || ended) return@postDelayed
             if (!le) { if (!askBond(my)) fail(my); return@postDelayed }
@@ -165,8 +171,9 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
     fun bond(state: Int) {
         if (ended) return
         when (state) {
+            BluetoothDevice.BOND_BONDING -> { bondingIn = gen; deadline?.let { main.removeCallbacks(it) } }
             BluetoothDevice.BOND_BONDED -> finish(true)
-            BluetoothDevice.BOND_NONE -> if (bondingIn == gen) fail(gen)      // an earlier attempt's news: not this one's
+            BluetoothDevice.BOND_NONE -> if (bondingIn == gen) fail(gen)      // the bond ended without pairing
         }
     }
 
@@ -304,6 +311,7 @@ fun DevicesScreen() {
         runCatching { adapter.startDiscovery() }
         onDispose {
             pairing?.cancel()
+            pairing = null; passkey = null
             runCatching { ctx.unregisterReceiver(receiver) }
             im?.unregisterInputDeviceListener(inputs)
             runCatching { adapter.cancelDiscovery() }
@@ -363,8 +371,7 @@ fun DevicesScreen() {
                 }
                 for ((d, kind) in nearby) item(key = "n-" + d.address) {
                     val busy = pairing?.device?.address == d.address
-                    Item(d.name ?: d.address, sub = if (busy) (if (kind == InputKind.Keyboard || kind == InputKind.KeyboardMouse) "配对中：手表显示的数字在键盘上打出来，再按回车" else "配对中…")
-                        else kind?.let { it.label + " · " + it.use } ?: "点一下配对",
+                    Item(d.name ?: d.address, sub = if (busy) "配对中…" else kind?.let { it.label + " · " + it.use } ?: "点一下配对",
                         icon = kind?.icon() ?: Ic.Bluetooth, tint = if (kind != null) T.c.accent else T.c.muted, modifier = morph(lc.spec)) {
                         if (pairing != null) return@Item
                         lateinit var p: Pairing
@@ -375,6 +382,13 @@ fun DevicesScreen() {
                         }
                         pairing = p
                         p.start()
+                    }
+                }
+                // While pairing something that may be a keyboard: the whole instruction, in full, before any number shows.
+                pairing?.let { p ->
+                    val k = inputKind(p.device)
+                    if (passkey == null && (k == null || k == InputKind.Keyboard || k == InputKind.KeyboardMouse)) item(key = "pair-hint") {
+                        Note("要是出现一串数字：在键盘上打出来，再按回车", morph(lc.spec))
                     }
                 }
                 if (nearby.isEmpty()) item(key = "hint") {
@@ -411,7 +425,15 @@ fun DeviceScreen(address: String) {
         ContextCompat.registerReceiver(ctx, receiver, IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED); addAction(BluetoothDevice.ACTION_ACL_CONNECTED); addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
         }, ContextCompat.RECEIVER_EXPORTED)
-        onDispose { runCatching { ctx.unregisterReceiver(receiver) } }
+        // Connected is when the system has it as an input device: followed as those come and go.
+        val im = ctx.getSystemService(InputManager::class.java)
+        val inputs = object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(id: Int) { tick++ }
+            override fun onInputDeviceRemoved(id: Int) { tick++ }
+            override fun onInputDeviceChanged(id: Int) { tick++ }
+        }
+        im?.registerInputDeviceListener(inputs, Handler(Looper.getMainLooper()))
+        onDispose { runCatching { ctx.unregisterReceiver(receiver) }; im?.unregisterInputDeviceListener(inputs) }
     }
     fun systemSettings(why: String) {
         store.toast(why)
