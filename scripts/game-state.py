@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 RUN = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}') / 'opencode-watch'
 STATE = RUN / 'game-state.json'
 LOCK = RUN / 'game-state.lock'
+PROC_ID = __import__('re').compile(r'[0-9]+:[0-9]+')
 PHASES = {'idle', 'launching', 'preparing', 'running', 'quitting', 'ended', 'quit_failed', 'refused'}
 LAUNCH_GIVE_UP = 90          # s: a launch with nothing of the game by then did not start (launchers show up in seconds)
 HISTORY = 30
@@ -54,7 +55,7 @@ def save(st):
     os.replace(tmp, STATE)
 
 
-def event(st, phase, app, by, why, current=True, cause=''):
+def event(st, phase, app, by, why, current=True, cause='', stuck=''):
     """One step: kept in the history, and (unless [current] is False) what the record says now. [cause]: what a
     quit_failed is about ("launcher": the game is gone but the Nexus launcher could not be closed; "": the game)."""
     now = time.time()
@@ -63,7 +64,10 @@ def event(st, phase, app, by, why, current=True, cause=''):
         st.pop('gone_since', None)      # an absence is timed for the state it was seen in, never carried into a new one
         st.update(phase=phase, app=app, by=by, why=why, since=now, cause=cause)
     if cause == 'launcher':
-        st['owed'] = 'launcher'         # the stuck Nexus launcher is owed a close, whatever the record shows meanwhile
+        # The stuck Nexus launcher is owed a close, whatever the record shows meanwhile: that very process ("pid:start"
+        # each, its start time against a reused pid), never a launcher opened later.
+        st['owed'] = 'launcher'
+        st['owed_procs'] = [p for p in stuck.split() if PROC_ID.fullmatch(p)]
     st['history'] = (st.get('history') or [])[-(HISTORY - 1):] + [
         {'seq': st['seq'], 't': now, 'phase': phase, 'app': app, 'by': by, 'why': why}]
 
@@ -142,13 +146,22 @@ def observe():
     return up, prep, known, quitting, launcher_alive()
 
 
+def proc_id(pid):
+    """"pid:start" of a running process (its start time from /proc, against a reused pid), "" when it is gone."""
+    try:
+        stat = Path(f'/proc/{int(pid)}/stat').read_text()
+        return f'{int(pid)}:' + stat.rsplit(')', 1)[1].split()[19]
+    except (OSError, ValueError, IndexError):
+        return ''
+
+
 def launcher_alive():
-    """The Nexus launcher runs (its program is …/xodus-nexus.bin; the tests give their own stand-in's pattern)."""
+    """"pid:start" of each Nexus launcher process now (its program is …/xodus-nexus.bin; tests give their own pattern)."""
     pat = os.environ.get('OCW_NEXUS_LAUNCHER_PATTERN') or r'^[^ ]*/xodus-nexus\.bin( |$)'
-    r = subprocess.run(['pgrep', '-u', str(os.getuid()), '-f', pat], capture_output=True, timeout=2)
+    r = subprocess.run(['pgrep', '-u', str(os.getuid()), '-f', pat], capture_output=True, text=True, timeout=2)
     if r.returncode not in (0, 1):
         raise OSError('pgrep failed')
-    return r.returncode == 0
+    return {i for i in (proc_id(p) for p in r.stdout.split()) if i}
 
 
 GONE_AFTER = 5               # s with nothing of a game seen before it counts as ended (a launcher may hand over)
@@ -162,8 +175,8 @@ def reconcile(st, seen):
     phase, app = st['phase'], st['app']
     # The owed close of a stuck Nexus launcher is settled once no launcher runs (closed on the PC, or by a launch),
     # whatever game runs or is prepared meanwhile.
-    if st.get('owed') == 'launcher' and not launcher:
-        st.pop('owed', None)
+    if st.get('owed') == 'launcher' and not set(st.get('owed_procs') or []) & launcher:
+        st.pop('owed', None); st.pop('owed_procs', None)      # that very launcher is gone (a newer one is not it)
     if quitting:
         return known                 # a quit at work: its worker owns the record until it has written its outcome
     if up:
@@ -212,19 +225,24 @@ def reconcile(st, seen):
 
 def main(argv):
     RUN.mkdir(parents=True, exist_ok=True)
-    if argv[:1] == ['set'] and len(argv) in (5, 6) and argv[1] in PHASES and argv[3] in ('watch', 'pc'):
+    if argv[:1] == ['set'] and len(argv) in (5, 6, 7) and argv[1] in PHASES and argv[3] in ('watch', 'pc'):
         with open(LOCK, 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             st = load()
             # A launch refused while a quit is at work: kept in the history (the loading screen reads it there), the
             # record still says the quit (its worker owns it until it writes its outcome).
             busy = st['phase'] == 'quitting' and argv[1] == 'refused' and quit_alive()
-            event(st, argv[1], argv[2][:200], argv[3], argv[4][:300], current=not busy, cause=(argv[5] if len(argv) == 6 else '')[:20])
+            event(st, argv[1], argv[2][:200], argv[3], argv[4][:300], current=not busy,
+                  cause=(argv[5] if len(argv) >= 6 else '')[:20], stuck=argv[6] if len(argv) == 7 else '')
             save(st)
         return 0
     if argv == ['owed']:
         # What is still owed after a quit: "launcher" (a stuck Nexus launcher to close), "" nothing.
         sys.stdout.write(load().get('owed') or '')
+        return 0
+    if argv == ['owed-pids']:
+        # The pids of the stuck launcher processes still owed a close and still the same processes (start time).
+        sys.stdout.write(' '.join(p.split(':')[0] for p in load().get('owed_procs') or [] if proc_id(p.split(':')[0]) == p))
         return 0
     if argv == ['paid']:
         # The owed launcher was closed (by a launch or a quit that closed it).
@@ -232,6 +250,7 @@ def main(argv):
             fcntl.flock(lock, fcntl.LOCK_EX)
             st = load()
             if st.pop('owed', None) is not None:
+                st.pop('owed_procs', None)
                 save(st)
         return 0
     if argv != ['get']:
@@ -249,12 +268,12 @@ def main(argv):
         st = load()
         known = False
         if float(st.get('since') or 0) < started:
-            before = (st.get('seq'), st.get('gone_since'), st.get('owed'))
+            before = (st.get('seq'), st.get('gone_since'), st.get('owed'), tuple(st.get('owed_procs') or []))
             if seen is not None:
                 known = reconcile(st, seen)
             else:
                 st.pop('gone_since', None)       # the scan failed: not known, and an absence being timed starts over
-            if (st.get('seq'), st.get('gone_since'), st.get('owed')) != before:
+            if (st.get('seq'), st.get('gone_since'), st.get('owed'), tuple(st.get('owed_procs') or [])) != before:
                 save(st)
         out = dict(st, known=known, history=st.get('history', [])[-10:])
         out.pop('gone_since', None)

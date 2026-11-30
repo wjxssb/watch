@@ -82,11 +82,14 @@ elif [ $seen -ne 1 ]; then refuse "电脑上正在运行的游戏查不清楚：
 # A Nexus launcher left stuck by a quit ("still finishing cleanup": it refuses every launch) is closed first, so this
 # launch starts a fresh one; one that will not close: said, and nothing starts.
 if [ "$how" = nexus ] && [ "$(/usr/bin/python3 -I "$(dirname "$0")/game-state.py" owed 2>/dev/null)" = launcher ]; then
-  pat=${OCW_NEXUS_LAUNCHER_PATTERN:-'^[^ ]*/xodus-nexus\.bin( |$)'}
-  pkill -TERM -u "$(id -u)" -f "$pat" 2>/dev/null
-  for _ in $(seq 20); do pgrep -u "$(id -u)" -f "$pat" >/dev/null || break; sleep 0.5; done
-  pkill -KILL -u "$(id -u)" -f "$pat" 2>/dev/null; sleep 0.5
-  pgrep -u "$(id -u)" -f "$pat" >/dev/null && refuse "Nexus 启动器卡住了，关不掉：请在电脑上关掉 Nexus 再开 $name"
+  # Only those very stuck processes (pid and start time recorded by the quit), never a Nexus opened since.
+  stuck=$(/usr/bin/python3 -I "$(dirname "$0")/game-state.py" owed-pids 2>/dev/null)
+  if [ -n "${stuck// /}" ]; then
+    kill -TERM $stuck 2>/dev/null
+    for _ in $(seq 20); do alive=""; for p in $stuck; do kill -0 "$p" 2>/dev/null && alive=1; done; [ -z "$alive" ] && break; sleep 0.5; done
+    kill -KILL $stuck 2>/dev/null; sleep 0.5
+    for p in $stuck; do kill -0 "$p" 2>/dev/null && refuse "Nexus 启动器卡住了，关不掉：请在电脑上关掉 Nexus 再开 $name"; done
+  fi
   /usr/bin/python3 -I "$(dirname "$0")/game-state.py" paid >/dev/null 2>&1
 fi
 mine="$$-$(date +%s%N)"

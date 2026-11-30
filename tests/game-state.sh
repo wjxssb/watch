@@ -20,6 +20,7 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2] 
 get() { /usr/bin/python3 -I "$here/game-state.py" get; }
 field() { get | /usr/bin/python3 -I -c "import json,sys; d=json.load(sys.stdin); print(' '.join(str(d[k]) for k in sys.argv[1:]))" "$@"; }
 set_() { /usr/bin/python3 -I "$here/game-state.py" set "$@"; }
+pid_id() { echo "$1:$(awk '{sub(/.*\) /,""); print $20}' /proc/$1/stat)"; }
 spawn() { env "$1" bash -c "exec -a '$2' sleep 300" & pids+=($!); sleep 0.3; }
 
 check "nothing yet: idle" "$(field phase)" "idle"
@@ -42,7 +43,7 @@ check "…and once it is gone for 5 s (closed on the PC, as asked): ended, the f
 # The game is gone but its stuck Nexus launcher could not be closed: said until that launcher is gone.
 mkdir -p "$home/fake"; ln -sf "$(command -v sleep)" "$home/fake/xodus-nexus.bin"; "$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
 export OCW_NEXUS_LAUNCHER_PATTERN="^$home/fake/xodus-nexus\\.bin( |\$)"
-set_ quit_failed "Race Game" pc "游戏关了，但 Nexus 启动器卡住了：请在电脑上关掉 Nexus" launcher
+set_ quit_failed "Race Game" pc "游戏关了，但 Nexus 启动器卡住了：请在电脑上关掉 Nexus" launcher "$(pid_id $launcher)"
 get >/dev/null; sleep 5.2
 check "a stuck launcher's failure stays while it runs" "$(field phase)" "quit_failed"
 check "…and closing the launcher stays owed" "$(/usr/bin/python3 -I "$here/game-state.py" owed)" "launcher"
@@ -55,7 +56,7 @@ kill "$r4"; sleep 0.3; get >/dev/null; sleep 5.2
 check "…and ends once it is gone too" "$(field phase why)" "ended 在电脑上关掉了"
 # The debt settles while a game is being prepared too.
 "$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
-set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher
+set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher "$(pid_id $launcher)"
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 xodus-cli; p5=${pids[-1]}
 kill "$launcher"; sleep 0.3
 check "the launcher gone while its game is prepared: nothing owed (the failure stays shown while that game runs)" "$(field phase) $(/usr/bin/python3 -I "$here/game-state.py" owed)" "quit_failed "
@@ -64,22 +65,30 @@ kill "$p5"; sleep 0.3; get >/dev/null; sleep 5.2; get >/dev/null
 # ends (the new launcher is not the stuck one).
 "$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-6\race.exe'; r6=${pids[-1]}
-set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher
+set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher "$(pid_id $launcher)"
 kill "$launcher"; sleep 0.3
 check "stuck launcher closed, game still up: failure shown, nothing owed" "$(field phase) $(/usr/bin/python3 -I "$here/game-state.py" owed)" "quit_failed "
 "$home/fake/xodus-nexus.bin" 300 & pids+=($!); newer=${pids[-1]}
 kill "$r6"; sleep 0.3; get >/dev/null; sleep 5.2
 check "…a new launcher open and the game closed: ended" "$(field phase)" "ended"
 kill "$newer"
+# The stuck launcher exits and a new Nexus opens with no read in between: the debt is that very process, so it is
+# settled, and the new launcher is never the one closed.
+"$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
+set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher "$(pid_id $launcher)"
+kill "$launcher"; "$home/fake/xodus-nexus.bin" 300 & pids+=($!); fresh=${pids[-1]}; sleep 0.3
+check "stuck launcher gone, a new one open, no read between: nothing owed" "$(field phase) $(/usr/bin/python3 -I "$here/game-state.py" owed)" "ended "
+check "…and no process is owed a close (the new one is never targeted)" "$(/usr/bin/python3 -I "$here/game-state.py" owed-pids)" ""
+kill "$fresh"
 # A launcher failure on display with the game already gone ends once the launcher goes.
 "$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
-set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher; get >/dev/null; sleep 5.2
+set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher "$(pid_id $launcher)"; get >/dev/null; sleep 5.2
 check "a stuck launcher with no game: still failed" "$(field phase)" "quit_failed"
 kill "$launcher"; sleep 0.3
 check "…and ended once the launcher is gone" "$(field phase why)" "ended Nexus 启动器已经关掉了"
 # A retry of that quit really closes the stuck launcher (the game already gone), then ends.
 "$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
-set_ quit_failed "Race Game" pc "Nexus 启动器卡住了：请在电脑上关掉 Nexus（和游戏，如果还开着）" launcher
+set_ quit_failed "Race Game" pc "Nexus 启动器卡住了：请在电脑上关掉 Nexus（和游戏，如果还开着）" launcher "$(pid_id $launcher)"
 set_ launching "Race Game" watch "手表点了 Race Game"
 "$here/game-ctl.sh" stop nexus:Race-Game "Race Game" - >/dev/null; rc=$?
 kill -0 "$launcher" 2>/dev/null; check "a retry closes the stuck launcher it still owed" "$?" "1"

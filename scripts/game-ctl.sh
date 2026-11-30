@@ -119,7 +119,8 @@ case ${1:-} in
     # cleanup" and refuses every new launch until it starts afresh (2026-11-30), so the Nexus launcher is closed too
     # (the next launch starts it again). Only for a Nexus game; Steam is never closed.
     forced_chain=""; graced=" "; rounds=0
-    case $want in nexus*) [ "$owed" = launcher ] && forced_chain=1 ;; esac
+    owed_close=""; stuck_ids=""
+    case $want in nexus*) [ "$owed" = launcher ] && { forced_chain=1; owed_close=1; } ;; esac
     # The game's own programs not yet ended the graceful way (a bootstrap .exe may start the game's .exe after it got
     # its TERM: that one gets its own), while rounds are left (3 at most: the quit stays bounded).
     # Gone for good: a second empty scan 3 s after the first (a program handed over late is seen, not missed).
@@ -131,10 +132,17 @@ case ${1:-} in
       [ -n "$forced_chain" ] || return 0
       # The launcher itself only: a process whose program (its first word) is …/xodus-nexus.bin.
       local pat=${OCW_NEXUS_LAUNCHER_PATTERN:-'^[^ ]*/xodus-nexus\.bin( |$)'}     # (the tests give their own stand-in's)
-      pkill -TERM -u "$(id -u)" -f "$pat" 2>/dev/null
-      for _ in $(seq 20); do pgrep -u "$(id -u)" -f "$pat" >/dev/null; [ $? -eq 1 ] && return 0; sleep 0.5; done
-      pkill -KILL -u "$(id -u)" -f "$pat" 2>/dev/null
-      for _ in 1 2 3 4; do sleep 0.5; pgrep -u "$(id -u)" -f "$pat" >/dev/null; [ $? -eq 1 ] && return 0; done
+      # This quit's own forced run: the launcher running it (any now). A retry of an owed close: only those very
+      # stuck processes, never a launcher opened since.
+      local targets
+      if [ -n "$owed_close" ]; then targets=$(/usr/bin/python3 -I "$HERE/game-state.py" owed-pids 2>/dev/null)
+      else targets=$(pgrep -u "$(id -u)" -f "$pat" | tr '\n' ' '); fi
+      [ -n "${targets// /}" ] || return 0
+      kill -TERM $targets 2>/dev/null
+      for _ in $(seq 20); do alive=""; for p in $targets; do kill -0 "$p" 2>/dev/null && alive=1; done; [ -z "$alive" ] && return 0; sleep 0.5; done
+      kill -KILL $targets 2>/dev/null
+      for _ in 1 2 3 4; do sleep 0.5; alive=""; for p in $targets; do kill -0 "$p" 2>/dev/null && alive=1; done; [ -z "$alive" ] && return 0; done
+      stuck_ids=""; for p in $targets; do s=$(awk '{sub(/.*\) /,""); print $20}' /proc/$p/stat 2>/dev/null) && [ -n "$s" ] && stuck_ids="$stuck_ids $p:$s"; done
       return 1
     }
     # Ended as its launcher expects (2026-11-30: Forza's run cut short by force left Nexus stuck, and a launcher saves
@@ -207,7 +215,7 @@ case ${1:-} in
       printf '%s\n%s\n' "${name:-$want}" "$(date +%s)" > "$RUN/opencode-watch/game-quit-failed"
       notify-send -a opencode-watch "游戏没能完全关掉" "${name:-$want}：请在电脑上关掉它" 2>/dev/null
       if [ -n "$launcher_stuck" ]; then
-        state quit_failed "${name:-$want}" pc "Nexus 启动器卡住了：请在电脑上关掉 Nexus（和游戏，如果还开着）" launcher
+        state quit_failed "${name:-$want}" pc "Nexus 启动器卡住了：请在电脑上关掉 Nexus（和游戏，如果还开着）" launcher "$stuck_ids"
       else
         state quit_failed "${name:-$want}" pc "没能完全关掉：请在电脑上关掉它"
       fi
