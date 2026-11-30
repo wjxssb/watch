@@ -575,9 +575,14 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     const mode = b.mode === "game" ? "game" : b.mode === "model" ? "model" : ""
     if (!mode) return json({ error: "bad_mode" }, 400)
     if (!existsSync(GPU_MODE)) return json({ error: "no_gpu_mode" }, 409)
-    if (switching) return json({ error: "busy" }, 409)
-    // game: free the cards and start Steam (gpu-mode restores the models by itself once Steam and its games quit).
-    const cmd = mode === "game" ? [GPU_MODE, "game"] : [GPU_MODE, "model"]
+    if (switching) return json({ error: "busy", message: "正在切换显卡" }, 409)
+    // game: free the cards and start Steam. model: back to the local models (scripts/game-ctl.sh to-models: only while no
+    // game runs or starts; it closes the idle Nexus launcher, and gpu-mode closes Steam gracefully and starts the models).
+    if (mode === "model") {
+      const check = await run([GAME_CTL, "to-models", "check"], 8000)
+      if (check.code !== 0) return json({ error: "busy", message: check.out.trim() || "现在不能切回本地模型" }, 409)
+    }
+    const cmd = mode === "game" ? [GPU_MODE, "game"] : [GAME_CTL, "to-models"]
     gpuSeen = null
     switching = run(cmd, 300_000).finally(() => { switching = null; gpuSeen = null })
     return json({ ok: true, mode }, 202)

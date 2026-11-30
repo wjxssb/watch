@@ -220,6 +220,36 @@ fun AppsScreen(sessionId: String) {
     val quality = remember { GameQuality.saved(ctx) }
     var armed by remember { mutableStateOf<Int?>(null) }
     var launching by remember { mutableStateOf<Job?>(null) }
+    // The NVIDIA cards: given to the local models or to games, switched here either way (a first tap says what will
+    // happen, a second one does it). After a switch the chip follows the PC until it has finished.
+    var gpuArmed by remember { mutableStateOf(false) }
+    var gpuSwitching by remember { mutableStateOf(false) }
+    fun switchGpu() {
+        val to = if (GameHub.gpu == "game") "model" else "game"
+        if (!gpuArmed) { gpuArmed = true; armed = null; return }
+        gpuArmed = false
+        scope.launch {
+            try {
+                app.store.api.post("/watch/game/mode", buildJsonObject { put("mode", JsonPrimitive(to)) })
+                gpuSwitching = true
+                store.toast(if (to == "model") "正在切回本地模型（1–3 分钟）" else "正在把显卡给游戏")
+                // Followed until the PC says it is done (3 minutes at most: then the chip shows what the PC says).
+                for (i in 0 until 90) {
+                    kotlinx.coroutines.delay(2000)
+                    val now = GameHub.gpuNow(app)
+                    if (now == to) break
+                }
+            } catch (e: io.ocwatch.app.net.ApiException) {
+                store.toast(e.message ?: "现在不能切换")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                store.toast(store.describe(e))
+            } finally {
+                gpuSwitching = false
+            }
+        }
+    }
     // The relay to the PC lives while this list is open (and while a stream it started runs).
     androidx.compose.runtime.DisposableEffect(Unit) { io.ocwatch.app.game.GameNet.useRelay(); onDispose { io.ocwatch.app.game.GameNet.dropRelay() } }
     LaunchedEffect(Unit) { GameHub.load(app) }
@@ -287,7 +317,7 @@ fun AppsScreen(sessionId: String) {
                     armed = null
                     store.api.post("/watch/game/allow", buildJsonObject { put("app", JsonPrimitive(g.appName)) })
                     startGame(g)
-                } else if (GameHub.gpuNow(app) == "game") startGame(g) else armed = g.appId
+                } else if (GameHub.gpuNow(app) == "game") startGame(g) else { armed = g.appId; gpuArmed = false }
             }
         }
 
@@ -302,6 +332,17 @@ fun AppsScreen(sessionId: String) {
                     // 手柄 · 键盘 · 鼠标: pair a controller (games) or a keyboard and mouse (the desktop, every app).
                     Box(Modifier.size(30.dp).clip(CircleShape).background(T.c.surface).focusRing(CircleShape).combinedClickable(onClick = { nav.go("devices", null) }), contentAlignment = Alignment.Center) {
                         Icon(Ic.Bluetooth, "手柄、键盘、鼠标", Modifier.size(16.dp), tint = T.c.accent)
+                    }
+                    // Where the NVIDIA cards are now: the local model (its mark) or games (a gamepad); moving dots while
+                    // they change hands. Tap twice to switch.
+                    if (GameHub.gpu in listOf("model", "game", "switching")) {
+                        val forGames = GameHub.gpu == "game"
+                        Box(Modifier.size(30.dp).clip(CircleShape).background(if (gpuArmed) T.c.yellow.copy(alpha = 0.25f) else T.c.surface).focusRing(CircleShape)
+                            .combinedClickable(onClick = { if (!gpuSwitching && GameHub.gpu != "switching") switchGpu() }), contentAlignment = Alignment.Center) {
+                            if (gpuSwitching || GameHub.gpu == "switching") Dots(modifier = Modifier.size(18.dp, 5.dp))
+                            else Icon(if (forGames) Ic.Gamepad else Ic.Model, if (forGames) "显卡给了游戏：点两下切回本地模型" else "显卡给了本地模型：点两下给游戏",
+                                Modifier.size(16.dp), tint = if (forGames) T.c.purple else T.c.green)
+                        }
                     }
                     if (show) {
                     Row(Modifier.clip(RoundedCornerShape(14.dp)).background(T.c.surface).focusRing(RoundedCornerShape(14.dp))
@@ -338,6 +379,13 @@ fun AppsScreen(sessionId: String) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                     for (t in rows[r]) t()
                     repeat(3 - rows[r].size) { Spacer(Modifier.width(58.dp)) }
+                }
+            }
+            if (gpuArmed) item {
+                Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (GameHub.gpu == "game") Ic.Model else Ic.Gamepad, null, Modifier.size(13.dp), tint = T.c.yellow)
+                    Text(if (GameHub.gpu == "game") " 再点一次 · 切回本地模型（Steam、Nexus 会关）" else " 再点一次 · 显卡给游戏（本地模型会停）",
+                        style = T.t.tiny, color = T.c.yellow)
                 }
             }
             if (armed != null) item {

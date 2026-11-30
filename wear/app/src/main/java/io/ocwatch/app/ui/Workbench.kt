@@ -779,18 +779,8 @@ fun WorkbenchScreen(sessionId: String?) {
                 }
             }
         }
-        // Nothing of a game on the PC now: what last happened to one, as the PC recorded it (closed, refused, why), for
-        // ten minutes, so the wearer always knows where it stands.
-        val last = pcState
-        if (!pcSilent && last != null && pcGame.isEmpty() && pcClosing.isEmpty() && last["phase"].text in listOf("ended", "refused") &&
-            System.currentTimeMillis() / 1000.0 - last["since"].double < 600) item(key = "pc-last") {
-            val refused = last["phase"].text == "refused"
-            Row(morph(ctx.spec).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (refused) Ic.Warn else Ic.Gamepad, null, Modifier.size(14.dp), tint = if (refused) T.c.yellow else T.c.faint)
-                Spacer(Modifier.width(6.dp))
-                Text(last["app"].text + " · " + last["why"].text, style = T.t.tiny, color = T.c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-        }
+        // Nothing of a game on the PC now: nothing is said about it (the user, 2026-11-30: a closed game is closed; a
+        // line saying so stayed for minutes, also after the screen was built anew, and only got in the way).
         items(list?.size ?: 0, key = { list!![it]["id"].text }) { i ->
             val c = list!![i]
             val id = c["id"].text

@@ -12,8 +12,8 @@ android {
         applicationId = "io.ocwatch.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = 29
-        versionName = "1.5.3"
+        versionCode = 30
+        versionName = "1.5.4"
     }
 
     // One APK per CPU family keeps the watch install small (the embedded

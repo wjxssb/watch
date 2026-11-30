@@ -67,6 +67,9 @@ def save(st):
     os.replace(tmp, STATE)
 
 
+AFTER = []                   # steps to take once the record is saved (outside its lock)
+
+
 def event(st, phase, app, by, why, current=True, cause='', stuck='', new_run=False):
     """One step: kept in the history, and (unless [current] is False) what the record says now. [cause]: what a
     quit_failed is about ("launcher": the game is gone but the Nexus launcher could not be closed; "": the game)."""
@@ -79,6 +82,11 @@ def event(st, phase, app, by, why, current=True, cause='', stuck='', new_run=Fal
         if new_run or phase == 'launching' or (phase in ('preparing', 'running') and (not going or st.get('app') != app)):
             st['gen'] = int(st.get('gen', 0)) + 1
             st.pop('run_ids', None)       # a new run collects its own launcher processes
+            st['run_by'] = by             # who started this run (the watch's launch, or the PC itself)
+        if phase == 'ended' and st.get('run_by') == 'watch' and st.get('phase') in ('running', 'preparing', 'quitting', 'quit_failed'):
+            # A game the watch started is over (quit in the game, or closed on the PC): the NVIDIA cards go back to the
+            # local models once the record is saved (game-ctl.sh to-models refuses while any game runs or starts).
+            AFTER.append('to-models')
         # Durations on the monotonic clock (a PC clock set back never freezes them); the wall clock only to show.
         st.update(phase=phase, app=app, by=by, why=why, since=now, since_mono=time.monotonic(), cause=cause)
     if cause == 'launcher':
@@ -463,7 +471,15 @@ def refresh():
                 st.pop('gone_since', None)       # the scan failed: not known, and an absence being timed starts over
             if mark() != before:
                 save(st)
-        return st, known, seen
+    after()
+    return st, known, seen
+
+
+def after():
+    if 'to-models' in AFTER:
+        AFTER.clear()
+        subprocess.Popen(['setsid', '-f', str(HERE / 'game-ctl.sh'), 'to-models'], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 if __name__ == '__main__':

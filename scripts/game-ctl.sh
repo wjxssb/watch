@@ -9,6 +9,10 @@
 #                  a game still starting to appear (as long as a launch claim lasts, 150 s); a running game's own programs first,
 #                  then up to 30 s for its launcher to finish (saves), then what is left: TERM, 5 s, KILL, each time
 #                  only processes that are still that game. Steam and the Nexus launcher stay. Prints what was ended.
+#   to-models [check]  the NVIDIA cards back to the local models after games (gpu-mode's game mode): only while no game
+#                  runs, is being prepared or started, and no quit is at work; then the idle Nexus launcher is closed and
+#                  `gpu-mode model` closes Steam (gracefully) and starts the models. With "check": only whether it may
+#                  (exit 0), else the reason (exit 3). Exit 0 at once when the cards are not given to games.
 set -u
 HELPERS='xalia.exe|services.exe|winedevice.exe|plugplay.exe|explorer.exe|rpcss.exe|svchost.exe|tabtip.exe|conhost.exe|steam.exe|start.exe|wineboot.exe|winemenubuilder.exe|steamwebhelper.exe|steamservice.exe|rundll32.exe|cmd.exe'
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
@@ -68,6 +72,42 @@ case ${1:-} in
     printf '%s\n' "$found" | sed 's/^[0-9]* //' | tr 'A-Z' 'a-z' | grep -E '\.exe$' | grep -qvxE "$HELPERS" && exit 0
     [ "$scanned" -eq 0 ] && exit 1
     exit 3
+    ;;
+  to-models)
+    # The user, 2026-11-30: after quitting GTA V or Forza on the watch the cards stayed with the games (Steam and
+    # Nexus stay open after their game, and gpu-mode gives the cards back only once both are closed), so the local
+    # model never came back. Games and the models are switched on the watch, either way, at any time.
+    GPU=$HOME/.local/bin/gpu-mode
+    [ -x "$GPU" ] || { echo "没有 gpu-mode"; exit 3; }
+    [ -e "$RUN/gpu-mode.gaming" ] || [ "$("$GPU" status 2>/dev/null | sed -n 's/^模式:[[:space:]]*//p' | head -1 | grep -c 游戏)" -gt 0 ] || exit 0
+    mkdir -p "$RUN/opencode-watch"
+    exec 7>"$RUN/opencode-watch/gpu-switch.lock"
+    flock -n 7 || { echo "正在切换显卡"; exit 3; }
+    busy() {
+      local claim=$RUN/opencode-watch/game-launching c
+      if [ -f "$claim" ]; then
+        c=$(sed -n 4p "$claim"); case $c in ''|*[!0-9]*) c=0 ;; esac
+        if [ $(( $(up) - c )) -lt 150 ] && [ "$(sed -n 3p "$claim")" != up ]; then echo "$(sed -n 1p "$claim") 正在启动"; return 0; fi
+        [ -n "$(alive_ids "$(sed -n 5p "$claim")")" ] && { echo "$(sed -n 1p "$claim") 正在启动"; return 0; }
+      fi
+      /usr/bin/python3 -I "$HERE/game-state.py" quit-alive 2>/dev/null && { echo "游戏正在关闭"; return 0; }
+      local g; g=$("$0" running); case $? in 0) echo "电脑上还开着 $g：先退出它"; return 0 ;; 1) ;; *) echo "电脑上的游戏查不清楚"; return 0 ;; esac
+      "$0" preparing >/dev/null; case $? in 0) echo "电脑上有游戏正在启动"; return 0 ;; 1) ;; *) echo "电脑上的游戏查不清楚"; return 0 ;; esac
+      return 1
+    }
+    busy && exit 3
+    [ "${2:-}" = check ] && exit 0
+    # The Nexus launcher with no game (gpu-mode never closes it, and keeps the cards while it runs): closed, TERM then
+    # KILL after 15 s, each signal only to that very process. Steam is left to gpu-mode (its own graceful shutdown).
+    pat=${OCW_NEXUS_LAUNCHER_PATTERN:-'^[^ ]*/xodus-nexus\.bin( |$)'}
+    ids=""; for p in $(pgrep -u "$(id -u)" -f "$pat"); do ids="$ids $(proc_id "$p")"; done
+    if [ -n "${ids// /}" ]; then
+      signal_ids TERM $ids
+      for _ in $(seq 30); do [ -z "$(alive_ids $ids)" ] && break; sleep 0.5; done
+      signal_ids KILL $ids
+    fi
+    busy && exit 3          # (a game tapped meanwhile: it keeps the cards)
+    exec "$GPU" model
     ;;
   stop)
     want=${2:-}; name=${3:-}; admitted=${4:--}       # the token of the launch there when the quit was confirmed (- none)
@@ -378,6 +418,9 @@ case ${1:-} in
       else state quit_failed "${name:-$want}" pc "没能完全关掉：请在电脑上关掉它"; fi
     fi
     if [ $out -eq 2 ]; then exit 5; fi
+    # A quit from the watch (it names its run) that closed its game: the cards go back to the local models (it refuses
+    # by itself while another game runs or starts).
+    [ -n "$run_gen" ] && setsid -f "$0" to-models >/dev/null 2>&1 < /dev/null
     exit 0
     ;;
   *) echo "usage: game-ctl.sh running | has|stop steam:<appid>|nexus" >&2; exit 2 ;;

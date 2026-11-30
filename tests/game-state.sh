@@ -219,4 +219,32 @@ export OCW_NEXUS_LAUNCHER_PATTERN="^$home/never-there( |\$)"
 "$here/game-ctl.sh" stop nexus:Race-Game "Race Game" - >/dev/null
 check "退出 through game-ctl.sh: ended, by the watch, 已关闭" "$(field phase by why)" "ended watch 已关闭"
 check "…its quitting step is in the history" "$(get | /usr/bin/python3 -I -c "import json,sys; print([e['phase'] for e in json.load(sys.stdin)['history']][-2:])")" "['quitting', 'ended']"
+# Back to the local models (game-ctl.sh to-models), with a stand-in gpu-mode in the scratch home: refused while a game
+# runs; with none, the idle Nexus launcher is closed and gpu-mode model is asked.
+mkdir -p "$home/.local/bin"; printf '#!/bin/sh\necho "$*" >> "%s/gpu-calls"\n[ "$1" = status ] && echo "模式:      游戏"\nexit 0\n' "$home" > "$home/.local/bin/gpu-mode"
+chmod +x "$home/.local/bin/gpu-mode"; touch "$home/run/gpu-mode.gaming"
+spawn SteamAppId=4242 'C:\city\city.exe'; c9=${pids[-1]}
+msg=$("$here/game-ctl.sh" to-models check); rc=$?
+check "to-models refused while a game runs" "$msg $rc" "电脑上还开着 city.exe：先退出它 3"
+kill "$c9"; sleep 0.3
+"$home/fake/xodus-nexus.bin" 300 & pids+=($!); nx=${pids[-1]}
+export OCW_NEXUS_LAUNCHER_PATTERN="^$home/fake/xodus-nexus\\.bin( |\$)"
+"$here/game-ctl.sh" to-models; sleep 0.3
+kill -0 "$nx" 2>/dev/null; check "to-models: the idle Nexus launcher closed, then gpu-mode model asked" "$? $(grep -c '^model' "$home/gpu-calls")" "1 1"
+rm -f "$home/run/gpu-mode.gaming"; : > "$home/gpu-calls"
+printf '#!/bin/sh\necho "$*" >> "%s/gpu-calls"\n[ "$1" = status ] && echo "模式:      模型"\nexit 0\n' "$home" > "$home/.local/bin/gpu-mode"
+"$here/game-ctl.sh" to-models; check "to-models with the cards already on the models: nothing asked" "$(grep -c '^model' "$home/gpu-calls")" "0"
+# A game the watch started, quit inside the game: once the record says it ended, the cards go back to the models.
+printf '#!/bin/sh\necho "$*" >> "%s/gpu-calls"\n[ "$1" = status ] && echo "模式:      游戏"\nexit 0\n' "$home" > "$home/.local/bin/gpu-mode"
+touch "$home/run/gpu-mode.gaming"; : > "$home/gpu-calls"
+set_ launching "Race Game" watch "手表点了 Race Game"
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-9\race.exe'; r9=${pids[-1]}
+check "a watch launch running" "$(field phase)" "running"
+kill "$r9"; sleep 0.3; get >/dev/null; sleep 5.2
+check "…quit inside the game: ended" "$(field phase)" "ended"
+sleep 2; check "…and the cards go back to the local models (gpu-mode model asked once)" "$(grep -c '^model' "$home/gpu-calls")" "1"
+spawn SteamAppId=4242 'C:\city\city.exe'; c10=${pids[-1]}; : > "$home/gpu-calls"
+check "a game started on the PC itself" "$(field phase by)" "running pc"
+kill "$c10"; sleep 0.3; get >/dev/null; sleep 5.2; get >/dev/null; sleep 2
+check "…ended on the PC: the cards are left as they are" "$(grep -c '^model' "$home/gpu-calls")" "0"
 exit $fail
