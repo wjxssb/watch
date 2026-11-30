@@ -91,11 +91,24 @@ def node_id(objects, name):
 
 def recording(objects):
     """Sunshine is recording the sink right now (a stream to the watch is live)."""
+    if os.environ.get('OCW_STREAM_AUDIO_TEST_RECORDING') == '1':
+        return True                        # the tests: as if Sunshine recorded
     for n in nodes(objects, 'Stream/Input/Audio'):
         p = n['info']['props']
         if 'sunshine' in (str(p.get('application.process.binary', '')) + str(p.get('application.name', '')) + str(p.get('node.name', ''))).lower():
             return True
     return False
+
+
+def targets(objects):
+    """Each stream's own chosen output (target.object in the default metadata), by node id."""
+    out = {}
+    for o in objects:
+        if o.get('type') == 'PipeWire:Interface:Metadata' and o.get('props', {}).get('metadata.name') == 'default':
+            for m in o.get('metadata') or []:
+                if m.get('key') == 'target.object':
+                    out[m.get('subject')] = m.get('value')
+    return out
 
 
 def current():
@@ -125,12 +138,13 @@ def run():
     while Sunshine records does the watch get sound: the current app's (apps.json prep-cmd says which: a game's own
     streams moved into the sink, or the whole desktop copied into it). Not recording: everything plays on the PC."""
     STATE.mkdir(parents=True, exist_ok=True)
-    moved, copy, home, pinned = set(), None, '', set()
+    # moved: node id -> its own target before (None: it followed the default); pinned: Sunshine's recordings held.
+    moved, copy, home, pinned = {}, None, '', set()
 
     def put_back():
         nonlocal copy
-        for node in list(moved):
-            set_target(node, None)
+        for node, before in list(moved.items()):
+            set_target(node, before if isinstance(before, str) and before and before != SINK else None)
         moved.clear()
         if copy:
             copy.terminate()
@@ -170,6 +184,11 @@ def run():
         objects = dump()
         if node_id(objects, SINK) is None:
             ensure_sink()
+        # Streams that are gone are forgotten (PipeWire gives their ids to new ones).
+        alive = {o['id'] for o in objects if o.get('type') == 'PipeWire:Interface:Node'}
+        for gone in [n for n in moved if n not in alive]:
+            del moved[gone]
+        pinned &= alive
         # Sunshine's recording is held on the sink (it would follow the default back to the PC's own output).
         for n in nodes(objects, 'Stream/Input/Audio'):
             p = n['info']['props']
@@ -204,8 +223,8 @@ def run():
                 except (TypeError, ValueError):
                     continue
                 if pid in pids and n['id'] not in moved:
+                    moved[n['id']] = targets(objects).get(n['id'])     # where it played by its own choice, to go back to
                     set_target(n['id'], SINK)
-                    moved.add(n['id'])
         time.sleep(1)
 
 

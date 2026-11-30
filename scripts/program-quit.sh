@@ -3,12 +3,13 @@
 # the program GNOME started from that .desktop file lives in a scope of its own (app-gnome-<id>-<pid>.scope, also
 # app-<id>-<pid>.scope); every such scope is asked to end (TERM), then, after 10 s, made to (KILL). Programs started
 # otherwise (the agent's own, OpenCode's) are in other scopes and never touched. Prints the scopes ended; --check only
-# prints them. Exit 1: no such program running; 3: it did not end.
+# prints them. Exit 1: no such program running; 3: it did not end; 4: the units could not be listed.
 set -u
 id=${1:?desktop id}; id=${id%.desktop}
 case $id in *[!A-Za-z0-9._-]*|'') echo "program-quit.sh: $id?" >&2; exit 2 ;; esac
 esc=$(systemd-escape -- "$id")
-scopes=$(systemctl --user list-units --type=scope --all --plain --no-legend 2>/dev/null | awk '{print $1}' |
+units=$(systemctl --user list-units --type=scope --all --plain --no-legend 2>/dev/null) || exit 4     # could not look
+scopes=$(printf '%s\n' "$units" | awk '{print $1}' |
   grep -E "^app-(gnome-)?$(printf '%s' "$esc" | sed 's/[.\\]/\\&/g')-[0-9]+\.scope$")
 [ -n "$scopes" ] || exit 1
 printf '%s\n' "$scopes"

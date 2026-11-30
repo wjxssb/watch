@@ -27,6 +27,11 @@ RES=$RUN/opencode-watch/game-launching
 exec 9>"$RUN/opencode-watch/game-launch.lock"
 flock -w 5 9 || refuse ""
 mine=""
+# A quit still cancelling a launch (game-ctl.sh stop): nothing starts until it is done.
+CANCEL=$RUN/opencode-watch/game-cancelling
+if [ -f "$CANCEL" ] && [ "$(sed -n 2p "$CANCEL")" -gt "$(date +%s)" ] 2>/dev/null; then
+  refuse "$(sed -n 1p "$CANCEL") 正在关闭：稍等一下再开 $name"
+fi
 # A claim whose game came up and is gone again (closed on the PC) no longer holds it.
 if [ -f "$RES" ] && [ "$(sed -n 3p "$RES")" = up ] && ! running_game >/dev/null; then rm -f "$RES"; fi
 if [ -f "$RES" ] && [ $(( $(date +%s) - $(stat -c %Y "$RES") )) -lt 150 ]; then

@@ -3,7 +3,7 @@
 #   running        prints the program name of a game running now (exit 0), or nothing (exit 1): any game counts
 #   has <game>     exit 0 when that game (steam:<appid> | nexus) has a process running
 #   pids <game>    the process ids of that game's Windows side, one per line
-#   stop <game> [token]  ends that game only (and cancels the launch with that token): <game> is steam:<appid> (every process Steam started for that app: the
+#   stop <game> [name]   ends that game only (and cancels the launch of <name> still in its claim's life): <game> is steam:<appid> (every process Steam started for that app: the
 #                  SteamAppId in its environment) or nexus (the games under Nexus's games folder). Cancels
 #                  a game still starting to appear (as long as a launch claim lasts, 150 s), asks it to close (TERM), and after 15 s makes it (KILL), each time
 #                  only processes that are still that game. Steam and the Nexus launcher stay. Prints what was ended.
@@ -60,11 +60,6 @@ case ${1:-} in
       { sed -n 1,2p "$claim"; echo up; } > "$claim.new" && touch -r "$claim" "$claim.new" && mv "$claim.new" "$claim"
     fi
     ;;
-  token)
-    # The token of the launch claim for <name> while it is fresh (for a quit to cancel exactly that launch).
-    claim=$RUN/opencode-watch/game-launching
-    [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "${2:-}" ] && [ $(( $(date +%s) - $(stat -c %Y "$claim") )) -lt 150 ] && sed -n 2p "$claim"
-    ;;
   pids)
     case ${2:-} in steam:[0-9]*|nexus) of_game "$2" | cut -d' ' -f1 ;; *) exit 2 ;; esac
     ;;
@@ -72,17 +67,22 @@ case ${1:-} in
     case ${2:-} in steam:[0-9]*|nexus) [ -n "$(of_game "$2")" ] ;; *) exit 2 ;; esac
     ;;
   stop)
-    want=${2:-}
-    case $want in steam:[0-9]*|nexus) ;; *) echo "game-ctl.sh stop steam:<appid>|nexus" >&2; exit 2 ;; esac
+    want=${2:-}; name=${3:-}
+    case $want in steam:[0-9]*|nexus) ;; *) echo "game-ctl.sh stop steam:<appid>|nexus [name]" >&2; exit 2 ;; esac
     claim=$RUN/opencode-watch/game-launching
+    cancel=$RUN/opencode-watch/game-cancelling
     lock=$RUN/opencode-watch/game-launch.lock
-    # The launch still starting, if any: its token. A quit cancels it: every process of this game that appears is
-    # ended, for as long as that launch can still produce one (its claim's 150 s), so it can never start after.
-    # Only the launch this quit was confirmed for (its token, given by the gateway): never a later one.
-    token=${3:-}; until=$(date +%s)
-    if [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" = "$token" ]; then
-      until=$(( $(stat -c %Y "$claim") + 150 ))
+    mkdir -p "$RUN/opencode-watch"
+    # Under the launch lock, at once: the launch of this game still in its claim's life (its token and deadline), and
+    # a mark that a quit is cancelling it (game-launch.sh refuses to start this game again until it is done).
+    token=""; until=$(date +%s)
+    exec 9>"$lock"; flock -w 5 9 || exit 4
+    if [ -n "$name" ] && [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "$name" ]; then
+      deadline=$(( $(stat -c %Y "$claim") + 150 ))
+      if [ "$deadline" -gt "$(date +%s)" ]; then token=$(sed -n 2p "$claim"); until=$deadline; fi
     fi
+    printf '%s\n%s\n' "$name" "$until" > "$cancel"
+    exec 9>&-
     end_them() {
       local list
       list=$(of_game "$want")
@@ -97,13 +97,17 @@ case ${1:-} in
       return 0
     }
     end_them
-    while [ "$(date +%s)" -lt "$until" ]; do sleep 1; end_them >/dev/null; done
-    # That launch is over: its claim goes, under the launch lock and only if it is still the same one.
-    if [ -n "$token" ]; then
-      exec 9>"$lock"
-      if flock -w 5 9 && [ "$(sed -n 2p "$claim" 2>/dev/null)" = "$token" ]; then rm -f "$claim"; fi
-      exec 9>&-
+    # Until that launch can no longer produce a process; never past a newer launch replacing its claim.
+    while [ "$(date +%s)" -lt "$until" ]; do
+      [ -n "$token" ] && [ -f "$claim" ] && [ "$(sed -n 2p "$claim")" != "$token" ] && break
+      sleep 1; end_them >/dev/null
+    done
+    exec 9>"$lock"
+    if flock -w 5 9; then
+      if [ -n "$token" ] && [ "$(sed -n 2p "$claim" 2>/dev/null)" = "$token" ]; then rm -f "$claim"; fi
+      rm -f "$cancel"
     fi
+    exec 9>&-
     ;;
   *) echo "usage: game-ctl.sh running | has|stop steam:<appid>|nexus" >&2; exit 2 ;;
 esac
