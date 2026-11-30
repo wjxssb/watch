@@ -79,6 +79,16 @@ fi
 other=$(running_game); seen=$?
 if [ $seen -eq 0 ]; then refuse "电脑上还开着 $other：先关掉它，再开 $name"
 elif [ $seen -ne 1 ]; then refuse "电脑上正在运行的游戏查不清楚：稍后再试 $name"; fi
+# A Nexus launcher left stuck by a quit ("still finishing cleanup": it refuses every launch) is closed first, so this
+# launch starts a fresh one; one that will not close: said, and nothing starts.
+if [ "$how" = nexus ] && [ "$(/usr/bin/python3 -I "$(dirname "$0")/game-state.py" owed 2>/dev/null)" = launcher ]; then
+  pat=${OCW_NEXUS_LAUNCHER_PATTERN:-'^[^ ]*/xodus-nexus\.bin( |$)'}
+  pkill -TERM -u "$(id -u)" -f "$pat" 2>/dev/null
+  for _ in $(seq 20); do pgrep -u "$(id -u)" -f "$pat" >/dev/null || break; sleep 0.5; done
+  pkill -KILL -u "$(id -u)" -f "$pat" 2>/dev/null; sleep 0.5
+  pgrep -u "$(id -u)" -f "$pat" >/dev/null && refuse "Nexus 启动器卡住了，关不掉：请在电脑上关掉 Nexus 再开 $name"
+  /usr/bin/python3 -I "$(dirname "$0")/game-state.py" paid >/dev/null 2>&1
+fi
 mine="$$-$(date +%s%N)"
 printf '%s\n%s\n' "$name" "$mine" > "$RES"
 state launching "$name" watch "手表点了 $name"

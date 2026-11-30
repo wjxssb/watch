@@ -62,6 +62,8 @@ def event(st, phase, app, by, why, current=True, cause=''):
     if current:
         st.pop('gone_since', None)      # an absence is timed for the state it was seen in, never carried into a new one
         st.update(phase=phase, app=app, by=by, why=why, since=now, cause=cause)
+    if cause == 'launcher':
+        st['owed'] = 'launcher'         # the stuck Nexus launcher is owed a close, whatever the record shows meanwhile
     st['history'] = (st.get('history') or [])[-(HISTORY - 1):] + [
         {'seq': st['seq'], 't': now, 'phase': phase, 'app': app, 'by': by, 'why': why}]
 
@@ -179,6 +181,9 @@ def reconcile(st, seen):
             ours = app == prep and phase == 'launching'
             event(st, 'preparing', prep, 'watch' if ours else 'pc', '启动器正在准备')
         return known
+    # The owed close of a stuck Nexus launcher is settled once no launcher runs (closed on the PC, or by a launch).
+    if st.get('owed') == 'launcher' and not launcher:
+        st.pop('owed', None)
     if not known:
         st.pop('gone_since', None)   # not everything could be looked at: no change on a guess, and the absence starts over
         return False
@@ -214,10 +219,17 @@ def main(argv):
             event(st, argv[1], argv[2][:200], argv[3], argv[4][:300], current=not busy, cause=(argv[5] if len(argv) == 6 else '')[:20])
             save(st)
         return 0
-    if argv[:1] == ['cause'] and len(argv) == 2:
-        # What a failed quit of <app> still owes (launcher: its stuck Nexus launcher), "" for anything else.
-        st = load()
-        sys.stdout.write((st.get('cause') or '') if st['phase'] == 'quit_failed' and st['app'] == argv[1] else '')
+    if argv == ['owed']:
+        # What is still owed after a quit: "launcher" (a stuck Nexus launcher to close), "" nothing.
+        sys.stdout.write(load().get('owed') or '')
+        return 0
+    if argv == ['paid']:
+        # The owed launcher was closed (by a launch or a quit that closed it).
+        with open(LOCK, 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            st = load()
+            if st.pop('owed', None) is not None:
+                save(st)
         return 0
     if argv != ['get']:
         sys.stderr.write('usage: game-state.py set <phase> <app> <watch|pc> <why> | get\n')
@@ -234,12 +246,12 @@ def main(argv):
         st = load()
         known = False
         if float(st.get('since') or 0) < started:
-            before = (st.get('seq'), st.get('gone_since'))
+            before = (st.get('seq'), st.get('gone_since'), st.get('owed'))
             if seen is not None:
                 known = reconcile(st, seen)
             else:
                 st.pop('gone_since', None)       # the scan failed: not known, and an absence being timed starts over
-            if (st.get('seq'), st.get('gone_since')) != before:
+            if (st.get('seq'), st.get('gone_since'), st.get('owed')) != before:
                 save(st)
         out = dict(st, known=known, history=st.get('history', [])[-10:])
         out.pop('gone_since', None)

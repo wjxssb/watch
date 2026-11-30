@@ -464,7 +464,9 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // Running, or still being prepared by its launcher (also one started in Steam or Nexus itself): any process of it;
     // a scan that failed is not "none": the quit is tried (it ends only what is that game's).
     const procs = id ? await run([GAME_CTL, "pids", id], 4000) : null
-    if (!id || !(starting || !procs!.ok || procs!.out.trim() !== "")) return json({ error: "not_running" }, 409)
+    // Or a stuck Nexus launcher still owed a close by an earlier quit of a Nexus game (the retry closes it).
+    const owed = id?.startsWith("nexus") ? (await run(["/usr/bin/python3", "-I", GAME_STATE, "owed"], 3000)).out.trim() : ""
+    if (!id || !(starting || owed === "launcher" || !procs!.ok || procs!.out.trim() !== "")) return json({ error: "not_running" }, 409)
     // Done here, whatever the watch does next (it may sleep or leave): only that game's processes; one still
     // starting is waited for. Sunshine's session is left alone (the watch lets a session whose game is gone give way).
     // The worker takes the launch it cancels under the launch lock at once (and marks the quit, so this game does not

@@ -45,18 +45,28 @@ export OCW_NEXUS_LAUNCHER_PATTERN="^$home/fake/xodus-nexus\\.bin( |\$)"
 set_ quit_failed "Race Game" pc "游戏关了，但 Nexus 启动器卡住了：请在电脑上关掉 Nexus" launcher
 get >/dev/null; sleep 5.2
 check "a stuck launcher's failure stays while it runs" "$(field phase)" "quit_failed"
-check "…and a retry is told it still owes closing the launcher" "$(/usr/bin/python3 -I "$here/game-state.py" cause "Race Game")" "launcher"
+check "…and closing the launcher stays owed" "$(/usr/bin/python3 -I "$here/game-state.py" owed)" "launcher"
+set_ launching "Race Game" watch "手表点了 Race Game"
+check "…even after another step replaced the failure on display" "$(/usr/bin/python3 -I "$here/game-state.py" owed)" "launcher"
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-4\race.exe'; r4=${pids[-1]}
 kill "$launcher"; sleep 0.3
-check "launcher gone but the game still up: still failed" "$(field phase)" "quit_failed"
+check "the launcher gone: the game shows as it runs, and nothing is owed any more" "$(field phase) $(/usr/bin/python3 -I "$here/game-state.py" owed)" "running "
 kill "$r4"; sleep 0.3; get >/dev/null; sleep 5.2
-check "…and ends once both are gone" "$(field phase why)" "ended Nexus 启动器已经关掉了"
+check "…and ends once it is gone too" "$(field phase why)" "ended 在电脑上关掉了"
+# A launcher failure on display with the game already gone ends once the launcher goes.
+"$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
+set_ quit_failed "Race Game" pc "Nexus 启动器卡住了" launcher; get >/dev/null; sleep 5.2
+check "a stuck launcher with no game: still failed" "$(field phase)" "quit_failed"
+kill "$launcher"; sleep 0.3
+check "…and ended once the launcher is gone" "$(field phase why)" "ended Nexus 启动器已经关掉了"
 # A retry of that quit really closes the stuck launcher (the game already gone), then ends.
 "$home/fake/xodus-nexus.bin" 300 & pids+=($!); launcher=${pids[-1]}
 set_ quit_failed "Race Game" pc "Nexus 启动器卡住了：请在电脑上关掉 Nexus（和游戏，如果还开着）" launcher
+set_ launching "Race Game" watch "手表点了 Race Game"
 "$here/game-ctl.sh" stop nexus:Race-Game "Race Game" - >/dev/null; rc=$?
 kill -0 "$launcher" 2>/dev/null; check "a retry closes the stuck launcher it still owed" "$?" "1"
 check "…and the quit ends: 已关闭" "$rc $(field phase why)" "0 ended 已关闭"
+check "…and nothing is owed any more" "$(/usr/bin/python3 -I "$here/game-state.py" owed)" ""
 unset OCW_NEXUS_LAUNCHER_PATTERN
 set_ refused "City Game" pc "电脑上还开着 X：先关掉它"
 check "a refusal is kept with its reason" "$(field phase why)" "refused 电脑上还开着 X：先关掉它"
