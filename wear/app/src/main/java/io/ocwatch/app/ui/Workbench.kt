@@ -618,7 +618,9 @@ fun WorkbenchScreen(sessionId: String?) {
         while (isActive) {
             try {
                 val (r, _) = app.api.feed(if (stamp == null) jsonOf("op" to "cards") else jsonOf("op" to "cards", "since" to stamp, "wait" to 20))
-                cards = r["cards"].arr.mapNotNull { it.obj }.filter { !it["hidden"].bool }
+                // The side panel's 「整个桌面」 card is always there on the PC; on the watch the desktop is 应用 → 桌面
+                // (the whole screen, streamed), so it is not listed as one more window.
+                cards = r["cards"].arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["kind"].text != "desktop" }
                 stamp = r["stamp"].long.takeIf { it > 0 }
                 feedError = ""
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1096,7 +1098,10 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // Every operation on the window goes out in order, one after another (a click then a drag never arrive swapped).
     val ops = remember(cardId) { kotlinx.coroutines.channels.Channel<JsonObject>(kotlinx.coroutines.channels.Channel.UNLIMITED) }
     LaunchedEffect(ops) { for (body in ops) runCatching { app.api.feed(body) }.onFailure { status = store.describe(it) } }
-    fun act(body: JsonObject) { ops.trySend(body) }
+    // A mouse click waiting a moment to become a double click: anything else sent to the window sends it first.
+    val waiting = remember(cardId) { arrayOfNulls<Pair<kotlinx.coroutines.Job, () -> Unit>>(1) }
+    fun flushClick() { waiting[0]?.let { (job, send) -> waiting[0] = null; if (job.isActive) { job.cancel(); send() } } }
+    fun act(body: JsonObject) { flushClick(); ops.trySend(body) }
     val typing = rememberTextInput { text -> act(jsonOf("op" to "text", "card" to cardId, "text" to text)) }
     val address = rememberTextInput { text ->
         val t = text.trim()
@@ -1320,7 +1325,6 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 .pointerInput(cardId, bw, bh, w, h) {
                     val P = androidx.compose.ui.input.pointer.PointerEventPass.Initial
                     var lastClick = 0L; var lastAt = Offset.Zero; var clicks = 0
-                    var pendingMouse: kotlinx.coroutines.Job? = null
                     awaitPointerEventScope {
                         while (true) {
                             val ev = awaitPointerEvent(P)
@@ -1351,23 +1355,28 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                     val f = fractionAt(start) ?: continue
                                     val moved = path.size > 1 && (path.last() - start).getDistance() > viewConfiguration.touchSlop
                                     if (moved && button == 1) {
-                                        pendingMouse?.let { if (it.isActive) { it.cancel(); fractionAt(lastAt)?.let { at -> pointer("click", at, mapOf("button" to 1, "clicks" to clicks.coerceAtMost(3), "take" to true)) } } }
-                                        pendingMouse = null
                                         val pts = path.mapNotNull { fractionAt(onWindow(it)) }
                                         if (pts.size > 1) pointer("drag", pts.first(), mapOf("button" to 1, "take" to true, "to" to pts.drop(1).map { listOf(it.x, it.y) }))
                                     } else if (button != 1) {
-                                        pendingMouse?.cancel(); pendingMouse = null
-                                        pointer("click", f, mapOf("button" to button, "clicks" to 1, "take" to true))
+                                        pointer("click", f, mapOf("button" to button, "clicks" to 1, "take" to true))     // a waiting click goes first
                                     } else {
                                         // Quick clicks in one place are one double (or triple) click on the PC: the click waits
-                                        // a moment for the next one, and only the whole of it is sent, once.
+                                        // a moment for the next one there, and only the whole of it is sent, once; anything
+                                        // else (another place, another button, a key, the wheel) sends it first.
                                         val now = System.currentTimeMillis()
-                                        clicks = if (pendingMouse?.isActive == true && now - lastClick < 400 && (start - lastAt).getDistance() < 12f) clicks + 1 else 1
+                                        val joins = waiting[0]?.first?.isActive == true && now - lastClick < 400 && (start - lastAt).getDistance() < 12f
+                                        if (joins) waiting[0]?.first?.cancel() else flushClick()
+                                        waiting[0] = null
+                                        clicks = if (joins) clicks + 1 else 1
                                         lastClick = now; lastAt = start
-                                        pendingMouse?.cancel()
                                         val n = clicks.coerceAtMost(3)
-                                        pendingMouse = if (n >= 3) { pointer("click", f, mapOf("button" to 1, "clicks" to 3, "take" to true)); null }
-                                        else scope.launch { kotlinx.coroutines.delay(320); pointer("click", f, mapOf("button" to 1, "clicks" to n, "take" to true)) }
+                                        val send = { pointer("click", f, mapOf("button" to 1, "clicks" to n, "take" to true)); Unit }
+                                        if (n >= 3) send()
+                                        else {
+                                            lateinit var job: kotlinx.coroutines.Job
+                                            job = scope.launch { kotlinx.coroutines.delay(320); if (waiting[0]?.first === job) { waiting[0] = null; send() } }
+                                            waiting[0] = job to send
+                                        }
                                     }
                                 }
                                 else -> {}

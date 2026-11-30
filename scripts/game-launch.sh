@@ -31,10 +31,25 @@ running_game() {
   done
   return 1
 }
+# A game being started holds the PC for a while (until its own process is up, which the check above then sees): a
+# second launch meanwhile (Sunshine ended the first one's launcher) is refused too. Check and claim under one lock.
+mkdir -p "$RUN/opencode-watch"
+RES=$RUN/opencode-watch/game-launching
+exec 9>"$RUN/opencode-watch/game-launch.lock"
+flock -w 5 9 || exit 1
+if [ -f "$RES" ] && [ $(( $(date +%s) - $(stat -c %Y "$RES") )) -lt 150 ]; then
+  was=$(head -c 200 "$RES")
+  if [ "$was" != "$name" ]; then
+    notify-send -a opencode-watch "游戏没有启动" "$was 还在启动：等它开起来（或关掉它）再开 $name" 2>/dev/null || :
+    exit 1
+  fi
+fi
 if other=$(running_game); then
   notify-send -a opencode-watch "游戏没有启动" "电脑上还开着 $other：先关掉它，再开 $name" 2>/dev/null || :
   exit 1
 fi
+printf '%s' "$name" > "$RES"
+exec 9>&-                # the claim is the file; the lock was only for checking and claiming at once
 ALLOW=$RUN/opencode-watch/game-allow
 GPU=$HOME/.local/bin/gpu-mode
 mode=$("$GPU" status 2>/dev/null | sed -n 's/^模式:[[:space:]]*//p' | head -1)
@@ -46,5 +61,6 @@ if mv "$ALLOW" "$claim" 2>/dev/null; then
   rm -f "$claim"
   if [ "$age" -le 60 ] && [ "$for_app" = "$name" ]; then exec "$GPU" "$how" "$@"; fi
 fi
+rm -f "$RES"             # nothing starts: the PC is free again
 notify-send -a opencode-watch "游戏没有启动" "显卡还在跑本地模型：请在手表上确认切到游戏模式" 2>/dev/null || :
 exit 1
