@@ -53,6 +53,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -196,7 +201,7 @@ fun ListScreen(
             if (snap) TransformingLazyColumn(
                 state = state,
                 contentPadding = padding,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().turnToScroll(state),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 flingBehavior = androidx.wear.compose.foundation.lazy.TransformingLazyColumnDefaults.snapFlingBehavior(state),
@@ -204,7 +209,7 @@ fun ListScreen(
             else TransformingLazyColumn(
                 state = state,
                 contentPadding = padding,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().turnToScroll(state),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) { content(ctx) }
@@ -581,4 +586,82 @@ fun RowScope.Flex() = Spacer(Modifier.weight(1f))
 fun Modifier.focusRing(shape: androidx.compose.ui.graphics.Shape): Modifier {
     var focused by remember { mutableStateOf(false) }
     return this.onFocusChanged { focused = it.isFocused }.then(if (focused) Modifier.border(2.dp, T.c.accent, shape) else Modifier)
+}
+
+// --------------------------------------------------------------------- turning to scroll
+
+/**
+ * Turning along the rim scrolls (as the video app's circle seeks): a finger that starts near the edge of the dial and
+ * travels round it scrolls down when it turns clockwise and up when it turns the other way, by the angle turned (one
+ * turn ≈ 1.6 screens), with a tick every 20° and a fling at the end. A straight drag, from anywhere, stays an ordinary
+ * scroll (it hardly turns), and the left-edge strip stays the system's way back. While turning, a thin arc follows the
+ * finger along the rim.
+ */
+@Composable
+fun Modifier.turnToScroll(state: androidx.compose.foundation.gestures.ScrollableState): Modifier {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val ctx = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val fling = androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior()
+    val accent = T.c.accent
+    // The arc drawn while turning: where it started and how far it has gone (radians), or nothing.
+    var arc by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    return this
+        .pointerInput(state) {
+            val rim = 44.dp.toPx(); val backStrip = 24.dp.toPx(); val dead = 22.dp.toPx()
+            val engageAt = Math.toRadians(15.0).toFloat(); val tickAt = Math.toRadians(20.0).toFloat()
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                val c = Offset(size.width / 2f, size.height / 2f)
+                val radius = minOf(size.width, size.height) / 2f
+                if ((down.position - c).getDistance() < radius - rim || down.position.x < backStrip) return@awaitEachGesture
+                fun angleOf(p: Offset) = kotlin.math.atan2(p.y - c.y, p.x - c.x)      // grows clockwise (y points down)
+                val pxPerTurn = size.height * 1.6f
+                var last = angleOf(down.position)
+                var sweep = 0f; var engaged = false; var start = last; var nextTick = tickAt
+                val recent = ArrayDeque<Pair<Long, Float>>()        // (time, pixels scrolled) of the last moments: the fling's speed
+                while (true) {
+                    val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!ch.pressed || ev.changes.count { it.pressed } > 1) break
+                    if ((ch.position - c).getDistance() < dead) { last = angleOf(ch.position); continue }     // the angle is noise there
+                    val a = angleOf(ch.position)
+                    var d = a - last
+                    if (d > Math.PI) d -= (2 * Math.PI).toFloat() else if (d < -Math.PI) d += (2 * Math.PI).toFloat()
+                    last = a
+                    sweep += d
+                    if (!engaged) {
+                        if (kotlin.math.abs(sweep) < engageAt) continue
+                        engaged = true
+                        start = a; sweep = 0f; nextTick = tickAt
+                        view.parent?.requestDisallowInterceptTouchEvent(true)     // the turn is ours, not swipe-to-dismiss
+                        Haptics.tick(ctx)
+                    }
+                    ev.changes.forEach { it.consume() }
+                    val px = d / (2 * Math.PI).toFloat() * pxPerTurn
+                    state.dispatchRawDelta(px)
+                    recent.addLast(ch.uptimeMillis to px)
+                    while (recent.size > 1 && ch.uptimeMillis - recent.first().first > 90) recent.removeFirst()
+                    if (kotlin.math.abs(sweep) >= nextTick) { Haptics.tick(ctx); nextTick += tickAt }
+                    arc = start to sweep
+                }
+                if (engaged) {
+                    arc = null
+                    val span = (recent.lastOrNull()?.first ?: 0L) - (recent.firstOrNull()?.first ?: 0L)
+                    val speed = if (span > 10) recent.sumOf { it.second.toDouble() }.toFloat() * 1000f / span else 0f
+                    if (kotlin.math.abs(speed) > 300f) scope.launch { state.scroll { with(fling) { performFling(speed) } } }
+                }
+            }
+        }
+        .drawWithContent {
+            drawContent()
+            arc?.let { (from, sweep) ->
+                val w = 4.dp.toPx()
+                val inset = w / 2 + 2.dp.toPx()
+                val deg = Math.toDegrees(from.toDouble()).toFloat()
+                val sweepDeg = Math.toDegrees(sweep.toDouble()).toFloat().coerceIn(-359f, 359f)
+                drawArc(accent.copy(alpha = 0.85f), deg, sweepDeg, false, Offset(inset, inset), Size(size.width - inset * 2, size.height - inset * 2),
+                    style = Stroke(w, cap = StrokeCap.Round))
+            }
+        }
 }

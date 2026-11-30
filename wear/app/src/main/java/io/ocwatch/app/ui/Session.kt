@@ -262,7 +262,7 @@ fun SessionScreen(sessionId: String) {
             timeText = {},
         ) { padding ->
             TransformingLazyColumn(
-                state = state, contentPadding = padding, modifier = Modifier.fillMaxSize(),
+                state = state, contentPadding = padding, modifier = Modifier.fillMaxSize().turnToScroll(state),
                 verticalArrangement = Arrangement.spacedBy(7.dp), horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 item(key = "head") {
