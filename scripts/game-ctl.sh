@@ -4,7 +4,7 @@
 #   has <game>     exit 0 when that game (steam:<appid> | nexus) has a process running
 #   pids <game>    the process ids of that game's Windows side, one per line
 #   stop <game>    ends that game only: <game> is steam:<appid> (every process Steam started for that app: the
-#                  SteamAppId in its environment) or nexus (the games under Nexus's games folder). Waits up to 150 s for
+#                  SteamAppId in its environment) or nexus (the games under Nexus's games folder). Cancels
 #                  a game still starting to appear (as long as a launch claim lasts, 150 s), asks it to close (TERM), and after 15 s makes it (KILL), each time
 #                  only processes that are still that game. Steam and the Nexus launcher stay. Prints what was ended.
 set -u
@@ -60,24 +60,36 @@ case ${1:-} in
   stop)
     want=${2:-}
     case $want in steam:[0-9]*|nexus) ;; *) echo "game-ctl.sh stop steam:<appid>|nexus" >&2; exit 2 ;; esac
-    # A game still starting (a fresh launch claim): wait for it to appear, so a close never lets it start after.
-    for _ in $(seq 150); do
-      [ -n "$(of_game "$want")" ] && break
-      claim=$RUN/opencode-watch/game-launching
-      [ -f "$claim" ] && [ $(( $(date +%s) - $(stat -c %Y "$claim") )) -lt 150 ] || break
-      sleep 1
-    done
-    list=$(of_game "$want")
-    if [ -n "$list" ]; then
+    claim=$RUN/opencode-watch/game-launching
+    lock=$RUN/opencode-watch/game-launch.lock
+    # The launch still starting, if any: its token. A quit cancels it: every process of this game that appears is
+    # ended, for as long as that launch can still produce one (its claim's 150 s), so it can never start after.
+    token=""; until=$(date +%s)
+    if [ -f "$claim" ]; then
+      age=$(( $(date +%s) - $(stat -c %Y "$claim") ))
+      if [ "$age" -lt 150 ]; then token=$(sed -n 2p "$claim"); until=$(( $(date +%s) + 150 - age )); fi
+    fi
+    end_them() {
+      local list
+      list=$(of_game "$want")
+      [ -n "$list" ] || return 1
       printf '%s\n' "$list" | cut -d' ' -f2- | sort -u
       printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -TERM 2>/dev/null
       for _ in $(seq 30); do
         sleep 0.5
-        [ -z "$(of_game "$want")" ] && break
+        [ -z "$(of_game "$want")" ] && return 0
       done
       of_game "$want" | cut -d' ' -f1 | xargs -r kill -KILL 2>/dev/null     # still that game: made to close
+      return 0
+    }
+    end_them
+    while [ "$(date +%s)" -lt "$until" ]; do sleep 1; end_them >/dev/null; done
+    # That launch is over: its claim goes, under the launch lock and only if it is still the same one.
+    if [ -n "$token" ]; then
+      exec 9>"$lock"
+      if flock -w 5 9 && [ "$(sed -n 2p "$claim" 2>/dev/null)" = "$token" ]; then rm -f "$claim"; fi
+      exec 9>&-
     fi
-    rm -f "$RUN/opencode-watch/game-launching"
     ;;
   *) echo "usage: game-ctl.sh running | has|stop steam:<appid>|nexus" >&2; exit 2 ;;
 esac

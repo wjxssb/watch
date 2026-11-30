@@ -642,6 +642,13 @@ fun WorkbenchScreen(sessionId: String?) {
             delay(4000)
         }
     }
+    // A game quit that has not worked after 45 s (still running): its row comes back and says so.
+    LaunchedEffect(quitting) {
+        val (name, at) = quitting.entries.minByOrNull { it.value }?.toPair() ?: return@LaunchedEffect
+        delay((45_000 - (android.os.SystemClock.uptimeMillis() - at)).coerceAtLeast(0))
+        quitting = quitting - name
+        if (pcGame == name) store.toast("$name 还在运行：没能关掉，可以再试一次")
+    }
     ListScreen { ctx ->
         item { Heading("工作台", sub = shortPath(dir).ifEmpty { "~" }, modifier = morph(ctx.spec)) }
         item {
@@ -658,11 +665,6 @@ fun WorkbenchScreen(sessionId: String?) {
         if (list != null && list.isEmpty()) item { Icon(Ic.Windows, "没有打开的窗口", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
         if (list == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         if (feedError.isNotEmpty()) item { Text(feedError, style = T.t.tiny, color = T.c.yellow, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 12.dp)) }
-        val asked = quitting[pcGame]
-        if (asked != null && android.os.SystemClock.uptimeMillis() - asked > 45_000) {
-            quitting = quitting - pcGame
-            store.toast("$pcGame 还在运行：没能关掉，可以再试一次")
-        }
         if (pcGame.isNotEmpty() && pcGame !in quitting) item(key = "pc-game") {
             val g = GameHub.games.firstOrNull { it.appName == pcGame }
             val poster = g?.let { GameHub.posters[it.appId] }
@@ -1163,7 +1165,15 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     fun flushClick() { waiting[0]?.let { (job, send) -> waiting[0] = null; if (job.isActive) { job.cancel(); send() } } }
     fun act(body: JsonObject) { flushClick(); ops.trySend(body) }
     // Leaving: a click still waiting goes out first, then the line closes (and drains on its own).
-    DisposableEffect(ops) { onDispose { flushClick(); ops.close() } }
+    DisposableEffect(ops) {
+        onDispose {
+            flushClick()
+            // A tap still waiting to be told from a double-tap is a click too: it goes out first.
+            wait.job?.let { j -> if (j.isActive) { j.cancel(); wait.send?.invoke() } }
+            wait.job = null; wait.send = null
+            ops.close()
+        }
+    }
     val typing = rememberTextInput { text -> act(jsonOf("op" to "text", "card" to cardId, "text" to text)) }
     val address = rememberTextInput { text ->
         val t = text.trim()

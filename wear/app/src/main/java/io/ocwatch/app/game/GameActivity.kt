@@ -160,7 +160,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             .setApp(NvApp(intent.getStringExtra(EXTRA_APP_NAME) ?: "", intent.getIntExtra(EXTRA_APP_ID, 0), false))
             .setBitrate(prefs.bitrate)
             .setEnableSops(true)                    // the game is told the stream's size (no change on the PC)
-            .enableLocalAudioPlayback(false)
+            // The PC keeps its own sound: Sunshine records only the stream sink (a game's sound, or the desktop's copied).
+            .enableLocalAudioPlayback(true)
             // Under Tailscale's 1280-byte MTU (the stream goes through the tailnet), so no packet is ever fragmented.
             .setMaxPacketSize(1024)
             .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_LOCAL)

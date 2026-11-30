@@ -371,7 +371,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     if (card.kind === "web") {
       try {
         const r = (await feedCall({ op: "close", card: cardId, force: true }, 15000)).reply
-        return json({ ok: true, card: !!r?.closed, program: false })
+        return r?.closed ? json({ ok: true, card: true, program: false }) : json({ error: "still_open" }, 500)
       } catch { return json({ error: "close_failed" }, 502) }
     }
     const program = String(card.program?.id ?? "")
