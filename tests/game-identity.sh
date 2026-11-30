@@ -51,6 +51,10 @@ HOME=$home "$here/game-ctl.sh" has nexus:游戏甲; check "only preparing: not u
 HOME=$home "$here/game-ctl.sh" has nexus:Test-Game; check "its own program running: up (has)" "$?" "0"
 HOME=$home /usr/bin/python3 -I "$here/game-procs.py" of nexus:Twin >/dev/null; check "an ambiguous name ends nothing, not even by folder" "$?" "1"
 HOME=$home "$here/game-ctl.sh" preparing >/dev/null; check "a launcher preparing a game is seen (one game at a time)" "$?" "0"
+check "a game kept by its ids" "$(of nexus-id:dd:aaa111)" "game.exe xodus-cli "
+mv "$home/.local/share/applications/xodus-nexus-game-dd-bbb222.desktop" "$home/gone.desktop"
+HOME=$home /usr/bin/python3 -I "$here/game-procs.py" of nexus:Other-Game >/dev/null; check "its shortcut gone while a Nexus game runs: not known" "$?" "3"
+mv "$home/gone.desktop" "$home/.local/share/applications/xodus-nexus-game-dd-bbb222.desktop"
 # 退出 itself, in a scratch runtime folder: the game and its preparing step end; what only inherited its id stays.
 run=$(mktemp -d); trap 'kill "${pids[@]}" 2>/dev/null; rm -rf "$home" "$run"' EXIT
 HOME=$home XDG_RUNTIME_DIR=$run "$here/game-ctl.sh" stop nexus:Test-Game "Test Game" - >/dev/null; check "退出 finishes cleanly" "$?" "0"

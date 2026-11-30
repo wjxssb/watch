@@ -69,8 +69,17 @@ case ${1:-} in
     cancel=$RUN/opencode-watch/game-cancelling
     lock=$RUN/opencode-watch/game-launch.lock
     mkdir -p "$RUN/opencode-watch"
+    # Seen as closing from the moment it is asked, also while it waits for another quit to finish (the watch judges a
+    # quit only once its mark is gone, and reads its outcome then).
+    exec 9>"$lock"; flock -w 5 9 && printf '%s\n%s\n%s\n' "$name" "$(date +%s)" "$$" > "$cancel"; exec 9>&-
+    rm -f "$RUN/opencode-watch/game-quit-failed"
     # One quit at a time (a second waits for the first): each owns the quit-in-progress mark for its whole run.
     exec 8>"$RUN/opencode-watch/game-stop.lock"; flock 8
+    # A Nexus game by name is resolved once, here, to its (profile, game) ids: it stays that game for the whole quit,
+    # even if Nexus's shortcut for it goes meanwhile.
+    case $want in nexus:*)
+      key=$(/usr/bin/python3 -I "$HERE/game-procs.py" nexus-key "${want#nexus:}") && [ -n "$key" ] && want="nexus-id:$key" ;;
+    esac
 
     # Under the launch lock, at once: the launch of this game still in its claim's life (its token and deadline), and
     # a mark that a quit is cancelling it (game-launch.sh refuses to start this game again until it is done).
@@ -117,19 +126,20 @@ case ${1:-} in
       left=$(of_game "$want") && [ -z "$left" ] && { out=0; break; }
       end_them >/dev/null; sleep 1
     done
+    # Not done: said on the PC, and written down for the watch (game-quit-failed: the game, when) BEFORE the closing
+    # mark goes, so no poll in between sees neither.
+    if [ $out -eq 2 ]; then
+      printf '%s\n%s\n' "${name:-$want}" "$(date +%s)" > "$RUN/opencode-watch/game-quit-failed"
+      notify-send -a opencode-watch "游戏没能完全关掉" "${name:-$want}：请在电脑上关掉它" 2>/dev/null
+    fi
     exec 9>"$lock"
     if flock -w 5 9; then
       if [ -n "$token" ] && [ "$(sed -n 2p "$claim" 2>/dev/null)" = "$token" ]; then rm -f "$claim"; fi
       [ "$(sed -n 3p "$cancel" 2>/dev/null)" = "$$" ] && rm -f "$cancel"
     fi
     exec 9>&-
-    # Still not done: said on the PC and kept for the watch to read (game-quit-failed: the game, when), exit 5.
-    if [ $out -eq 2 ]; then
-      printf '%s\n%s\n' "${name:-$want}" "$(date +%s)" > "$RUN/opencode-watch/game-quit-failed"
-      notify-send -a opencode-watch "游戏没能完全关掉" "${name:-$want}：请在电脑上关掉它" 2>/dev/null
-      exit 5
-    fi
-    rm -f "$RUN/opencode-watch/game-quit-failed"
+    if [ $out -eq 2 ]; then exit 5; fi
+    exit 0
     ;;
   *) echo "usage: game-ctl.sh running | has|stop steam:<appid>|nexus" >&2; exit 2 ;;
 esac

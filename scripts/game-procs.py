@@ -12,6 +12,7 @@ launcher's own preparing step (xodus-cli run: saves, content check), so a quit w
                    and a Nexus game's preparing step (xodus-cli run)
   of <game>        "pid name" of every process of that game: steam:<appid>, nexus (any Nexus game), nexus:<folder>
                    (one Nexus game, its folder name, Forza-Horizon-6: its id from Nexus's own shortcut for it)
+  nexus-key <name>   "<profile id>:<game id>" of that Nexus game (for of nexus-id:<profile>:<game>, kept by a quit)
   nexus-game <name>  "<game id> <profile dir>" of the Nexus game called <name> (Forza Horizon 6 or Forza-Horizon-6), for
                    the launcher's --launch-game; exit 1 when Nexus has no such game (or more than one by that name)
   preparing        "pid name" of each launcher still preparing a game (Steam's reaper, Nexus's xodus-cli run)
@@ -177,6 +178,11 @@ def scan(argv, out):
                 out.append(f'{pid} {base}')
             elif low == 'xodus-cli' and words[1:2] == [b'run'] and nexus_id_of(environ(pid)):
                 out.append(f'{pid} {base}')
+    elif len(argv) == 2 and argv[0] == 'nexus-key':
+        key = nexus_id_for(argv[1])
+        if not key or key == AMBIGUOUS:
+            return 1
+        out.append(f'{key[0]}:{key[1]}')
     elif len(argv) == 2 and argv[0] == 'nexus-game':
         key = nexus_id_for(argv[1])
         if not key or key == AMBIGUOUS:
@@ -184,11 +190,20 @@ def scan(argv, out):
         out.append(f'{key[1]} {nexus_games()[key][1]}')
     elif len(argv) == 2 and argv[0] == 'of':
         want = argv[1]
-        if not (want.startswith('steam:') or want == 'nexus' or want.startswith('nexus:')):
+        if not (want.startswith('steam:') or want == 'nexus' or want.startswith('nexus:') or want.startswith('nexus-id:')):
             return 1
-        key = nexus_id_for(want[6:]) if want.startswith('nexus:') else None
+        if want.startswith('nexus-id:'):
+            # Ids resolved once by the caller (a quit keeps its game even if Nexus's shortcut goes): no folder fallback.
+            p_, _, g_ = want[9:].partition(':')
+            if not (re.fullmatch(r'[0-9a-f]+', p_) and re.fullmatch(r'[0-9a-f]+', g_)):
+                return 1
+            key = (p_, g_)
+        else:
+            key = nexus_id_for(want[6:]) if want.startswith('nexus:') else None
         if key == AMBIGUOUS:
             return 1                    # more than one Nexus game by that name: none is anyone's to start or end
+        unresolved = want.startswith('nexus:') and key is None
+        unknown = False
         steam_entry = b'SteamAppId=' + want[6:].encode() if want.startswith('steam:') else None
         for pid, base, words in procs():
             exe = base.lower().endswith('.exe')
@@ -204,7 +219,9 @@ def scan(argv, out):
                 # Every process Nexus started for that game (its preparing step too), by the id in its environment;
                 # a .exe under the game's own folder as well (started some other way).
                 line = b' '.join(words).decode('utf-8', 'surrogateescape')
-                if want == 'nexus':
+                if want.startswith('nexus-id:'):
+                    ok = ident == key           # those ids only
+                elif want == 'nexus':
                     ok = ident is not None or (exe and ('/Games/Xodus Nexus/' in line or '\\Games\\Xodus Nexus\\' in line))
                 else:
                     folder = want[6:]
@@ -212,8 +229,16 @@ def scan(argv, out):
                     # folder only for a program with no Nexus id (started some other way).
                     ok = (key is not None and ident == key) if ident is not None else \
                         (exe and (f'/Games/Xodus Nexus/{folder}/' in line or f'\\Games\\Xodus Nexus\\{folder}\\' in line))
+                    if unresolved and ident is not None:
+                        # A Nexus game while this name's shortcut cannot be found (gone meanwhile?): it may be this
+                        # one, so not known, never "none".
+                        unknown = True
             if ok:
                 out.append(f'{pid} {base}')
+        if unknown:
+            if out:
+                sys.stdout.write('\n'.join(out) + '\n')
+            return 3
     else:
         return 2
     if out:
