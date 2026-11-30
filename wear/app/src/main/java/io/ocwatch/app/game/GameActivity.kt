@@ -221,8 +221,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 if (menuOpen) menuOpen = false else leave()
             }
         })
-        GameNet.hold(this)
-        GameNet.useRelay()
+        GameNet.hold(this); heldWifi = true
+        GameNet.useRelay(); heldRelay = true
         // The stream sets the relay up itself (the list may have been left long ago, the node paused and resumed).
         val relayError = GameNet.relay(intent.getStringExtra(EXTRA_TARGET) ?: "", intent.getBooleanExtra(EXTRA_PLAIN, false))
         if (relayError.isNotEmpty()) { status = "连不上电脑（$relayError）"; stopped = true }
@@ -324,7 +324,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
         // What the PC's record says about this launch: a refusal, or an end after its own launching step; null: nothing.
     /** This game seen running in the PC's record since the stream (or the last 看画面) began. */
-    @Volatile private var seenRunning = false            // (set in onCreate from the record read before the launch)
+    @Volatile private var seenRunning = false
+    private var heldWifi = false          // this screen took the Wi-Fi lock / a relay hold (released in onDestroy)
+    private var heldRelay = false            // (set in onCreate from the record read before the launch)
 
     /** The PC record now: phase, game, why, cause. */
     private class PcNow(val phase: String, val app: String, val why: String, val cause: String, val gone: Boolean)
@@ -597,8 +599,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         stopStream()
         deviceListener?.let { getSystemService(InputManager::class.java).unregisterInputDeviceListener(it) }
         deviceListener = null
-        GameNet.release()
-        GameNet.dropRelay()
+        // Only what this screen took (one that closed early, before taking them, must not release another's).
+        if (heldWifi) GameNet.release()
+        if (heldRelay) GameNet.dropRelay()
     }
 
     // ---- connection ------------------------------------------------------------------------------------------------
@@ -681,21 +684,31 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"; const val EXTRA_FPS = "fps"; const val EXTRA_STATE_SEQ = "stateSeq"; const val EXTRA_STATE_RUNNING = "stateRunning"
         const val EXTRA_TARGET = "target"; const val EXTRA_PLAIN = "plain"; const val EXTRA_DESKTOP = "desktop"
 
-        /** The stream on the watch right now (app id, name): one at a time, the dial has one screen. */
-        @Volatile var playing: Pair<Int, String>? = null
+        /** The stream on the watch right now (app id, name): one at a time, the dial has one screen. Read it through
+         *  [playingNow], which drops a stale mark. */
+        @Volatile private var playing: Pair<Int, String>? = null
         /** The game screen that is that stream (null: none alive): a mark whose screen is gone is stale, never trusted. */
         @Volatile private var screen: java.lang.ref.WeakReference<GameActivity>? = null
         @Volatile private var markedAt = 0L        // when the mark was set (its screen is still being created for a moment)
 
         /** Starts [app], or brings back its stream when it is the one playing; another one playing: why not (to show). */
+        private fun screenAlive() = screen?.get()?.let { !it.isFinishing && !it.isDestroyed } == true
+
+        /** The game playing on the watch (id, name), or null; a mark left without its screen (it never opened, or it
+         *  went without clearing it), older than the 5 s a screen takes to appear, is dropped here. The one reader. */
+        fun playingNow(): Pair<Int, String>? {
+            if (playing != null && !screenAlive() && android.os.SystemClock.uptimeMillis() - markedAt > 5_000) playing = null
+            return playing
+        }
+
         fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false, fps: Int = 60, base: io.ocwatch.app.ui.GameHub.Baseline? = null): String? {
-            // A mark left without its screen (it never opened, or it went without clearing it): not playing.
-            if (playing != null && screen?.get()?.let { !it.isFinishing && !it.isDestroyed } != true &&
-                android.os.SystemClock.uptimeMillis() - markedAt > 5_000) playing = null
-            playing?.let { (id, name) ->
+            playingNow()?.let { (id, name) ->
                 if (id != app.appId) return "正在玩 $name：先退出它，再开 ${app.appName}"
-                ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                    (if (ctx is android.app.Activity) 0 else Intent.FLAG_ACTIVITY_NEW_TASK)))
+                // Brought to the front only when its screen exists (one still appearing: it comes by itself).
+                if (screenAlive()) runCatching {
+                    ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        (if (ctx is android.app.Activity) 0 else Intent.FLAG_ACTIVITY_NEW_TASK)))
+                }
                 return null
             }
             val cert = GameClient(ctx).serverCert ?: return "还没和电脑配对"

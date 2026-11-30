@@ -237,7 +237,7 @@ fun AppsScreen(sessionId: String) {
         fun tapGame(g: NvApp) {
             if (launching?.isActive == true) return
             // One game at a time: one playing on the watch comes back to the front; another one is refused.
-            GameActivity.playing?.let { (id, name) -> if (id != g.appId) { store.toast("正在玩 $name：先退出它，再开 ${g.appName}"); return } }
+            GameActivity.playingNow()?.let { (id, name) -> if (id != g.appId) { store.toast("正在玩 $name：先退出它，再开 ${g.appName}"); return } }
             val takesGpu = GameHub.gpuApps?.contains(g.appName) ?: true
             launching = scope.launch {
                 // What the PC's Sunshine runs right now. A different game still open there (left from an earlier
