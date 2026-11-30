@@ -308,7 +308,7 @@ fun SessionScreen(sessionId: String) {
         // The rim shows one thing only: where the screen is in the whole conversation (context use is in 选项; that it
         // works shows at the end, by Stop; a question covers the screen).
         TopFade()
-        RimPosition(state)
+        RimPosition(state, earlier = t.olderCursor != null)
         BottomFade()
         // Reply (or Stop while it works) appears when the wearer reaches the end, like the edge button did.
         FloatingAction(

@@ -167,12 +167,15 @@ fun Bezel(
 /**
  * The whole rim as the conversation's scroll bar, and nothing else on it: a faint ring is the whole conversation, read
  * clockwise from 12 o'clock, a bright segment is the part on the screen now (its length the share of it that is
- * shown), and what lies above it is filled in dimly, like a progress bar (at the end the ring is full). Turning clockwise moves the segment clockwise with the finger, so the dial shows at once how far up or down
- * a turn goes. Shown only when there is more than one screen.
+ * shown), and what lies above it is filled in dimly, like a progress bar (at the end the ring is full). It goes by the
+ * height of what is there (a long answer counts for its length, not as one row; rows not seen yet count as the average
+ * of those seen). [earlier]: older messages exist that are not loaded yet; they take the first stretch after 12
+ * o'clock, drawn dashed, so the top of what is loaded never looks like the start of the conversation.
  */
 @Composable
-fun RimPosition(state: TransformingLazyColumnState, modifier: Modifier = Modifier) {
-    val at by remember(state) { derivedStateOf { readSpan(state) } }
+fun RimPosition(state: TransformingLazyColumnState, earlier: Boolean = false, modifier: Modifier = Modifier) {
+    val heights = remember(state) { Heights() }
+    val at by remember(state) { derivedStateOf { readSpan(state, heights) } }
     val track = T.c.line
     val accent = T.c.accent
     val (pos, len) = at ?: return
@@ -181,33 +184,54 @@ fun RimPosition(state: TransformingLazyColumnState, modifier: Modifier = Modifie
         val inset = w / 2 + 1.dp.toPx()
         val topLeft = Offset(inset, inset)
         val arc = Size(size.width - inset * 2, size.height - inset * 2)
-        drawArc(track.copy(alpha = 0.55f), 0f, 360f, false, topLeft, arc, style = Stroke(w))
-        val sweep = (360f * len).coerceIn(14f, 330f)
-        val from = (360f - sweep) * pos
-        // What was read above the screen fills in from 12 o'clock (so the end is a full ring, never next to the top).
-        if (from > 0.5f) drawArc(accent.copy(alpha = 0.3f), -90f, from, false, topLeft, arc, style = Stroke(w))
-        drawArc(accent.copy(alpha = 0.95f), -90f + from, sweep, false, topLeft, arc, style = Stroke(w, cap = StrokeCap.Round))
+        val gap = if (earlier) 36f else 0f          // the part not loaded yet
+        if (earlier) drawArc(track, -90f, gap, false, topLeft, arc,
+            style = Stroke(w, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(w, w * 1.6f))))
+        drawArc(track.copy(alpha = 0.55f), -90f + gap, 360f - gap, false, topLeft, arc, style = Stroke(w))
+        val room = 360f - gap
+        val sweep = (room * len).coerceIn(14f, room * 0.92f)
+        val from = (room - sweep) * pos
+        // What was read above the screen fills in from the start (so the end is a full ring, never next to the top).
+        if (from > 0.5f) drawArc(accent.copy(alpha = 0.3f), -90f + gap, from, false, topLeft, arc, style = Stroke(w))
+        drawArc(accent.copy(alpha = 0.95f), -90f + gap + from, sweep, false, topLeft, arc, style = Stroke(w, cap = StrokeCap.Round))
+    }
+}
+
+/** Heights of the rows seen so far, by index (forgotten when rows are put in front: the indexes moved). */
+private class Heights {
+    val byIndex = HashMap<Int, Int>()
+    val keyAt = HashMap<Int, Any>()
+    fun note(index: Int, key: Any, height: Int) {
+        val was = keyAt[index]
+        if (was != null && was != key) { byIndex.clear(); keyAt.clear() }
+        keyAt[index] = key; byIndex[index] = height
     }
 }
 
 /** Where the screen is in the list: (start 0..1 of the free travel, share shown 0..1), or null when it all fits. */
-private fun readSpan(state: TransformingLazyColumnState): Pair<Float, Float>? {
+private fun readSpan(state: TransformingLazyColumnState, heights: Heights): Pair<Float, Float>? {
     val info = state.layoutInfo
     val items = info.visibleItems
     if (items.isEmpty() || (!state.canScrollBackward && !state.canScrollForward)) return null
+    for (it in items) if (it.measuredHeight > 0) heights.note(it.index, it.key, it.measuredHeight)
+    val average = heights.byIndex.values.average().toFloat().takeIf { !it.isNaN() && it > 0f } ?: 1f
+    fun h(i: Int) = heights.byIndex[i]?.toFloat() ?: average
+    val count = info.totalItemsCount
+    var total = 0f
+    for (i in 0 until count) total += h(i)
+    // Height above the top of the screen: whole rows before the first visible one, and the part of it scrolled past.
+    val first = items.first()
+    var above = 0f
+    for (i in 0 until first.index) above += h(i)
+    above += h(first.index) * ((-first.offset).toFloat() / first.transformedHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
     val view = info.viewportSize.height.toFloat()
-    val first = items.first(); val last = items.last()
-    // Fractional item indexes at the top and the bottom of the screen.
-    val top = first.index + ((-first.offset).toFloat() / first.transformedHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
-    val bottom = last.index + ((view - last.offset) / last.transformedHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
-    val total = info.totalItemsCount.toFloat().coerceAtLeast(1f)
-    val shown = ((bottom - top) / total).coerceIn(0.01f, 1f)
-    val free = total - (bottom - top)
+    val shown = (view / total.coerceAtLeast(1f)).coerceIn(0.01f, 1f)
+    val free = total - view
     val pos = when {
         !state.canScrollBackward -> 0f
         !state.canScrollForward -> 1f
         free <= 0f -> 0f
-        else -> (top / free).coerceIn(0f, 1f)
+        else -> (above / free).coerceIn(0f, 1f)
     }
     return pos to shown
 }
