@@ -400,7 +400,7 @@ fun DevicesScreen() {
                 // Input devices, and whatever was paired here even when its kind cannot be told (it stays manageable).
                 val pairedHere = ctx.getSharedPreferences("ocw-devices", Context.MODE_PRIVATE).getStringSet("paired", emptySet()) ?: emptySet()
                 val paired = runCatching { adapter.bondedDevices }.getOrDefault(emptySet())
-                    .mapNotNull { d -> (inputKind(d) ?: if (d.address in pairedHere) InputKind.Pad.takeIf { false } ?: InputKind.KeyboardMouse else null)?.let { d to it } }
+                    .mapNotNull { d -> (inputKind(d) ?: if (d.address in pairedHere) InputKind.KeyboardMouse else null)?.let { d to it } }
                     .sortedWith(compareBy({ !isLive(it.first, live) }, { it.second.ordinal }))
                 if (paired.isNotEmpty()) {
                     item(key = "s-paired") { Section("已配对", morph(lc.spec)) }
