@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenCode Watch: stream sound router (only the opened app's sound to the watch; the PC keeps playing)
+After=pipewire.service wireplumber.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/opencode-watch/scripts/stream-audio.py run
+Restart=always
+RestartSec=2
+Nice=5
+# Stopping asks the router alone first (a metadata change in flight finishes; it restores, then exits).
+KillMode=mixed
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

@@ -283,9 +283,9 @@ def run():
                     # leaves a restore owed, never a stream on the watch with nowhere to go back to).
                     moved[key] = targets(objects).get(n['id'])
                     save()
-                    if not set_target(n['id'], SINK):
-                        del moved[key]
-                        save()
+                    # Not taken (or not known: interrupted, timed out): the record stays; the restore, checked on a
+                    # fresh graph, settles it either way (going back where it played is right whether or not it moved).
+                    set_target(n['id'], SINK)
                 elif pid not in pids and key in moved:
                     # Moved for another game (left over): it goes back where it played.
                     before = moved[key]
