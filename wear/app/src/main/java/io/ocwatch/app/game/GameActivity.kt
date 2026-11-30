@@ -228,7 +228,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         GameNet.useRelay(); heldRelay = true
         // The stream sets the relay up itself (the list may have been left long ago, the node paused and resumed).
         val relayError = GameNet.relay(intent.getStringExtra(EXTRA_TARGET) ?: "", intent.getBooleanExtra(EXTRA_PLAIN, false))
-        if (relayError.isNotEmpty()) { status = "连不上电脑（$relayError）"; stopped = true }
+        if (relayError.isNotEmpty()) { status = "连不上电脑（$relayError）"; stopStream() }      // (gives the Wi-Fi lock back too)
         lifecycleScope.launch { while (true) { pads.tick(); delay(100) } }
         // The starting screen stays until there is something to see: the desktop as soon as the stream runs; a game
         // once its own program is up on the PC (the stream first shows the desktop it starts from), at most 150 s.
