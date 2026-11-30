@@ -35,6 +35,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -585,7 +588,8 @@ fun DevicesScreen() {
                 for ((d, kind) in paired) item(key = "p-" + d.address) {
                     val connected = connectedNow(d, hid, live, adapter)
                     Item(d.name ?: kind.label, icon = kind.icon(), tint = if (connected) T.c.green else T.c.faint,
-                        titleColor = if (connected) T.c.text else T.c.muted, modifier = morph(lc.spec)) {
+                        titleColor = if (connected) T.c.text else T.c.muted,
+                        modifier = morph(lc.spec).semantics { stateDescription = if (connected) "已连接" else "未连接" }) {
                         nav.go("device", d.address)
                     }
                 }
@@ -602,7 +606,7 @@ fun DevicesScreen() {
                 item(key = "n-" + d.address) {
                     val busy = pairing?.device?.address == d.address
                     Item(d.name ?: d.address, icon = kind?.icon() ?: Ic.Bluetooth, tint = if (kind != null) T.c.accent else T.c.muted,
-                        trailingIcon = Ic.Plus, modifier = morph(lc.spec)) {
+                        trailingIcon = Ic.Plus, modifier = morph(lc.spec).semantics { stateDescription = if (busy) "配对中" else "点一下配对" }) {
                         if (pairing != null) return@Item
                         lateinit var p: Pairing
                         p = Pairing(ctx, adapter, d) { ok ->
@@ -730,10 +734,11 @@ fun DeviceScreen(address: String) {
     val bonded = d.bondState == BluetoothDevice.BOND_BONDED
     LaunchedEffect(bonded) { if (!bonded) nav.back() }        // unpaired: nothing more here
     var notFound by remember { mutableStateOf(false) }            // the last 连接 found nothing: it may be paired elsewhere
+    var repairSure by remember { mutableStateOf(false) }          // ↻ tapped once: the next tap removes the bond
     val busy = joining != null
     fun join() {
         if (joining != null) return
-        refused = false; dropped = false; notFound = false
+        refused = false; dropped = false; notFound = false; repairSure = false
         lateinit var r: Reconnect
         r = Reconnect(ctx, adapter, d) { how ->
             if (joining === r) joining = null
@@ -753,7 +758,7 @@ fun DeviceScreen(address: String) {
     ListScreen { lc ->
         item {
             androidx.compose.foundation.layout.Column(morph(lc.spec).fillMaxWidth().padding(top = 4.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                DeviceBadge(kind?.icon() ?: Ic.Bluetooth, connected = connected, busy = busy)
+                DeviceBadge(kind?.icon() ?: Ic.Bluetooth, connected = connected, busy = busy, what = kind?.label ?: "设备")
                 androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
                 Text(d.name ?: kind?.label ?: "设备", style = T.t.title, color = T.c.text, maxLines = 1, textAlign = TextAlign.Center,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 24.dp))
@@ -768,9 +773,16 @@ fun DeviceScreen(address: String) {
                         contentAlignment = androidx.compose.ui.Alignment.Center) { Dots() }
                     else RoundAction(Ic.Link, size = 46.dp, container = T.c.accent, tint = T.c.onAccent, description = "连接") { join() }
                     // Not found, or no longer taken: pair it again (the old bond goes; 附近 then pairs it as the first time).
-                    if (!busy && (refused || notFound)) RoundAction(Ic.Refresh, description = "重新配对") {
-                        if (forgetDevice(d)) store.toast("长按配对键 → 附近")
-                        else systemSettings("在蓝牙设置里取消配对")
+                    // Two taps (↻, then a red ✓): it removes the bond, and "not found" may only mean the device is off.
+                    if (!busy && (refused || notFound)) RoundAction(if (repairSure) Ic.Check else Ic.Refresh,
+                        container = if (repairSure) T.c.red.copy(alpha = 0.9f) else T.c.surfaceHi, tint = if (repairSure) T.c.bg else T.c.text,
+                        description = if (repairSure) "确定重新配对（会删掉现在的配对）" else "重新配对") {
+                        if (!repairSure) repairSure = true
+                        else {
+                            repairSure = false
+                            if (forgetDevice(d)) store.toast("长按配对键 → 附近")
+                            else systemSettings("在蓝牙设置里取消配对")
+                        }
                     }
                     // Linked but not taken as an input device: only the system's settings can allow it (offered, never opened by itself).
                     if (!busy && dropped) RoundAction(Ic.Sliders, description = "系统蓝牙设置") { systemSettings("打开它的「输入设备」") }
@@ -808,13 +820,16 @@ fun DeviceScreen(address: String) {
  * connected. Nothing to read.
  */
 @Composable
-private fun DeviceBadge(icon: ImageVector, connected: Boolean, busy: Boolean) {
+private fun DeviceBadge(icon: ImageVector, connected: Boolean, busy: Boolean, what: String) {
     val turn = androidx.compose.animation.core.rememberInfiniteTransition(label = "ring")
     val angle by turn.animateFloat(0f, 360f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1200,
         easing = androidx.compose.animation.core.LinearEasing)), label = "a")
     val ringColor = if (connected) T.c.green else if (busy) T.c.accent else T.c.faint
     val iconTint = if (connected) T.c.green else if (busy) T.c.accent else T.c.muted
-    androidx.compose.foundation.layout.Box(Modifier.size(64.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+    // TalkBack hears what the ring shows.
+    val state = if (connected) "已连接" else if (busy) "正在连接" else "未连接"
+    androidx.compose.foundation.layout.Box(Modifier.size(64.dp).semantics(mergeDescendants = true) { contentDescription = what; stateDescription = state },
+        contentAlignment = androidx.compose.ui.Alignment.Center) {
         androidx.compose.foundation.Canvas(Modifier.size(64.dp)) {
             val w = 3.dp.toPx()
             val inset = w / 2
