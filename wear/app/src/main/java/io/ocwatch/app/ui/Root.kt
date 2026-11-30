@@ -345,6 +345,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     },
     "card" to { k -> LocalNav.current.arg<String>(k)?.let { CardScreen(it) } },
     "cardClose" to { k -> LocalNav.current.arg<CardClose>(k)?.let { CardCloseScreen(it) } },
+    "quitConfirm" to { k -> LocalNav.current.arg<QuitAsk>(k)?.let { QuitConfirmScreen(it) } },
     "web" to { k -> LocalNav.current.arg<String>(k)?.let { WebScreen(it, k) } },
     "reader" to { k -> LocalNav.current.arg<String>(k)?.let { WebReaderScreen(it) } },
     "explainer" to { k -> LocalNav.current.arg<String>(k)?.let { ExplainerScreen(it) } },

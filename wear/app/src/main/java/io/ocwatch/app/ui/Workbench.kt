@@ -632,6 +632,15 @@ fun WorkbenchScreen(sessionId: String?) {
             }
         }
     }
+    // A game still running on the PC (left with 离开): listed like a window, so it can be gone back to or quit.
+    var pcGame by remember { mutableStateOf("") }
+    var quitting by remember { mutableStateOf(setOf<String>()) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            pcGame = runCatching { app.api.get("/watch/game").obj?.get("gameApp").text }.getOrDefault(pcGame)
+            delay(4000)
+        }
+    }
     ListScreen { ctx ->
         item { Heading("工作台", sub = shortPath(dir).ifEmpty { "~" }, modifier = morph(ctx.spec)) }
         item {
@@ -648,6 +657,32 @@ fun WorkbenchScreen(sessionId: String?) {
         if (list != null && list.isEmpty()) item { Icon(Ic.Windows, "没有打开的窗口", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
         if (list == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         if (feedError.isNotEmpty()) item { Text(feedError, style = T.t.tiny, color = T.c.yellow, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 12.dp)) }
+        if (pcGame.isNotEmpty() && pcGame !in quitting) item(key = "pc-game") {
+            val g = GameHub.games.firstOrNull { it.appName == pcGame }
+            val poster = g?.let { GameHub.posters[it.appId] }
+            SwipeRow(label = "退出", icon = Ic.Power, modifier = morph(ctx.spec), onAction = {
+                nav.go("quitConfirm", QuitAsk(pcGame, game = true) {
+                    quitting = quitting + pcGame
+                    store.act("退出游戏") { app.api.post("/watch/game/stop", jsonOf("app" to pcGame)); store.toast("正在关闭 $pcGame") }
+                })
+            }) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.c.surface)
+                    .clickable { if (g != null) { val q = GameQuality.entries[0]; io.ocwatch.app.game.GameActivity.start(app, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, q.width, q.height, q.kbps)?.let { store.toast(it) } } else nav.go("apps", sessionId ?: "") }
+                    .padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (poster != null) androidx.compose.foundation.Image(poster.asImageBitmap(), null, Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    else IconDisc(Ic.Gamepad, T.c.accent, size = 46.dp)
+                    Spacer(Modifier.width(9.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(pcGame, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(5.dp).clip(CircleShape).background(T.c.accent))
+                            Spacer(Modifier.width(4.dp))
+                            Text("在电脑上运行", style = T.t.tiny, color = T.c.muted, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
         items(list?.size ?: 0, key = { list!![it]["id"].text }) { i ->
             val c = list!![i]
             val id = c["id"].text
@@ -679,30 +714,56 @@ fun WorkbenchScreen(sessionId: String?) {
             }
             if (!mine) Box(morph(ctx.spec)) { row() }
             else SwipeRow(
-                label = "关闭", icon = Ic.Close, modifier = morph(ctx.spec), resetKey = refused[id],
+                label = "退出", icon = Ic.Power, modifier = morph(ctx.spec), resetKey = refused[id],
                 onAction = {
-                    // Gone from the list at once; put back, slid shut, if the PC refuses or the program asks first.
-                    closing.add(id)
-                    store.act("关闭窗口") {
-                        val closed = try {
-                            closeCard(app, id)
-                        } catch (e: Exception) {
-                            closing.remove(id)
-                            refused[id] = (refused[id] ?: 0) + 1
-                            throw e
+                    // Swiped and tapped: asked once more on a screen of its own, then the program is quit on the PC
+                    // completely (not only this window): memory and processor given back.
+                    refused[id] = (refused[id] ?: 0) + 1           // slid shut again behind the question
+                    nav.go("quitConfirm", QuitAsk(cardName(c), game = false) {
+                        closing.add(id)
+                        store.act("退出程序") {
+                            try {
+                                val r = app.api.post("/watch/program/quit", jsonOf("card" to id))
+                                store.toast(if (r["program"].bool) "已退出 ${cardName(c)}" else "窗口已关；${cardName(c)} 的程序在电脑上没找到")
+                            } catch (e: Exception) {
+                                closing.remove(id)
+                                throw e
+                            }
                         }
-                        if (!closed) {
-                            closing.remove(id)
-                            refused[id] = (refused[id] ?: 0) + 1
-                            nav.go("cardClose", CardClose(id, cardName(c), fromCard = false) { hidden = app.prefs.hiddenCards })
-                        }
-                    }
+                    })
                 },
             ) { row() }
         }
         if (hiddenHere > 0) item {
             Item("$hiddenHere 个隐藏的窗口", icon = Ic.Eye, tint = T.c.muted, modifier = morph(ctx.spec)) {
                 app.prefs.hiddenCards = emptySet(); hidden = emptySet()
+            }
+        }
+    }
+}
+
+class QuitAsk(val name: String, val game: Boolean, val onYes: () -> Unit)
+
+/**
+ * The second, deliberate step before a program is quit on the PC: what it means, said plainly, and two round answers
+ * set far apart (✕ to keep it, a red ✓ to quit it), as the watch's own confirmations are.
+ */
+@Composable
+fun QuitConfirmScreen(a: QuitAsk) {
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    Box(Modifier.fillMaxSize().background(T.c.bg), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 26.dp)) {
+            IconDisc(Ic.Power, T.c.red, size = 34.dp)
+            Spacer(Modifier.height(8.dp))
+            Text("退出 ${a.name}？", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
+            Text(if (a.game) "游戏会在电脑上关闭，释放显卡和内存；没存档的进度会丢失" else "整个程序会在电脑上关闭，释放内存和性能；没保存的内容会丢失",
+                style = T.t.tiny, color = T.c.muted, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(34.dp)) {
+                RoundAction(Ic.Close, size = 46.dp, description = "取消", container = T.c.surfaceHi, tint = T.c.text) { Haptics.tick(ctx); nav.back() }
+                RoundAction(Ic.Check, size = 46.dp, description = "退出", container = T.c.red, tint = Color.White) { Haptics.done(ctx); nav.back(); a.onYes() }
             }
         }
     }
@@ -1237,17 +1298,10 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 }
             }
             item { Item(if (zoom > 1.01f) "看全貌" else "放大画面", sub = if (zoom > 1.01f) null else "也可双指捏合或双击", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2.5f; pan = Offset.Zero; menu = false } } // 2.5x of the whole window, centred
-            item {
-                Item("关闭这个窗口", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
-                    // A page the watch opened for itself: leaving closes it (see WebScreen), so this is just "back".
-                    if (closeOnLeave) nav.back()
-                    else store.act("关闭") {
-                        if (closeCard(app, cardId)) nav.back()
-                        else { menu = false; nav.go("cardClose", CardClose(cardId, title.ifEmpty { "这个程序" }, fromCard = true)) }
-                    }
-                }
-            }
-            item { Item("返回窗口", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { menu = false } }
+            // Only leaving here (the window stays in 工作台); quitting the program is 工作台's: swipe it, confirm twice,
+            // so the two never sit side by side (2026-11-29, the user).
+            item { Item("离开", sub = "程序继续在电脑上运行", icon = Ic.Back, modifier = morph(lc.spec)) { menu = false; nav.back() } }
+            item { Item("返回窗口", icon = Ic.Windows, tint = T.c.muted, modifier = morph(lc.spec)) { menu = false } }
         }
         return
     }

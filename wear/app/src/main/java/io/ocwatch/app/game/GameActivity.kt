@@ -109,10 +109,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var shown by mutableStateOf(setOf("fps", "rtt", "drop"))
     /** ⋯ (the numbers, the view), the way out, and the starting screen over the stream. */
     private var menuOpen by mutableStateOf(false)
-    private var exitOpen by mutableStateOf(false)
     private var starting by mutableStateOf(true)
     private var startNote by mutableStateOf("正在连接")
-    private var closing by mutableStateOf("")
     private var connected = false
     private val isDesktop get() = intent.getBooleanExtra(EXTRA_DESKTOP, false)
     private val appName get() = intent.getStringExtra(EXTRA_APP_NAME) ?: ""
@@ -207,9 +205,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            // The watch's own button: the way out (leave, or close the game), never straight out of a game.
+            // The watch's own button leaves the picture; the game goes on (closing it is 工作台's: swipe, confirm twice).
             override fun handleOnBackPressed() {
-                when { menuOpen -> menuOpen = false; exitOpen -> exitOpen = false; closing.isEmpty() -> exitOpen = true }
+                if (menuOpen) menuOpen = false else leave()
             }
         })
         GameNet.hold(this)
@@ -272,16 +270,15 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     Tool(Ic.More, "更多") { menuOpen = true }
                     Tool(Ic.Keyboard, "键盘") { typing = true }
                     if (zoomed) Tool(Ic.Shrink, "整个画面") { dk.reset() }
-                    Tool(Ic.Power, "退出", tint = Color(0xFFE06C75)) { exitOpen = true }
+                    Tool(Ic.Back, "离开") { leave() }
                 }
             }
             // Typing into the PC: a field on the stream itself (the system keyboard opens over it). Done sends the text.
             if (typing) TypeField(onDone = { t -> typing = false; if (t.isNotEmpty()) conn.sendUtf8Text(t); takeInput() })
             if (status.isNotEmpty() && !starting) Text(status, color = Color(0xFFE8E2DA), fontSize = 13.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(30.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xCC151518)).padding(horizontal = 12.dp, vertical = 6.dp))
-            androidx.compose.animation.AnimatedVisibility(starting || closing.isNotEmpty(), enter = fadeIn(), exit = fadeOut(tween(450))) { Starting() }
+            androidx.compose.animation.AnimatedVisibility(starting, enter = fadeIn(), exit = fadeOut(tween(450))) { Starting() }
             if (menuOpen) Menu()
-            if (exitOpen) ExitSheet()
         }
     }
 
@@ -304,7 +301,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
     /**
      * Until the game is really there (not the desktop it starts from): its poster, dimmed, a light running round the
-     * rim, and one line saying where it is. Also while a game is being closed. A tap shows what is behind it.
+     * rim, and one line saying where it is. A tap shows what is behind it.
      */
     @Composable
     private fun Starting() {
@@ -312,7 +309,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         val turn = androidx.compose.animation.core.rememberInfiniteTransition(label = "start")
         val angle by turn.animateFloat(0f, 360f, androidx.compose.animation.core.infiniteRepeatable(tween(1600, easing = androidx.compose.animation.core.LinearEasing)), label = "a")
         val glow by turn.animateFloat(0.55f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(900), androidx.compose.animation.core.RepeatMode.Reverse), label = "g")
-        Box(Modifier.fillMaxSize().background(Color.Black).clickable(enabled = closing.isEmpty()) { starting = false }, contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(Color.Black).clickable { starting = false }, contentAlignment = Alignment.Center) {
             if (poster != null) androidx.compose.foundation.Image(poster.asImageBitmap(), null,
                 Modifier.fillMaxSize().blur(18.dp).graphicsLayer { alpha = 0.35f }, contentScale = androidx.compose.ui.layout.ContentScale.Crop)
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
@@ -332,7 +329,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 Spacer(Modifier.height(10.dp))
                 Text(appName, color = Color(0xFFEDE7E0), fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1)
                 Spacer(Modifier.height(3.dp))
-                Text(closing.ifEmpty { if (status.isNotEmpty() && status != "连接中…") status else startNote }, color = ACCENT.copy(alpha = glow), fontSize = 12.sp, textAlign = TextAlign.Center,
+                Text(if (status.isNotEmpty() && status != "连接中…") status else startNote, color = ACCENT.copy(alpha = glow), fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 36.dp))
             }
         }
@@ -353,66 +350,6 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 }
                 if (zoomed) item { io.ocwatch.app.ui.Item("整个画面", icon = Ic.Shrink, modifier = morph(lc.spec)) { desktop?.reset(); menuOpen = false } }
             }
-        }
-    }
-
-    /**
-     * The way out, two ways that cannot be mistaken for each other: 离开 (a big plain button at the top, one tap: the
-     * game goes on on the PC) and, far below, 关闭 (a red ring that must be held for a second: the game is ended on the PC
-     * and its resources freed). A slip of the finger only ever leaves.
-     */
-    @Composable
-    private fun ExitSheet() {
-        val scope = androidx.compose.runtime.rememberCoroutineScope()
-        var held by androidx.compose.runtime.remember { mutableStateOf(false) }
-        val progress by androidx.compose.animation.core.animateFloatAsState(if (held) 1f else 0f,
-            if (held) tween(1000, easing = androidx.compose.animation.core.LinearEasing) else tween(200), label = "hold") { v -> if (v >= 1f && held) { held = false; closeAll() } }
-        Box(Modifier.fillMaxSize().background(Color(0xEE0B0B0D)).clickable { exitOpen = false }, contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.clip(CircleShape).background(Color(0xFF2A2A30)).clickable(onClickLabel = "离开，游戏继续") { leave() }
-                    .padding(horizontal = 22.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Ic.Back, null, Modifier.size(16.dp), tint = Color(0xFFEDE7E0))
-                    Spacer(Modifier.size(8.dp))
-                    Column {
-                        Text("离开", color = Color(0xFFEDE7E0), fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-                        Text(if (isDesktop) "桌面照常" else "游戏在电脑上继续", color = Color(0xFF9A948C), fontSize = 10.sp)
-                    }
-                }
-                Spacer(Modifier.height(44.dp))
-                Box(Modifier.size(58.dp).pointerInput(Unit) {
-                    // The ring keeps its own touches (they never reach the sheet behind, which closes on a tap).
-                    awaitEachGesture {
-                        awaitFirstDown().consume(); held = true; io.ocwatch.app.ui.Haptics.tick(this@GameActivity)
-                        waitForUpOrCancellation()?.consume(); held = false
-                    }
-                }, contentAlignment = Alignment.Center) {
-                    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                        val sw = 3.dp.toPx(); val inset = sw / 2
-                        val tl = androidx.compose.ui.geometry.Offset(inset, inset)
-                        val sz = androidx.compose.ui.geometry.Size(size.width - sw, size.height - sw)
-                        drawArc(Color(0x55E06C75), 0f, 360f, false, tl, sz, style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
-                        drawArc(Color(0xFFE06C75), -90f, 360f * progress, false, tl, sz, style = androidx.compose.ui.graphics.drawscope.Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round))
-                    }
-                    Icon(Ic.Power, "按住关闭", Modifier.size(22.dp), tint = Color(0xFFE06C75))
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(if (isDesktop) "按住 · 结束桌面" else "按住 · 关闭游戏", color = Color(0xFFE06C75).copy(alpha = 0.85f), fontSize = 11.sp)
-            }
-        }
-    }
-
-    /** 关闭: the stream ends, Sunshine's session is ended, and the game itself is closed on the PC (not only left). */
-    private fun closeAll() {
-        exitOpen = false
-        closing = if (isDesktop) "正在结束…" else "正在关闭 $appName…"
-        io.ocwatch.app.ui.Haptics.done(this)
-        stopStream()
-        lifecycleScope.launch {
-            val app = io.ocwatch.app.App.instance
-            runCatching { GameClient(this@GameActivity).quit(GameNet.LOOPBACK) }
-            val ended = if (isDesktop) true else runCatching { app.store.api.post("/watch/game/stop") }.isSuccess
-            app.store.toast(if (ended) (if (isDesktop) "桌面已结束" else "$appName 已关闭") else "没能关掉：在电脑上关闭 $appName")
-            finish()
         }
     }
 

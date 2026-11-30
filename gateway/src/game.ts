@@ -5,6 +5,7 @@
 import { statSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { randomBytes } from "node:crypto"
+import { feedCall } from "./docs"
 
 const HOME = process.env.HOME ?? "/home/" + (process.env.USER ?? "")
 const SUNSHINE_UNIT = "app-dev.lizardbyte.app.Sunshine.service"
@@ -202,6 +203,32 @@ async function runningGame(): Promise<string> {
   return r.ok ? r.out.trim().split("\n")[0].slice(0, 120) : ""
 }
 
+const CLOSE_PY = join(import.meta.dir, "../../scripts/sunshine-close.py")
+const PROGRAM_QUIT = join(import.meta.dir, "../../scripts/program-quit.sh")
+/** The Sunshine app whose game is running on the PC now ("" none). */
+async function gameApp(): Promise<string> {
+  try {
+    const apps = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/apps.json"), "utf8")).apps ?? []
+    for (const a of apps) {
+      const id = gameIdentity(String(a.name ?? ""))
+      if (id && (await run([GAME_CTL, "has", id], 4000)).ok) return String(a.name)
+    }
+  } catch {}
+  return ""
+}
+/** Which processes are a Sunshine app's game, from how it is started (apps.json): steam:<appid>, nexus, or "" (none). */
+function gameIdentity(app: string): string {
+  try {
+    const apps = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/apps.json"), "utf8")).apps ?? []
+    const cmd = String((apps.find((a: Json) => a.name === app)?.detached ?? [""])[0] ?? "")
+    if (!cmd.includes("game-launch.sh")) return ""
+    const steam = /steam:\/\/rungameid\/(\d+)/.exec(cmd)
+    if (steam) return "steam:" + steam[1]
+    if (/\snexus(\s|$)/.test(cmd)) return "nexus"
+  } catch {}
+  return ""
+}
+
 const ALLOW_DIR = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`, "opencode-watch")
 const ALLOW_PATH = join(ALLOW_DIR, "game-allow")
 
@@ -228,14 +255,17 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // login only when it starts, so it is restarted once, right after the login is made.
     if ((await sunshineState()) === "running" && !webCredentials(stateDir)) await prepare(stateDir, false)
     const [sunshine, gpu, hosts, game] = await Promise.all([sunshineState(), gpuMode(), lanAddresses(), runningGame()])
+    const app = game ? await gameApp() : ""
     // A launch still starting on the PC (game-launch.sh's claim, fresh for 150 s): its game is not up yet.
     let launching = ""
     try {
       const claim = join(ALLOW_DIR, "game-launching")
-      if (Date.now() - statSync(claim).mtimeMs < 150_000) launching = readFileSync(claim, "utf8").split("\n")[0].slice(0, 200)
+      // The game is up: the claim has done its work (a game closed later must not look like one still starting).
+      if (game) rmSync(claim, { force: true })
+      else if (Date.now() - statSync(claim).mtimeMs < 150_000) launching = readFileSync(claim, "utf8").split("\n")[0].slice(0, 200)
     } catch {}
     // game: the Windows game program running on the PC right now ("" none): the watch keeps its starting screen until it is up.
-    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, launching })
+    return json({ sunshine, hosts, httpPort: HTTP_PORT, httpsPort: HTTPS_PORT, gpu: gpu.mode, gameRunning: gpu.gameRunning, gpuApps: gpuApps(), switching: switching !== null, game, gameApp: app, launching })
   }
   if (path === "/watch/game/start" && req.method === "POST") {
     if ((await sunshineState()) === "missing") return json({ error: "sunshine_missing" }, 409)
@@ -312,8 +342,32 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
   // 关闭游戏 on the watch (held to confirm there): the game on the PC is ended, not only its stream (asked to close,
   // then made to after 15 s). Says what was ended.
   if (path === "/watch/game/stop" && req.method === "POST") {
-    const r = await run([GAME_CTL, "stop"], 30_000)
-    return json({ ok: r.ok, ended: r.out.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 20) }, r.ok ? 200 : 500)
+    let b: Json = {}
+    try { b = (await req.json()) as Json } catch {}
+    const app = typeof b.app === "string" ? b.app.slice(0, 200) : ""
+    const id = gameIdentity(app)
+    // Done here, whatever the watch does next (it may sleep or leave): Sunshine's session ends, then the game itself
+    // (only that game's processes; one still starting is waited for). Started on its own, the answer comes at once.
+    Bun.spawn(["setsid", "-f", "sh", "-c", 'python3 -I "$0" ; [ -n "$1" ] && exec "$2" stop "$1"', CLOSE_PY, id, GAME_CTL],
+      { stdout: "ignore", stderr: "ignore", stdin: "ignore" })
+    return json({ ok: true, game: id !== "" }, 202)
+  }
+  // 工作台: swipe a window left and confirm twice: the program is quit on the PC completely (resources freed), not
+  // only its window: the card goes (its host ends), then every process GNOME started for that program
+  // (scripts/program-quit.sh). Only for the wearer's own windows; the program is the card's, read from the PC.
+  if (path === "/watch/program/quit" && req.method === "POST") {
+    let b: Json = {}
+    try { b = (await req.json()) as Json } catch {}
+    const cardId = typeof b.card === "string" ? b.card : ""
+    let card: any = null
+    try { card = ((await feedCall({ op: "cards" }, 5000)).reply?.cards ?? []).find((c: any) => c.id === cardId) } catch {}
+    if (!card) return json({ error: "no_card" }, 404)
+    if (card.owner !== "user" && card.source !== "panel") return json({ error: "not_yours" }, 403)
+    if (card.kind === "desktop") return json({ error: "desktop" }, 409)
+    const program = String(card.program?.id ?? "")
+    try { await feedCall({ op: "close", card: cardId, force: true }, 15000) } catch {}
+    const r = program ? await run([PROGRAM_QUIT, program], 20000) : { ok: false, out: "" }
+    return json({ ok: true, card: true, program: r.ok, ended: r.out.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 10) })
   }
   // Game mode (the NVIDIA cards to games: the local models stop) or back to the models. Confirmed on the watch.
   if (path === "/watch/game/mode" && req.method === "POST") {
