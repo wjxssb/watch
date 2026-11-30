@@ -227,6 +227,16 @@ fun AppsScreen(sessionId: String) {
                     armed = null
                     return@launch
                 }
+                // A session Sunshine still holds with no game running or starting on the PC (the game was closed, a stream
+                // was left): ended first, so this tap starts the game afresh. Kept, it would only be resumed: nothing starts
+                // on the PC and the watch waits (2026-11-29: GTA quit at 21:51, the next tap at 22:04 resumed its empty
+                // session). The desktop's own session is resumed as it is.
+                if (running != 0 && pc != null && !gameUp && !(running == g.appId && !takesGpu)) {
+                    val ended = GameClient(app).quit(io.ocwatch.app.game.GameNet.LOOPBACK)
+                    if (ended.isFailure || GameClient(app).runningApp() != 0) {
+                        store.toast("电脑上留着的旧会话没能结束，稍后再试"); armed = null; return@launch
+                    }
+                }
                 if (!takesGpu) { armed = null; startDesktop(g); return@launch }
                 // A game that takes the NVIDIA cards starts without asking only when the PC says, right now, that they
                 // are already given to games; otherwise a second tap, which tells the PC (its launch script refuses

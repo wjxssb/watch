@@ -11,43 +11,13 @@ set -u
 HELPERS='xalia.exe|services.exe|winedevice.exe|plugplay.exe|explorer.exe|rpcss.exe|svchost.exe|tabtip.exe|conhost.exe|steam.exe|start.exe|wineboot.exe|winemenubuilder.exe|steamwebhelper.exe|steamservice.exe|rundll32.exe|cmd.exe'
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 
-argv0() { tr "\\0" "\\n" 2>/dev/null < "$1/cmdline" | head -n 1; }
-
+HERE=$(dirname "$(readlink -f "$0")")
+# The process scan itself (game-procs.py: one process; the shell loop forked programs per process, 0.4-0.6 s a call).
 # "pid name" of each running game program (a .exe that is not one of Wine's or Steam's own helpers): any game.
-games() {
-  local d exe base
-  for d in /proc/[0-9]*; do
-    [ -O "$d" ] || continue
-    exe=$(argv0 "$d") || continue
-    base=${exe##*[\\/]}
-    case ${base,,} in *.exe) ;; *) continue ;; esac
-    if [[ ${base,,} =~ ^($HELPERS)$ ]]; then continue; fi
-    printf '%s %s\n' "${d#/proc/}" "$base"
-  done
-}
+games() { /usr/bin/python3 -I "$HERE/game-procs.py" games; }
 
 # "pid name" of every process of one game (its whole tree, Wine's helpers for it included).
-of_game() {
-  local want=$1 d exe base
-  for d in /proc/[0-9]*; do
-    [ -O "$d" ] || continue
-    exe=$(argv0 "$d") || continue
-    base=${exe##*[\\/]}
-    case $want in
-      steam:*)
-        { tr '\0' '\n' < "$d/environ"; } 2>/dev/null | grep -qx "SteamAppId=${want#steam:}" || continue ;;
-      nexus)
-        case $({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null) in *"/Games/Xodus Nexus/"*|*'\Games\Xodus Nexus\'*) ;; *) continue ;; esac ;;
-      nexus:*)
-        # One Nexus game: its own folder under Nexus's games (Forza-Horizon-6).
-        local f=${want#nexus:}
-        case $({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null) in *"/Games/Xodus Nexus/$f/"*|*'\Games\Xodus Nexus\'"$f"'\'*) ;; *) continue ;; esac ;;
-      *) return 1 ;;
-    esac
-    # Steam's own client and its runtime carry the variable too: only the game's Windows side (its .exe processes).
-    case ${base,,} in *.exe) printf '%s %s\n' "${d#/proc/}" "$base" ;; esac
-  done
-}
+of_game() { /usr/bin/python3 -I "$HERE/game-procs.py" of "$1"; }
 
 case ${1:-} in
   running)
