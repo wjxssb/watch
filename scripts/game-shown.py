@@ -137,7 +137,8 @@ def main(ident):
                 if p:
                     break
             name = program_name(int(p.value[0])) if p else ''
-            return 1 if name and (LAUNCHERS.search(name) or WINE.fullmatch(name)) else 0
+            # A program not known (no _NET_WM_PID, or gone) is not taken for the game: it may be a launcher.
+            return 1 if not name or LAUNCHERS.search(name) or WINE.fullmatch(name) else 0
         return 1
     finally:
         d.close()

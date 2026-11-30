@@ -226,8 +226,11 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         // Taking long (4 min, on its own clock: a slow request never delays it): still covered, the wearer may look or leave.
         lifecycleScope.launch { delay(240_000); if (starting) slow = true }
         lifecycleScope.launch {
+            // Each ask bounded (5 s): a gateway that hangs counts as not answering, so the 20 s rule below holds.
             val shownNow = suspend {
-                runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game?app=" + java.net.URLEncoder.encode(appName, "UTF-8")).obj }.getOrNull()
+                kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                    runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game?app=" + java.net.URLEncoder.encode(appName, "UTF-8")).obj }.getOrNull()
+                }
             }
             // The PC not answering at all (since the stream runs) is "cannot be told", like shown null: after 20 s the
             // picture is shown rather than a loading screen that never ends (2026-11-29: a check that failed every time
