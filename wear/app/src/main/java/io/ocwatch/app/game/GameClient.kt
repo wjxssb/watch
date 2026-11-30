@@ -38,7 +38,8 @@ object GameNet {
     /** Wi-Fi in low-latency mode (no power-save delays per packet) while a stream runs; counted. */
     fun hold(ctx: Context) {
         synchronized(this) {
-            if (holders++ > 0) return
+            holders++
+            if (wifiLock != null) return          // held already (a lock that failed before is tried again here)
             wifiLock = runCatching {
                 ctx.applicationContext.getSystemService(WifiManager::class.java).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "ocw:game")
                     .apply { setReferenceCounted(false); acquire() }

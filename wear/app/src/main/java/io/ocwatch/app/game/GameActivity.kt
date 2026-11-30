@@ -148,6 +148,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         screen = java.lang.ref.WeakReference(this)
+        // The screen owns the mark (set again when Android recreates it, e.g. after a font or language change).
+        intent.getIntExtra(EXTRA_APP_ID, 0).takeIf { it != 0 }?.let { markPlaying(it, intent.getStringExtra(EXTRA_APP_NAME) ?: "") }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val client = GameClient(this)
         prefs.width = intent.getIntExtra(EXTRA_WIDTH, 640)
@@ -594,7 +596,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
     override fun onDestroy() {
         super.onDestroy()
-        if (playing?.first == intent.getIntExtra(EXTRA_APP_ID, 0)) playing = null
+        // Cleared only when this screen really goes (not when Android recreates it).
+        if (!isChangingConfigurations && playing?.first == intent.getIntExtra(EXTRA_APP_ID, 0)) playing = null
         if (screen?.get() === this) screen = null
         stopStream()
         deviceListener?.let { getSystemService(InputManager::class.java).unregisterInputDeviceListener(it) }
@@ -692,6 +695,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         @Volatile private var markedAt = 0L        // when the mark was set (its screen is still being created for a moment)
 
         /** Starts [app], or brings back its stream when it is the one playing; another one playing: why not (to show). */
+        private fun markPlaying(id: Int, name: String) { playing = id to name; markedAt = android.os.SystemClock.uptimeMillis() }
+
         private fun screenAlive() = screen?.get()?.let { !it.isFinishing && !it.isDestroyed } == true
 
         /** The game playing on the watch (id, name), or null; a mark left without its screen (it never opened, or it
@@ -721,8 +726,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate).putExtra(EXTRA_FPS, fps).putExtra(EXTRA_STATE_SEQ, base?.seq ?: -1L)
                 .putExtra(EXTRA_STATE_RUNNING, base != null && base.app == app.appName && base.phase in listOf("running", "preparing", "quitting", "quit_failed"))) }
             started.exceptionOrNull()?.let { return "打不开游戏画面（${it.message ?: it::class.java.simpleName}）" }
-            playing = app.appId to app.appName
-            markedAt = android.os.SystemClock.uptimeMillis()
+            markPlaying(app.appId, app.appName)
             return null
         }
     }
