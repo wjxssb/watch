@@ -634,7 +634,8 @@ fun WorkbenchScreen(sessionId: String?) {
     }
     // A game still running on the PC (left with 离开): listed like a window, so it can be gone back to or quit.
     var pcGame by remember { mutableStateOf("") }
-    var quitting by remember { mutableStateOf(setOf<String>()) }
+    // Games being quit: hidden for a while; one that is still running after that comes back (and says so).
+    var quitting by remember { mutableStateOf(mapOf<String, Long>()) }
     LaunchedEffect(Unit) {
         while (isActive) {
             pcGame = runCatching { app.api.get("/watch/game").obj?.get("gameApp").text }.getOrDefault(pcGame)
@@ -657,13 +658,26 @@ fun WorkbenchScreen(sessionId: String?) {
         if (list != null && list.isEmpty()) item { Icon(Ic.Windows, "没有打开的窗口", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
         if (list == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         if (feedError.isNotEmpty()) item { Text(feedError, style = T.t.tiny, color = T.c.yellow, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 12.dp)) }
+        val asked = quitting[pcGame]
+        if (asked != null && android.os.SystemClock.uptimeMillis() - asked > 45_000) {
+            quitting = quitting - pcGame
+            store.toast("$pcGame 还在运行：没能关掉，可以再试一次")
+        }
         if (pcGame.isNotEmpty() && pcGame !in quitting) item(key = "pc-game") {
             val g = GameHub.games.firstOrNull { it.appName == pcGame }
             val poster = g?.let { GameHub.posters[it.appId] }
             SwipeRow(label = "退出", icon = Ic.Power, modifier = morph(ctx.spec), onAction = {
-                nav.go("quitConfirm", QuitAsk(pcGame, game = true) {
-                    quitting = quitting + pcGame
-                    store.act("退出游戏") { app.api.post("/watch/game/stop", jsonOf("app" to pcGame)); store.toast("正在关闭 $pcGame") }
+                val name = pcGame                 // the game confirmed is the one asked about, whatever changes meanwhile
+                nav.go("quitConfirm", QuitAsk(name, game = true) {
+                    quitting = quitting + (name to android.os.SystemClock.uptimeMillis())
+                    store.act("退出游戏") {
+                        try {
+                            app.api.post("/watch/game/stop", jsonOf("app" to name)); store.toast("正在关闭 $name")
+                        } catch (e: Exception) {
+                            quitting = quitting - name
+                            throw e
+                        }
+                    }
                 })
             }) {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.c.surface)
@@ -884,38 +898,18 @@ private class OpenedPage {
     @Volatile var opening = false
 }
 
-/**
- * Closes a page the watch opened for itself. The PC waits 2.5 s for the window and answers closed:false if it is
- * still there (a slow page, a resize at that moment): ask again, then close it outright, so nothing the watch opened
- * is left running. An error (the window is already gone) ends it.
- */
-private fun closeOpenedPage(app: io.ocwatch.app.App, id: String) {
-    app.store.scope.launch {
-        runCatching {
-            for (attempt in 0..2) {
-                if (closeCard(app, id, force = attempt == 2)) break
-                delay(1000)
-            }
-        }
-    }
-}
-
 /** Opens a web page as a live browser window on the PC and shows it. */
 @Composable
 fun WebScreen(url: String, navKey: String? = null) {
     val app = LocalApp.current
     val nav = LocalNav.current
     // The page belongs to this screen's place in the navigation: kept while that place exists (another screen opened
-    // on top, such as marking or reading mode, comes back to the same window), and closed when the wearer goes back
-    // past it, including a page whose window was still opening then.
-    // (Also when the activity is rebuilt for a settings change: the rebuilt screen opens the page afresh, so the old
-    // window must not be left behind.)
+    // on top, such as marking or reading mode, comes back to the same window).
     val page = remember(url, navKey) {
         if (navKey == null) OpenedPage()
-        else nav.hold(navKey, { OpenedPage() }) { p ->
-            p.left = true
-            (p.id ?: p.pending)?.let { closeOpenedPage(app, it) }
-        }
+        // Leaving keeps the page (it stays in 工作台, where swiping it closes it): leaving never ends what was opened
+        // (2026-11-29, the user).
+        else nav.hold(navKey, { OpenedPage() }) { p -> p.left = true }
     }
     // Observed, so a screen that came back while the window was still opening shows it (or why it failed) at once.
     val cardId = page.id ?: ""
@@ -938,7 +932,7 @@ fun WebScreen(url: String, navKey: String? = null) {
                 page.id = opened.ifEmpty { null }
                 opened
             }
-            if (id.isNotEmpty() && page.left) { closeOpenedPage(app, id); return@LaunchedEffect }
+            if (id.isNotEmpty() && page.left) return@LaunchedEffect       // opened after leaving: kept, in 工作台
             if (id.isEmpty()) { page.opening = false; page.error = "窗口没有打开" }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -1164,11 +1158,12 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             store.scope.launch { for (body in ch) runCatching { app.api.feed(body) }.onFailure { status = store.describe(it) } }
         }
     }
-    DisposableEffect(ops) { onDispose { ops.close() } }
     // A mouse click waiting a moment to become a double click: anything else sent to the window sends it first.
     val waiting = remember(cardId) { arrayOfNulls<Pair<kotlinx.coroutines.Job, () -> Unit>>(1) }
     fun flushClick() { waiting[0]?.let { (job, send) -> waiting[0] = null; if (job.isActive) { job.cancel(); send() } } }
     fun act(body: JsonObject) { flushClick(); ops.trySend(body) }
+    // Leaving: a click still waiting goes out first, then the line closes (and drains on its own).
+    DisposableEffect(ops) { onDispose { flushClick(); ops.close() } }
     val typing = rememberTextInput { text -> act(jsonOf("op" to "text", "card" to cardId, "text" to text)) }
     val address = rememberTextInput { text ->
         val t = text.trim()

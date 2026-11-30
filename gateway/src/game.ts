@@ -260,8 +260,8 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     let launching = ""
     try {
       const claim = join(ALLOW_DIR, "game-launching")
-      // The game is up: the claim has done its work (a game closed later must not look like one still starting).
-      if (game) rmSync(claim, { force: true })
+      // The claimed game is up: the claim has done its work (closed later, it must not look like one still starting).
+      if (game && app && readFileSync(claim, "utf8").split("\n")[0] === app) rmSync(claim, { force: true })
       else if (Date.now() - statSync(claim).mtimeMs < 150_000) launching = readFileSync(claim, "utf8").split("\n")[0].slice(0, 200)
     } catch {}
     // game: the Windows game program running on the PC right now ("" none): the watch keeps its starting screen until it is up.
@@ -346,11 +346,14 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     try { b = (await req.json()) as Json } catch {}
     const app = typeof b.app === "string" ? b.app.slice(0, 200) : ""
     const id = gameIdentity(app)
-    // Done here, whatever the watch does next (it may sleep or leave): Sunshine's session ends, then the game itself
-    // (only that game's processes; one still starting is waited for). Started on its own, the answer comes at once.
-    Bun.spawn(["setsid", "-f", "sh", "-c", 'python3 -I "$0" ; [ -n "$1" ] && exec "$2" stop "$1"', CLOSE_PY, id, GAME_CTL],
-      { stdout: "ignore", stderr: "ignore", stdin: "ignore" })
-    return json({ ok: true, game: id !== "" }, 202)
+    // Only the game that was confirmed, and only while it runs (or is still starting): anything else is refused.
+    let starting = false
+    try { starting = readFileSync(join(ALLOW_DIR, "game-launching"), "utf8").split("\n")[0] === app && Date.now() - statSync(join(ALLOW_DIR, "game-launching")).mtimeMs < 150_000 } catch {}
+    if (!id || !(starting || (await run([GAME_CTL, "has", id], 4000)).ok)) return json({ error: "not_running" }, 409)
+    // Done here, whatever the watch does next (it may sleep or leave): only that game's processes; one still
+    // starting is waited for. Sunshine's session is left alone (the watch lets a session whose game is gone give way).
+    Bun.spawn(["setsid", "-f", GAME_CTL, "stop", id], { stdout: "ignore", stderr: "ignore", stdin: "ignore" })
+    return json({ ok: true }, 202)
   }
   // 工作台: swipe a window left and confirm twice: the program is quit on the PC completely (resources freed), not
   // only its window: the card goes (its host ends), then every process GNOME started for that program
@@ -364,10 +367,20 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     if (!card) return json({ error: "no_card" }, 404)
     if (card.owner !== "user" && card.source !== "panel") return json({ error: "not_yours" }, 403)
     if (card.kind === "desktop") return json({ error: "desktop" }, 409)
+    // A web page is a page, not the browser: it is closed, the user's browser stays.
+    if (card.kind === "web") {
+      try {
+        const r = (await feedCall({ op: "close", card: cardId, force: true }, 15000)).reply
+        return json({ ok: true, card: !!r?.closed, program: false })
+      } catch { return json({ error: "close_failed" }, 502) }
+    }
     const program = String(card.program?.id ?? "")
+    // Found first (nothing is closed when the program is not where it can be ended), then the window, then the
+    // program, and checked that it is gone.
+    if (!program || !(await run([PROGRAM_QUIT, program, "--check"], 5000)).ok) return json({ error: "no_program" }, 404)
     try { await feedCall({ op: "close", card: cardId, force: true }, 15000) } catch {}
-    const r = program ? await run([PROGRAM_QUIT, program], 20000) : { ok: false, out: "" }
-    return json({ ok: true, card: true, program: r.ok, ended: r.out.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 10) })
+    const r = await run([PROGRAM_QUIT, program], 20000)
+    return json({ ok: r.ok, card: true, program: r.ok, ended: r.out.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 10) }, r.ok ? 200 : 500)
   }
   // Game mode (the NVIDIA cards to games: the local models stop) or back to the models. Confirmed on the watch.
   if (path === "/watch/game/mode" && req.method === "POST") {

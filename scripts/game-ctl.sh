@@ -2,9 +2,10 @@
 # game-ctl.sh running | stop <game>  — the Windows game on the PC (Proton, Wine, Nexus's games), one at a time.
 #   running        prints the program name of a game running now (exit 0), or nothing (exit 1): any game counts
 #   has <game>     exit 0 when that game (steam:<appid> | nexus) has a process running
+#   pids <game>    the process ids of that game's Windows side, one per line
 #   stop <game>    ends that game only: <game> is steam:<appid> (every process Steam started for that app: the
-#                  SteamAppId in its environment) or nexus (the games under Nexus's games folder). Waits up to 90 s for
-#                  a game still starting to appear, asks it to close (TERM), and after 15 s makes it (KILL), each time
+#                  SteamAppId in its environment) or nexus (the games under Nexus's games folder). Waits up to 150 s for
+#                  a game still starting to appear (as long as a launch claim lasts, 150 s), asks it to close (TERM), and after 15 s makes it (KILL), each time
 #                  only processes that are still that game. Steam and the Nexus launcher stay. Prints what was ended.
 set -u
 HELPERS='xalia.exe|services.exe|winedevice.exe|plugplay.exe|explorer.exe|rpcss.exe|svchost.exe|tabtip.exe|conhost.exe|steam.exe|start.exe|wineboot.exe|winemenubuilder.exe|steamwebhelper.exe|steamservice.exe|rundll32.exe|cmd.exe'
@@ -50,6 +51,9 @@ case ${1:-} in
     [ -n "$first" ] || exit 1
     printf '%s\n' "${first#* }"
     ;;
+  pids)
+    case ${2:-} in steam:[0-9]*|nexus) of_game "$2" | cut -d' ' -f1 ;; *) exit 2 ;; esac
+    ;;
   has)
     case ${2:-} in steam:[0-9]*|nexus) [ -n "$(of_game "$2")" ] ;; *) exit 2 ;; esac
     ;;
@@ -57,7 +61,7 @@ case ${1:-} in
     want=${2:-}
     case $want in steam:[0-9]*|nexus) ;; *) echo "game-ctl.sh stop steam:<appid>|nexus" >&2; exit 2 ;; esac
     # A game still starting (a fresh launch claim): wait for it to appear, so a close never lets it start after.
-    for _ in $(seq 90); do
+    for _ in $(seq 150); do
       [ -n "$(of_game "$want")" ] && break
       claim=$RUN/opencode-watch/game-launching
       [ -f "$claim" ] && [ $(( $(date +%s) - $(stat -c %Y "$claim") )) -lt 150 ] || break
