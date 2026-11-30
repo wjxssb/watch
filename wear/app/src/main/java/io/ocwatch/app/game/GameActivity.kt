@@ -83,8 +83,26 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private val prefs = PreferenceConfiguration()
 
     private var status by mutableStateOf("连接中…")
-    private var stats by mutableStateOf("")
-    private var showStats by mutableStateOf(false)
+    /** The stream's numbers, about once a second (Moonlight's own measurement). */
+    private class Perf(val fps: Float, val rx: Float, val drops: Float, val rtt: Int, val rttVar: Int, val host: Float, val decode: Float, val res: String)
+    private var perf by mutableStateOf<Perf?>(null)
+    /** The lock at the bottom: locked (the default) shows no numbers; unlocked shows the chosen ones at the top. */
+    private var statsOn by mutableStateOf(false)
+    private var shown by mutableStateOf(setOf("fps", "rtt", "drop"))
+    private var picking by mutableStateOf(false)
+
+    private class Metric(val key: String, val label: String, val value: (Perf) -> String)
+    /** In the order shown; fps, rtt and drop are on until the wearer changes them. */
+    private val METRICS = listOf(
+        Metric("fps", "帧率") { "%.0f FPS".format(it.fps) },
+        Metric("rtt", "延迟") { "${it.rtt} ms" },
+        Metric("drop", "丢帧") { "%.0f%%".format(it.drops) },
+        Metric("decode", "解码") { "解 %.1f".format(it.decode) },
+        Metric("host", "电脑") { if (it.host < 0) "电脑 –" else "电脑 %.1f".format(it.host) },
+        Metric("jitter", "抖动") { "±${it.rttVar}" },
+        Metric("rx", "接收") { "收 %.0f".format(it.rx) },
+        Metric("res", "画面") { it.res },
+    )
     private var controls by mutableStateOf(false)
     private var fill by mutableStateOf(true)
     private var backArmed by mutableStateOf(false)
@@ -106,12 +124,16 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         prefs.fps = 60
         prefs.bitrate = intent.getIntExtra(EXTRA_BITRATE, 3500)
         fill = getSharedPreferences("ocw-game", Context.MODE_PRIVATE).getBoolean("fill", true)
+        getSharedPreferences("ocw-game", Context.MODE_PRIVATE).let { g ->
+            statsOn = g.getBoolean("statsOn", false)
+            g.getStringSet("statsShown", null)?.let { shown = it.toSet() }
+        }
 
         val gl = glRenderer(this)
         com.limelight.binding.video.MediaCodecHelper.initialize(this, gl)
         decoder = MediaCodecDecoderRenderer(this, prefs, CrashListener { }, 0, false, false, gl, this)
         val formats = MoonBridge.VIDEO_FORMAT_H264 or (if (decoder.isHevcSupported) MoonBridge.VIDEO_FORMAT_H265 else 0)
-        val padCount = InputManager::class.java.let { getSystemService(it) }.inputDeviceIds.count { id ->
+        val padCount = if (intent.getBooleanExtra(EXTRA_DESKTOP, false)) 0 else InputManager::class.java.let { getSystemService(it) }.inputDeviceIds.count { id ->
             android.view.InputDevice.getDevice(id)?.let { d -> !d.isVirtual && d.sources and android.view.InputDevice.SOURCE_GAMEPAD == android.view.InputDevice.SOURCE_GAMEPAD } == true
         }
         val config = StreamConfiguration.Builder()
@@ -138,7 +160,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         }.getOrNull() } ?: return finish()
         conn = NvConnection(applicationContext, ComputerDetails.AddressTuple(GameNet.LOOPBACK, 47989), intent.getIntExtra(EXTRA_HTTPS_PORT, 47984),
             GameClient.UNIQUE_ID, config, client.crypto, cert)
-        pads = Pads(conn) { runOnUiThread { leave() } }
+        pads = Pads(conn) { runOnUiThread { leave() } }.also { it.controllers = !intent.getBooleanExtra(EXTRA_DESKTOP, false) }
         if (intent.getBooleanExtra(EXTRA_DESKTOP, false)) desktop = Desktop(conn, prefs.width, prefs.height).also { d ->
             d.onChange = { d.applyTo(surface); zoomed = d.zoom > 1.01f }
         }
@@ -183,7 +205,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         // A game: a tap shows the controls, a long press the numbers. The desktop: the screen is the PC's (tap,
         // long press, drag, two fingers), and the controls are behind the small handle at 12 o'clock.
         val touch = if (dk == null) Modifier.pointerInput(Unit) {
-            detectTapGestures(onTap = { controls = !controls; backArmed = false }, onLongPress = { showStats = !showStats })
+            detectTapGestures(onTap = { controls = !controls; backArmed = false }, onLongPress = { setStats(!statsOn) })
         } else Modifier
         Box(Modifier.fillMaxSize().background(Color.Black).then(touch), contentAlignment = Alignment.Center) {
             val d = resources.displayMetrics.widthPixels.toFloat()
@@ -210,31 +232,73 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Round(Ic.Keyboard, "键盘") { controls = false; typing = true }
                             Round(Ic.Shrink, "复位", enabled = zoomed) { dk.reset() }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Round(Ic.Gauge, "统计") { showStats = !showStats }
                             Round(Ic.Close, "退出", Color(0xFF4A1F24), Color(0xFFE06C75)) { leave() }
                         }
                         if (backArmed) { Spacer(Modifier.height(8.dp)); Text("再按一次返回键退出", color = Color(0xFFB8B0A6), fontSize = 11.sp) }
                     }
+                    Box(Modifier.fillMaxSize()) { StatsLock(Modifier.align(Alignment.BottomCenter)) }
                 }
             }
             // Typing into the PC: a field on the stream itself (the system keyboard opens over it; the stream keeps
             // running underneath). Done sends the text.
             if (dk != null && typing) TypeField(onDone = { t -> typing = false; if (t.isNotEmpty()) conn.sendUtf8Text(t); takeInput() })
             if (status.isNotEmpty()) Text(status, color = Color(0xFFE8E2DA), fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(30.dp))
-            if (showStats && stats.isNotEmpty()) Text(stats, color = Color(0xCCFFFFFF), fontSize = 9.sp, textAlign = TextAlign.Center,
-                lineHeight = 11.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp).background(Color(0x99000000)).padding(4.dp))
+            // The numbers, when unlocked: one thin green line at the top of the dial (out of the picture's way).
+            if (statsOn) StatsLine(Modifier.align(Alignment.TopCenter).padding(top = if (dk != null) 28.dp else 14.dp))
             if (dk == null) AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut()) {
                 LaunchedEffect(controls, backArmed) { delay(if (backArmed) 2500 else 3500); controls = false; backArmed = false }
                 Column(Modifier.fillMaxSize().background(Color(0x66000000)), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Round(if (fill) Ic.Shrink else Ic.Expand, "画面") { fill = !fill; getSharedPreferences("ocw-game", Context.MODE_PRIVATE).edit().putBoolean("fill", fill).apply() }
                         Round(Ic.Close, "退出", Color(0xFF4A1F24), Color(0xFFE06C75)) { leave() }
-                        Round(Ic.Gauge, "统计") { showStats = !showStats }
                     }
                     if (backArmed) { Spacer(Modifier.height(8.dp)); Text("再按一次返回键退出", color = Color(0xFFB8B0A6), fontSize = 11.sp) }
+                }
+                Box(Modifier.fillMaxSize()) { StatsLock(Modifier.align(Alignment.BottomCenter)) }
+            }
+            if (picking) StatsPicker()
+        }
+    }
+
+    private fun setStats(on: Boolean) {
+        statsOn = on
+        getSharedPreferences("ocw-game", Context.MODE_PRIVATE).edit().putBoolean("statsOn", on).apply()
+    }
+
+    /** The lock at 6 o'clock (shown with the controls): locked = no numbers; open = the chosen numbers at the top. */
+    @Composable
+    private fun StatsLock(modifier: Modifier) {
+        Box(modifier.padding(bottom = 12.dp).size(34.dp).clip(CircleShape).background(Color(0xCC1E1E22))
+            .clickable(onClickLabel = if (statsOn) "锁上（不显示性能）" else "解锁（显示性能）") { setStats(!statsOn); controls = true }, contentAlignment = Alignment.Center) {
+            Icon(if (statsOn) Ic.Unlock else Ic.Lock, null, Modifier.size(17.dp), tint = if (statsOn) NV_GREEN else Color(0xCCFFFFFF))
+        }
+    }
+
+    /** The chosen numbers in one line, as a game overlay shows them: green, small, nothing else. Tap: choose which. */
+    @Composable
+    private fun StatsLine(modifier: Modifier) {
+        val p = perf
+        val parts = METRICS.filter { it.key in shown }.map { m -> if (p == null) "–" else m.value(p) }
+        val shadow = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = NV_GREEN, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, shadow = androidx.compose.ui.graphics.Shadow(Color.Black, blurRadius = 4f))
+        Text(parts.joinToString("  "), style = shadow, maxLines = 1,
+            modifier = modifier.clickable(onClickLabel = "选择显示的性能") { picking = true }.padding(horizontal = 6.dp, vertical = 2.dp))
+    }
+
+    /** Which numbers the line shows: a few by default, the rest when the wearer adds them. */
+    @Composable
+    private fun StatsPicker() {
+        Box(Modifier.fillMaxSize().background(Color(0xCC000000)).clickable { picking = false }, contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                for (row in METRICS.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (m in row) {
+                        val on = m.key in shown
+                        Text(m.label, color = if (on) Color.Black else Color(0xCCFFFFFF), fontSize = 12.sp,
+                            modifier = Modifier.clip(CircleShape).background(if (on) NV_GREEN else Color(0xFF2A2A30))
+                                .clickable { shown = if (on) shown - m.key else shown + m.key
+                                    getSharedPreferences("ocw-game", Context.MODE_PRIVATE).edit().putStringSet("statsShown", shown).apply() }
+                                .padding(horizontal = 12.dp, vertical = 6.dp))
+                    }
                 }
             }
         }
@@ -347,6 +411,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
     override fun onDestroy() {
         super.onDestroy()
+        if (playing?.first == intent.getIntExtra(EXTRA_APP_ID, 0)) playing = null
         stopStream()
         deviceListener?.let { getSystemService(InputManager::class.java).unregisterInputDeviceListener(it) }
         deviceListener = null
@@ -398,7 +463,11 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     override fun setControllerLED(controllerNumber: Short, r: Byte, g: Byte, b: Byte) {}
     override fun onPerfUpdate(text: String) {
         if (io.ocwatch.app.BuildConfig.DEBUG) android.util.Log.i("ocw-perf", text.replace('\n', '|'))
-        runOnUiThread { stats = text }
+    }
+
+    override fun onPerfNumbers(renderedFps: Float, receivedFps: Float, dropsPercent: Float, rttMs: Int, rttVarianceMs: Int, hostMs: Float, decodeMs: Float, resolution: String, decoder: String) {
+        val p = Perf(renderedFps, receivedFps, dropsPercent, rttMs, rttVarianceMs, hostMs, decodeMs, resolution)
+        runOnUiThread { perf = p }
     }
 
     /** The stream's surface takes the keys again, and a paired mouse (after the text field had them). */
@@ -425,12 +494,23 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         const val EXTRA_BITRATE = "bitrate"; const val EXTRA_CERT = "cert"
         const val EXTRA_TARGET = "target"; const val EXTRA_PLAIN = "plain"; const val EXTRA_DESKTOP = "desktop"
 
-        fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false) {
-            val cert = GameClient(ctx).serverCert ?: return
+        /** The stream on the watch right now (app id, name): one at a time, the dial has one screen. */
+        @Volatile var playing: Pair<Int, String>? = null
+
+        /** Starts [app], or brings back its stream when it is the one playing; another one playing: why not (to show). */
+        fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false): String? {
+            playing?.let { (id, name) ->
+                if (id != app.appId) return "正在玩 $name：先退出它，再开 ${app.appName}"
+                ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                return null
+            }
+            val cert = GameClient(ctx).serverCert ?: return "还没和电脑配对"
+            playing = app.appId to app.appName
             ctx.startActivity(Intent(ctx, GameActivity::class.java).putExtra(EXTRA_CERT, cert.encoded)
                 .putExtra(EXTRA_TARGET, target).putExtra(EXTRA_PLAIN, plain).putExtra(EXTRA_DESKTOP, desktop).putExtra(EXTRA_HTTPS_PORT, httpsPort)
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
                 .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate))
+            return null
         }
     }
 }
@@ -460,3 +540,5 @@ private fun glRenderer(ctx: Context): String {
     if (name.isNotEmpty()) prefs.edit().putString("gl", name).apply()
     return name
 }
+
+private val NV_GREEN = Color(0xFF76B900)

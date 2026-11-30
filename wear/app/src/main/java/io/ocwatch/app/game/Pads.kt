@@ -26,6 +26,8 @@ class Pads(private val conn: NvConnection, private val onExit: () -> Unit) {
         var exitSince = 0L               // Start+Select held since (the way out of the stream from a controller)
     }
 
+    /** False on the desktop: a controller is only for games there (the keyboard and the mouse work the desktop). */
+    var controllers = true
     private val pads = HashMap<Int, Pad>()
     private val keyboard = KeyboardTranslator()
     private var mouseButtons = 0
@@ -65,6 +67,7 @@ class Pads(private val conn: NvConnection, private val onExit: () -> Unit) {
         val down = e.action == KeyEvent.ACTION_DOWN
         if (isPad(dev, e.source) && dev?.isVirtual == false) {
             val flag = BUTTONS[e.keyCode]
+            if (flag != null && !controllers) return true            // the desktop: a controller does nothing there
             if (flag != null) {
                 val p = padFor(dev) ?: return true
                 if (e.keyCode == KeyEvent.KEYCODE_BUTTON_L2) p.lt = if (down) 0xFF.toByte() else 0
@@ -121,6 +124,7 @@ class Pads(private val conn: NvConnection, private val onExit: () -> Unit) {
     fun motion(e: MotionEvent): Boolean {
         val dev = e.device
         if (isPad(dev, e.source) && e.action == MotionEvent.ACTION_MOVE) {
+            if (!controllers) return true
             val p = padFor(dev) ?: return true
             val (lx, ly) = stick(e, dev!!, MotionEvent.AXIS_X, MotionEvent.AXIS_Y)
             // The right stick is Z/RZ on most pads, RX/RY on some (Xbox over Bluetooth on older stacks).

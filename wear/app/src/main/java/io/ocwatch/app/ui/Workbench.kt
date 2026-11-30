@@ -62,6 +62,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -1309,6 +1312,55 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     true
                 }
                 .focusRequester(focus).focusable()
+                // A mouse paired to the watch works the program as on the PC: click (twice quickly: double-click),
+                // right and middle click, press and drag (select text, move things), the wheel scrolls under the pointer.
+                .pointerInput(cardId, bw, bh, w, h) {
+                    val P = androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                    var lastClick = 0L; var lastAt = Offset.Zero; var clicks = 0
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(P)
+                            val ch = ev.changes.firstOrNull() ?: continue
+                            if (ch.type != androidx.compose.ui.input.pointer.PointerType.Mouse) continue
+                            when (ev.type) {
+                                androidx.compose.ui.input.pointer.PointerEventType.Scroll -> {
+                                    val dy = ch.scrollDelta.y; val dx = ch.scrollDelta.x
+                                    fractionAt(ch.position)?.let { f ->
+                                        if (dy != 0f || dx != 0f) pointer("scroll", f, mapOf("amount" to kotlin.math.sign(dy).toInt() * 3, "dx" to kotlin.math.sign(dx).toInt() * 3))
+                                    }
+                                    ch.consume()
+                                }
+                                androidx.compose.ui.input.pointer.PointerEventType.Press -> {
+                                    val b = ev.buttons
+                                    val button = when { b.isSecondaryPressed -> 3; b.isTertiaryPressed -> 2; else -> 1 }
+                                    val start = ch.position
+                                    ev.changes.forEach { it.consume() }
+                                    // Follow it until the button is let go: a click where it stayed, a drag where it moved.
+                                    val path = mutableListOf(start)
+                                    while (true) {
+                                        val e2 = awaitPointerEvent(P)
+                                        val c2 = e2.changes.firstOrNull() ?: break
+                                        e2.changes.forEach { it.consume() }
+                                        if (e2.type == androidx.compose.ui.input.pointer.PointerEventType.Move && (c2.position - path.last()).getDistance() > 6f) path += c2.position
+                                        if (!e2.buttons.isPrimaryPressed && !e2.buttons.isSecondaryPressed && !e2.buttons.isTertiaryPressed) { if ((c2.position - path.last()).getDistance() > 1f) path += c2.position; break }
+                                    }
+                                    val f = fractionAt(start) ?: continue
+                                    val moved = path.size > 1 && (path.last() - start).getDistance() > viewConfiguration.touchSlop
+                                    if (moved && button == 1) {
+                                        val pts = path.mapNotNull { fractionAt(onWindow(it)) }
+                                        if (pts.size > 1) pointer("drag", pts.first(), mapOf("button" to 1, "take" to true, "to" to pts.drop(1).map { listOf(it.x, it.y) }))
+                                    } else {
+                                        val now = System.currentTimeMillis()
+                                        clicks = if (button == 1 && now - lastClick < 400 && (start - lastAt).getDistance() < 12f) clicks + 1 else 1
+                                        lastClick = now; lastAt = start
+                                        pointer("click", f, mapOf("button" to button, "clicks" to if (button == 1) clicks.coerceAtMost(3) else 1, "take" to true))
+                                    }
+                                }
+                                else -> {}
+                            }
+                        }
+                    }
+                }
                 .pointerInput(cardId, bw, bh, locked, w, h) {
                     // One handler for every gesture, so they never fight:
                     //  tap = click · double-tap = zoom in there / back out · two fingers = zoom and move the view
@@ -1327,6 +1379,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     val edge = 24.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        if (down.type == androidx.compose.ui.input.pointer.PointerType.Mouse) return@awaitEachGesture     // the mouse's own handler
                         // A touch at the very left edge is "go back" (the dial's swipe), not the window's.
                         if (down.position.x < edge) return@awaitEachGesture
                         // Anywhere else the touch is the window's: the watch's own swipe-to-dismiss (which would take

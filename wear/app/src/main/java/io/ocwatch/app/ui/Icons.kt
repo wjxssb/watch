@@ -114,6 +114,8 @@ object Ic {
     val Enter = line("enter", "M19,6 V11.5 a2.5,2.5 0 0,1 -2.5,2.5 H5.5", "M9.5,10 L5.5,14 L9.5,18", width = 2.2f)
     val Shrink = line("shrink", "M9.5,5 V9.5 H5", "M14.5,5 V9.5 H19", "M9.5,19 V14.5 H5", "M14.5,19 V14.5 H19")
     /** A game controller: the game stream. */
+    val Mouse = line("mouse", "M12,3.5 a5.5,5.5 0 0,1 5.5,5.5 V15 a5.5,5.5 0 0,1 -11,0 V9 A5.5,5.5 0 0,1 12,3.5z", "M12,3.8 V8.5")
+    val Bluetooth = line("bluetooth", "M7,7.6 L16.6,16.2 L12,20.3 V3.7 L16.6,7.8 L7,16.4")
     val Gamepad = line("gamepad", "M7.2,8 H16.8 a4,4 0 0,1 3.9,3.1 L21.7,15.8 a2.3,2.3 0 0,1 -4,2 L15.6,15.6 H8.4 L6.3,17.8 a2.3,2.3 0 0,1 -4,-2 L3.3,11.1 A4,4 0 0,1 7.2,8z", "M8,10.4 V13.6", "M6.4,12 H9.6", fills = listOf(dot(15.4f, 11f, 1.1f), dot(17.4f, 13f, 1.1f)))
     val Expand = line("expand", "M5,9.5 V5 H9.5", "M19,9.5 V5 H14.5", "M5,14.5 V19 H9.5", "M19,14.5 V19 H14.5")
 }

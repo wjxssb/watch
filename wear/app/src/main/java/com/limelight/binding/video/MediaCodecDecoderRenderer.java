@@ -1408,6 +1408,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 }
                 sb.append(context.getString(R.string.perf_overlay_dectime, decodeTimeMs));
                 perfListener.onPerfUpdate(sb.toString());
+                perfListener.onPerfNumbers(fps.renderedFps, fps.receivedFps, (float)lastTwo.framesLost / lastTwo.totalFrames * 100,
+                        (int)(rttInfo >> 32), (int)rttInfo,
+                        lastTwo.framesWithHostProcessingLatency > 0 ? (float)lastTwo.totalHostProcessingLatency / 10 / lastTwo.framesWithHostProcessingLatency : -1f,
+                        decodeTimeMs, initialWidth + "x" + initialHeight, decoder);
             }
 
             globalVideoStats.add(activeWindowVideoStats);

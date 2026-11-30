@@ -198,17 +198,28 @@ fun AppsScreen(sessionId: String) {
         val apps = all.filter { (a, _, _) -> !shadowed(a, GameHub.games) && pins.pinned(appKey(a), a["name"].text) }
             .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
 
-        fun startGame(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, quality.width, quality.height, quality.kbps)
+        fun startGame(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, quality.width, quality.height, quality.kbps)?.let { store.toast(it) }
         // The PC's desktop (an app that takes no NVIDIA card): sharp enough to read when zoomed in on the watch.
-        fun startDesktop(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, 1920, 1080, 10000, desktop = true)
+        fun startDesktop(g: NvApp) = GameActivity.start(ctx, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, 1920, 1080, 10000, desktop = true)?.let { store.toast(it) }
         fun tapGame(g: NvApp) {
             if (launching?.isActive == true) return
+            // One game at a time: one playing on the watch comes back to the front; another one is refused.
+            GameActivity.playing?.let { (id, name) -> if (id != g.appId) { store.toast("正在玩 $name：先退出它，再开 ${g.appName}"); return } }
             val takesGpu = GameHub.gpuApps?.contains(g.appName) ?: true
             if (!takesGpu) { armed = null; startDesktop(g); return }
             // A game that takes the NVIDIA cards starts without asking only when the PC says, right now, that they
             // are already given to games; otherwise a second tap, which tells the PC (its launch script refuses
             // without it: the local models never stop unasked). Tied to this screen: leaving cancels it.
             launching = scope.launch {
+                // A different game still open on the PC (left from an earlier stream): Sunshine would only end its
+                // launcher and the two games would run at once. Only the desktop gives way by itself.
+                val running = GameClient(app).runningApp()
+                val other = GameHub.games.firstOrNull { it.appId == running }
+                if (running != 0 && running != g.appId && other != null && (GameHub.gpuApps?.contains(other.appName) ?: true)) {
+                    store.toast("电脑上还开着 ${other.appName}：点它继续玩，或在电脑上关掉它再开 ${g.appName}")
+                    armed = null
+                    return@launch
+                }
                 if (armed == g.appId) {
                     armed = null
                     store.api.post("/watch/game/allow", buildJsonObject { put("app", JsonPrimitive(g.appName)) })
@@ -224,7 +235,12 @@ fun AppsScreen(sessionId: String) {
             // Always the same slot (empty when there is nothing to say): the list's anchor never jumps as it comes and goes.
             item(key = "games-state") {
                 val show = GameHub.busy || GameHub.state.isNotEmpty() || GameHub.pin.isNotEmpty()
-                if (show) Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+                    // 手柄 · 键盘 · 鼠标: pair a controller (games) or a keyboard and mouse (the desktop, every app).
+                    Box(Modifier.size(30.dp).clip(CircleShape).background(T.c.surface).focusRing(CircleShape).combinedClickable(onClick = { nav.go("devices", null) }), contentAlignment = Alignment.Center) {
+                        Icon(Ic.Bluetooth, "手柄、键盘、鼠标", Modifier.size(16.dp), tint = T.c.accent)
+                    }
+                    if (show) {
                     Row(Modifier.clip(RoundedCornerShape(14.dp)).background(T.c.surface).focusRing(RoundedCornerShape(14.dp))
                         .combinedClickable(onClick = {
                             if (!GameHub.busy) { if (GameHub.state.isNotEmpty()) store.toast(GameHub.state); scope.launch { GameHub.load(app) } }
@@ -237,7 +253,8 @@ fun AppsScreen(sessionId: String) {
                             else -> Icon(Ic.Warn, GameHub.state, Modifier.size(14.dp), tint = T.c.yellow)
                         }
                     }
-                } else Spacer(Modifier.size(1.dp))
+                    }
+                }
             }
             // Three to a row: icons and posters carry the meaning, names are secondary. The last tile chooses.
             val tiles: List<@Composable () -> Unit> = games.map { g ->

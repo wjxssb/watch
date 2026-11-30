@@ -156,6 +156,9 @@ class GameClient(private val ctx: Context) {
         }.getOrNull()
     }
 
+    /** The app Sunshine is running on the PC now (0: none), whoever started it. */
+    suspend fun runningApp(): Int = withContext(Dispatchers.IO) { runCatching { val h = http(); h.getCurrentGame(h.getServerInfo(true)) }.getOrDefault(0) }
+
     suspend fun quit(host: String) = withContext(Dispatchers.IO) { runCatching { http(host).quitApp() } }
 
     companion object {
