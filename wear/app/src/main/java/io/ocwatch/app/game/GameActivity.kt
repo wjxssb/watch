@@ -263,6 +263,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     val rec = kotlinx.coroutines.withTimeoutOrNull(5_000) {
                         runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game/state").obj }.getOrNull()
                     }?.get("state") as? kotlinx.serialization.json.JsonObject
+                    if (rec != null) answeredAt = android.os.SystemClock.uptimeMillis()     // the PC answers
                     val hist = rec?.get("history") as? kotlinx.serialization.json.JsonArray
                     val evs = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty().filter { it["seq"].long > stateSeq && it["app"].text == appName }
                     // A refusal answers a launch; an end is this attempt's only after its own launching step (the

@@ -86,6 +86,15 @@ enum class GameQuality(val label: String, val width: Int, val height: Int, val k
  * watch (the gateway enters the PIN on the PC). No Sunshine on the PC: simply no games.
  */
 object GameHub {
+    /** The PC game record's step number now (GET /watch/game/state, tried twice), or null when it did not answer. */
+    suspend fun stateSeqNow(store: io.ocwatch.app.data.Store): Long? {
+        repeat(2) {
+            val st = runCatching { store.api.get("/watch/game/state").obj }.getOrNull()?.get("state") as? kotlinx.serialization.json.JsonObject
+            if (st != null) return st["seq"].long
+        }
+        return null
+    }
+
     var games by mutableStateOf<List<NvApp>>(emptyList())
     val posters = mutableStateMapOf<Int, Bitmap?>()
     /** What is going on or what went wrong; "" when the games are there (or there are none to have). */
@@ -237,7 +246,9 @@ fun AppsScreen(sessionId: String) {
                 // Sunshine may still hold the session of a game that is gone (closed on the PC): that one gives way.
                 // Only a game really running there, or still starting, holds the PC.
                 val pc = runCatching { store.api.get("/watch/game").obj }.getOrNull()
-                stateSeq = (pc?.get("state") as? kotlinx.serialization.json.JsonObject)?.get("seq")?.long ?: -1L
+                // The record's step number right before the launch, from its own quick answer (twice at most): without
+                // it the loading screen could not tell this launch's refusal, so nothing starts.
+                stateSeq = GameHub.stateSeqNow(store) ?: run { store.toast("电脑没有回答，稍后再试"); armed = null; return@launch }
                 // Up, launched from the watch, or still being prepared by its launcher (that one counts as running too).
                 // Not known whether a launcher prepares one: taken as up (nothing else starts on a guess).
                 val gameUp = pc == null || pc["game"].text.isNotEmpty() || pc["launching"].text.isNotEmpty() ||

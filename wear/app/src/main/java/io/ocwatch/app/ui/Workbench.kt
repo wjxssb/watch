@@ -722,7 +722,7 @@ fun WorkbenchScreen(sessionId: String?) {
                     .clickable {
                         if (g != null) store.act {
                             // The record's step number read now, right before: the loading screen judges what comes after.
-                            val seq = (runCatching { app.api.get("/watch/game").obj }.getOrNull()?.get("state") as? kotlinx.serialization.json.JsonObject)?.get("seq")?.long ?: -1L
+                            val seq = GameHub.stateSeqNow(store) ?: run { store.toast("电脑没有回答，稍后再试"); return@act }
                             val q = GameQuality.saved(app)
                             io.ocwatch.app.game.GameActivity.start(app, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, q.width, q.height, q.kbps, fps = q.fps, stateSeq = seq)?.let { store.toast(it) }
                         } else nav.go("apps", sessionId ?: "")
