@@ -1157,8 +1157,14 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     }
 
     // Every operation on the window goes out in order, one after another (a click then a drag never arrive swapped).
-    val ops = remember(cardId) { kotlinx.coroutines.channels.Channel<JsonObject>(kotlinx.coroutines.channels.Channel.UNLIMITED) }
-    LaunchedEffect(ops) { for (body in ops) runCatching { app.api.feed(body) }.onFailure { status = store.describe(it) } }
+    // The line outlives the screen: what was clicked or typed just before leaving still reaches the PC, in order;
+    // leaving closes it, and it ends once everything in it went out.
+    val ops = remember(cardId) {
+        kotlinx.coroutines.channels.Channel<JsonObject>(kotlinx.coroutines.channels.Channel.UNLIMITED).also { ch ->
+            store.scope.launch { for (body in ch) runCatching { app.api.feed(body) }.onFailure { status = store.describe(it) } }
+        }
+    }
+    DisposableEffect(ops) { onDispose { ops.close() } }
     // A mouse click waiting a moment to become a double click: anything else sent to the window sends it first.
     val waiting = remember(cardId) { arrayOfNulls<Pair<kotlinx.coroutines.Job, () -> Unit>>(1) }
     fun flushClick() { waiting[0]?.let { (job, send) -> waiting[0] = null; if (job.isActive) { job.cancel(); send() } } }
