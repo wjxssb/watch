@@ -38,6 +38,10 @@ of_game() {
         { tr '\0' '\n' < "$d/environ"; } 2>/dev/null | grep -qx "SteamAppId=${want#steam:}" || continue ;;
       nexus)
         case $({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null) in *"/Games/Xodus Nexus/"*|*'\Games\Xodus Nexus\'*) ;; *) continue ;; esac ;;
+      nexus:*)
+        # One Nexus game: its own folder under Nexus's games (Forza-Horizon-6).
+        local f=${want#nexus:}
+        case $({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null) in *"/Games/Xodus Nexus/$f/"*|*'\Games\Xodus Nexus\'"$f"'\'*) ;; *) continue ;; esac ;;
       *) return 1 ;;
     esac
     # Steam's own client and its runtime carry the variable too: only the game's Windows side (its .exe processes).
@@ -65,14 +69,14 @@ case ${1:-} in
     if [ -f "$claim" ] && [ "$(sed -n 1p "$claim")" = "${2:-}" ]; then sed -n 2p "$claim"; else echo -; fi
     ;;
   pids)
-    case ${2:-} in steam:[0-9]*|nexus) of_game "$2" | cut -d' ' -f1 ;; *) exit 2 ;; esac
+    case ${2:-} in steam:[0-9]*|nexus|nexus:*) of_game "$2" | cut -d' ' -f1 ;; *) exit 2 ;; esac
     ;;
   has)
-    case ${2:-} in steam:[0-9]*|nexus) [ -n "$(of_game "$2")" ] ;; *) exit 2 ;; esac
+    case ${2:-} in steam:[0-9]*|nexus|nexus:*) [ -n "$(of_game "$2")" ] ;; *) exit 2 ;; esac
     ;;
   stop)
     want=${2:-}; name=${3:-}; admitted=${4:--}       # the token of the launch there when the quit was confirmed (- none)
-    case $want in steam:[0-9]*|nexus) ;; *) echo "game-ctl.sh stop steam:<appid>|nexus [name]" >&2; exit 2 ;; esac
+    case $want in steam:[0-9]*|nexus|nexus:*) ;; *) echo "game-ctl.sh stop steam:<appid>|nexus [name]" >&2; exit 2 ;; esac
     claim=$RUN/opencode-watch/game-launching
     cancel=$RUN/opencode-watch/game-cancelling
     lock=$RUN/opencode-watch/game-launch.lock

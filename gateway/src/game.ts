@@ -225,7 +225,11 @@ function gameIdentity(app: string): string {
     if (!cmd.includes("game-launch.sh")) return ""
     const steam = /steam:\/\/rungameid\/(\d+)/.exec(cmd)
     if (steam) return "steam:" + steam[1]
-    if (/\snexus(\s|$)/.test(cmd)) return "nexus"
+    if (/\snexus(\s|$)/.test(cmd)) {
+      // One Nexus game by its own folder (its name with dashes: Forza-Horizon-6), so another Nexus game never counts.
+      const folder = app.trim().replace(/\s+/g, "-")
+      return existsSync(join(HOME, "Games", "Xodus Nexus", folder)) ? "nexus:" + folder : "nexus"
+    }
   } catch {}
   return ""
 }

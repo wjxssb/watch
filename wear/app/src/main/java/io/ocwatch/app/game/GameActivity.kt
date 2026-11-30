@@ -227,13 +227,13 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             val t0 = android.os.SystemClock.uptimeMillis()
             while (starting) {
                 if (stopped) return@launch                        // failed: the loading screen says why (and offers 离开)
-                if (connected && isDesktop) { delay(400); break }
+                if (connected && isDesktop) { delay(400); if (stopped) return@launch; break }
                 if (!isDesktop && connected) {
                     val g = runCatching { io.ocwatch.app.App.instance.store.api.get("/watch/game?app=" + java.net.URLEncoder.encode(appName, "UTF-8")).obj }.getOrNull()
                     if (g != null) {
                         val shown = g["shown"]
-                        if (shown is kotlinx.serialization.json.JsonNull) { delay(400); break }      // cannot be told: as soon as it runs
-                        if (shown.bool) { delay(800); break }
+                        if (shown is kotlinx.serialization.json.JsonNull) { delay(400); if (stopped) return@launch; break }      // cannot be told: as soon as it runs
+                        if (shown.bool) { delay(800); if (stopped) return@launch; break }
                         startNote = if (g["game"].text.isNotEmpty()) "正在加载 $appName" else "正在启动 $appName"
                     }
                 }
@@ -241,7 +241,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 if (android.os.SystemClock.uptimeMillis() - t0 > 240_000) slow = true
                 delay(1200)
             }
-            starting = false
+            if (!stopped) starting = false               // a failure keeps the loading screen, with what went wrong and 离开
         }
     }
 

@@ -397,7 +397,10 @@ fun DevicesScreen() {
                 val seen = tick           // read again whenever something changed
                 if (seen < 0) return@ListScreen
                 val live = connectedNames(ctx)
-                val paired = runCatching { adapter.bondedDevices }.getOrDefault(emptySet()).mapNotNull { d -> inputKind(d)?.let { d to it } }
+                // Input devices, and whatever was paired here even when its kind cannot be told (it stays manageable).
+                val pairedHere = ctx.getSharedPreferences("ocw-devices", Context.MODE_PRIVATE).getStringSet("paired", emptySet()) ?: emptySet()
+                val paired = runCatching { adapter.bondedDevices }.getOrDefault(emptySet())
+                    .mapNotNull { d -> (inputKind(d) ?: if (d.address in pairedHere) InputKind.Pad.takeIf { false } ?: InputKind.KeyboardMouse else null)?.let { d to it } }
                     .sortedWith(compareBy({ !isLive(it.first, live) }, { it.second.ordinal }))
                 if (paired.isNotEmpty()) {
                     item(key = "s-paired") { Section("已配对", morph(lc.spec)) }
@@ -427,6 +430,9 @@ fun DevicesScreen() {
                         p = Pairing(ctx, adapter, d) { ok ->
                             if (pairing === p) pairing = null
                             passkey = null
+                            if (ok == true) ctx.getSharedPreferences("ocw-devices", Context.MODE_PRIVATE).let { sp ->
+                                sp.edit().putStringSet("paired", (sp.getStringSet("paired", emptySet()) ?: emptySet()) + d.address).apply()
+                            }
                             if (ok == true) { Haptics.done(ctx); store.toast(if (p.aborting) "已经配对上了：${d.name ?: ""}（可在它的页面取消配对）" else "已配对：${d.name ?: ""}") }
                             else if (ok == null) store.toast(if (p.aborting) "取消没有得到确认：看看它是否已配对" else "配对结果没有确认：看看它是否已配对")
                             else if (p.aborting) store.toast("已取消")
