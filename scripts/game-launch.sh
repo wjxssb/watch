@@ -31,25 +31,29 @@ running_game() {
   done
   return 1
 }
+# Refused: say why on the PC, and end the stream Sunshine opened for this app (detached, so it keeps streaming
+# otherwise; a session left for a game that never started would only be resumed, empty, by the next tap).
+refuse() {
+  [ -n "${1:-}" ] && notify-send -a opencode-watch "游戏没有启动" "$1" 2>/dev/null
+  ( exec 9>&-; sleep 3; /usr/bin/python3 -I "$(dirname "$0")/sunshine-close.py" ) >/dev/null 2>&1 &
+  exit 1
+}
 # A game being started holds the PC for a while (until its own process is up, which the check above then sees): a
 # second launch meanwhile (Sunshine ended the first one's launcher) is refused too. Check and claim under one lock.
 mkdir -p "$RUN/opencode-watch"
 RES=$RUN/opencode-watch/game-launching
 exec 9>"$RUN/opencode-watch/game-launch.lock"
-flock -w 5 9 || exit 1
+flock -w 5 9 || refuse ""
 mine=""
 if [ -f "$RES" ] && [ $(( $(date +%s) - $(stat -c %Y "$RES") )) -lt 150 ]; then
   was=$(head -n 1 "$RES" | head -c 200)
   # Any launch still starting holds the PC, the same game's too (its launcher is not run twice; Sunshine runs this
   # detached, so the stream itself goes on and shows the game coming up).
-  if [ "$was" != "$name" ]; then
-    notify-send -a opencode-watch "游戏没有启动" "$was 还在启动：等它开起来（或关掉它）再开 $name" 2>/dev/null || :
-  fi
-  exit 1
+  if [ "$was" != "$name" ]; then refuse "$was 还在启动：等它开起来（或关掉它）再开 $name"; fi
+  exit 1                 # the same game already starting: its stream shows it coming up
 fi
 if other=$(running_game); then
-  notify-send -a opencode-watch "游戏没有启动" "电脑上还开着 $other：先关掉它，再开 $name" 2>/dev/null || :
-  exit 1
+  refuse "电脑上还开着 $other：先关掉它，再开 $name"
 fi
 mine="$$-$(date +%s%N)"
 printf '%s\n%s\n' "$name" "$mine" > "$RES"
@@ -71,5 +75,4 @@ if [ -n "$mine" ]; then
   if flock -w 5 9 && [ "$(sed -n 2p "$RES" 2>/dev/null)" = "$mine" ]; then rm -f "$RES"; fi
   exec 9>&-
 fi
-notify-send -a opencode-watch "游戏没有启动" "显卡还在跑本地模型：请在手表上确认切到游戏模式" 2>/dev/null || :
-exit 1
+refuse "显卡还在跑本地模型：请在手表上确认切到游戏模式"

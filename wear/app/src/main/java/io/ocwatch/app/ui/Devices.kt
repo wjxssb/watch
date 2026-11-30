@@ -79,9 +79,12 @@ internal fun inputKind(d: BluetoothDevice): InputKind? {
     }
 }
 
-private fun btAllowed(ctx: Context) =
-    ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
-        ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+/** What finding and pairing need: Android 12 on, the two Bluetooth permissions; before that, location (for discovery). */
+private val BT_PERMISSIONS: Array<String> =
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+
+private fun btAllowed(ctx: Context) = BT_PERMISSIONS.all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
 
 /** The names of the external input devices connected right now (the system's own list; it does not give addresses). */
 private fun connectedNames(ctx: Context): Set<String> {
@@ -172,7 +175,7 @@ fun DevicesScreen() {
             adapter == null -> item { Note("这只手表没有蓝牙", morph(lc.spec)) }
             !allowed -> item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    PillButton("允许使用蓝牙", icon = Ic.Bluetooth) { ask.launch(arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)) }
+                    PillButton("允许使用蓝牙", icon = Ic.Bluetooth) { ask.launch(BT_PERMISSIONS) }
                 }
             }
             adapter.isEnabled != true -> item {
