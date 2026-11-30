@@ -154,7 +154,11 @@ case ${1:-} in
         sleep 0.5
         left=$(of_game "$want") && [ -z "$left" ] && return 0
       done
-      of_game "$want" | cut -d' ' -f1 | xargs -r kill -KILL 2>/dev/null     # still that game: made to close
+      list=$(of_game "$want")
+      # Its own program came up meanwhile (a launch that was being cancelled got there): the graceful way first.
+      if [ -z "$graceful_done" ] && [ -n "$(printf '%s\n' "$list" | own_programs)" ]; then end_them; return $?; fi
+      printf '%s\n' "$list" | grep -qE ' (xodus-cli|reaper)$' && forced_chain=1
+      printf '%s\n' "$list" | cut -d' ' -f1 | xargs -r kill -KILL 2>/dev/null     # still that game: made to close
       # Done only on a scan that worked and found nothing left (a failed scan or a survivor: not done).
       for _ in 1 2 3 4 5 6; do sleep 0.5; left=$(of_game "$want") && [ -z "$left" ] && return 0; done
       return 2
