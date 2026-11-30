@@ -145,7 +145,7 @@ def run():
     streams moved into the sink, or the whole desktop copied into it). Not recording: everything plays on the PC."""
     STATE.mkdir(parents=True, exist_ok=True)
     # moved: node id -> its own target before (None: it followed the default); pinned: Sunshine's recordings held.
-    moved, copy, home, pinned = {}, None, '', set()
+    moved, copy, home, pinned, copy_of = {}, None, '', set(), ''
 
     def save():
         tmp = STATE / 'pending.new'
@@ -246,15 +246,19 @@ def run():
             p = n['info']['props']
             key = (n['id'], p.get('object.serial'))
             if 'sunshine' in (str(p.get('application.process.binary', '')) + str(p.get('application.name', ''))).lower() and key not in pinned:
-                set_target(n['id'], SINK)
-                pinned.add(key)
+                if set_target(n['id'], SINK):       # not taken: tried again next time, while it records
+                    pinned.add(key)
         kind, ident = current()
         if not recording(objects) or not kind:
             put_back()
         elif kind == 'desktop':
             if moved:
                 put_back()
+            if copy is not None and copy_of != home:
+                copy.terminate()                     # the PC's output changed: the copy follows it
+                copy = None
             if copy is None or copy.poll() is not None:
+                copy_of = home
                 copy = subprocess.Popen(['pw-loopback', '--capture-props', json.dumps({'stream.capture.sink': True, 'target.object': home, 'node.passive': True,
                                                                                          'node.name': 'opencode-watch-desktop-copy', 'node.dont-reconnect': True}),
                                          '--playback-props', json.dumps({'target.object': SINK, 'node.dont-reconnect': True, 'node.passive': True})],
