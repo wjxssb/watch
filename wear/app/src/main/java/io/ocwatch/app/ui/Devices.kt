@@ -236,6 +236,44 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
 internal fun forgetDevice(d: BluetoothDevice): Boolean =
     runCatching { d.javaClass.getMethod("removeBond").invoke(d) as? Boolean ?: false }.getOrDefault(false)
 
+/** BluetoothHidHost.ACTION_CONNECTION_STATE_CHANGED (the class is hidden; the broadcast reaches apps with BLUETOOTH_CONNECT). */
+private const val ACTION_HID_STATE = "android.bluetooth.input.profile.action.CONNECTION_STATE_CHANGED"
+
+/**
+ * The system's HID host, held while a screen shows (null until it answers, or where the system gives none): which
+ * paired device is connected is asked of it by address. Closed when the screen goes, also one that answers after.
+ */
+@Composable
+private fun rememberHidHost(adapter: BluetoothAdapter?): android.bluetooth.BluetoothProfile? {
+    val ctx = LocalContext.current
+    var proxy by remember { mutableStateOf<android.bluetooth.BluetoothProfile?>(null) }
+    DisposableEffect(adapter) {
+        var gone = false
+        var held: android.bluetooth.BluetoothProfile? = null
+        runCatching {
+            adapter?.getProfileProxy(ctx.applicationContext, object : android.bluetooth.BluetoothProfile.ServiceListener {
+                override fun onServiceConnected(profile: Int, p: android.bluetooth.BluetoothProfile) {
+                    if (gone) { runCatching { adapter.closeProfileProxy(4, p) }; return }
+                    held = p; proxy = p
+                }
+                override fun onServiceDisconnected(profile: Int) { held = null; proxy = null }
+            }, 4)
+        }
+        onDispose { gone = true; held?.let { p -> runCatching { adapter?.closeProfileProxy(4, p) } }; held = null; proxy = null }
+    }
+    return proxy
+}
+
+/**
+ * Connected as an input device: the HID host's state for this address when it can be asked (two controllers of one
+ * model share a name), else the system's input devices by name.
+ */
+@SuppressLint("MissingPermission")
+private fun connectedNow(d: BluetoothDevice, hid: android.bluetooth.BluetoothProfile?, names: Set<String>): Boolean {
+    val state = hid?.let { runCatching { it.getConnectionState(d) }.getOrNull() }
+    return if (state != null) state == android.bluetooth.BluetoothProfile.STATE_CONNECTED else isLive(d, names)
+}
+
 /** How an in-app 连接 ended. */
 internal enum class Joined {
     /** The system's HID host has this very device connected (its address, not a name). */
@@ -318,14 +356,13 @@ internal class Reconnect(ctx: Context, private val adapter: BluetoothAdapter, va
         // The HID host's proxy: asked for this address's state (already connected, and after the link came).
         runCatching {
             adapter.getProfileProxy(app, object : android.bluetooth.BluetoothProfile.ServiceListener {
+                // Called on the main thread: the proxy is kept or closed right here, never left in a queue that end() clears.
                 override fun onServiceConnected(profile: Int, proxy: android.bluetooth.BluetoothProfile) {
-                    main.post {
-                        if (ended) { runCatching { adapter.closeProfileProxy(HID_HOST, proxy) }; return@post }
-                        hid = proxy
-                        check()
-                    }
+                    if (ended) { runCatching { adapter.closeProfileProxy(HID_HOST, proxy) }; return }
+                    hid = proxy
+                    check()
                 }
-                override fun onServiceDisconnected(profile: Int) { main.post { hid = null } }
+                override fun onServiceDisconnected(profile: Int) { hid = null }
             }, HID_HOST)
         }
         runCatching { adapter.cancelDiscovery() }
@@ -369,12 +406,10 @@ internal class Reconnect(ctx: Context, private val adapter: BluetoothAdapter, va
 
     private companion object {
         const val HID_HOST = 4                  // BluetoothProfile.HID_HOST
-        /** BluetoothHidHost.ACTION_CONNECTION_STATE_CHANGED (the class is hidden; the broadcast reaches apps with BLUETOOTH_CONNECT). */
-        const val ACTION_HID_STATE = "android.bluetooth.input.profile.action.CONNECTION_STATE_CHANGED"
         /** Android 15's broadcast when the device no longer has this watch's keys (hidden constant). */
         const val ACTION_KEY_MISSING = "android.bluetooth.device.action.KEY_MISSING"
-        /** Link ends that mean the keys did not match: authentication failure, key missing, insufficient encryption, MIC failure, GATT auth failure. */
-        val AUTH_FAILURES = setOf(0x05, 0x06, 0x0F, 0x3D, 0x89)
+        /** Link ends that mean the keys did not match: HCI authentication failure, PIN or key missing, MIC failure; GATT auth failure. */
+        val AUTH_FAILURES = setOf(0x05, 0x06, 0x3D, 0x89)
     }
 }
 
@@ -432,6 +467,7 @@ fun DevicesScreen() {
     var passkey by remember { mutableStateOf<Pair<String, Boolean>?>(null) }     // (number, typed on the device)
     val nav = LocalNav.current
     val found = remember { mutableStateMapOf<String, BluetoothDevice>() }
+    val hid = rememberHidHost(adapter)
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { allowed = btAllowed(ctx) }
     val enable = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { tick++ }
     // Bluetooth turned on or off anywhere (Quick Settings too), also while this screen shows it off: followed.
@@ -486,7 +522,7 @@ fun DevicesScreen() {
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED); addAction(BluetoothDevice.ACTION_PAIRING_REQUEST); addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED); addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
-            addAction(BluetoothDevice.ACTION_ACL_CONNECTED); addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED); addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED); addAction(ACTION_HID_STATE)
         }
         ContextCompat.registerReceiver(ctx, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         val im = ctx.getSystemService(InputManager::class.java)
@@ -528,11 +564,11 @@ fun DevicesScreen() {
                 val pairedHere = ctx.getSharedPreferences("ocw-devices", Context.MODE_PRIVATE).getStringSet("paired", emptySet()) ?: emptySet()
                 val paired = runCatching { adapter.bondedDevices }.getOrDefault(emptySet())
                     .mapNotNull { d -> (inputKind(d) ?: if (d.address in pairedHere) InputKind.KeyboardMouse else null)?.let { d to it } }
-                    .sortedWith(compareBy({ !isLive(it.first, live) }, { it.second.ordinal }))
+                    .sortedWith(compareBy({ !connectedNow(it.first, hid, live) }, { it.second.ordinal }))
                 if (paired.isNotEmpty()) {
                     item(key = "s-paired") { Section("已配对", morph(lc.spec)) }
                     for ((d, kind) in paired) item(key = "p-" + d.address) {
-                        val connected = isLive(d, live)
+                        val connected = connectedNow(d, hid, live)
                         Item(d.name ?: kind.label, sub = (if (connected) "已连接" else "开机或按一下它的键就会连上") + " · " + kind.use,
                             icon = kind.icon(), tint = if (connected) T.c.green else T.c.muted, trailingIcon = Ic.Forward, modifier = morph(lc.spec)) {
                             nav.go("device", d.address)
@@ -631,6 +667,7 @@ fun DeviceScreen(address: String) {
     var tick by remember { mutableIntStateOf(0) }
     var sure by remember { mutableStateOf(false) }
     var joining by remember { mutableStateOf<Reconnect?>(null) }   // an in-app 连接 running
+    val hid = rememberHidHost(adapter)
     var refused by remember { mutableStateOf(false) }               // the last 连接 found the bond no longer accepted
     var dropped by remember { mutableStateOf(false) }               // the last 连接 linked but was not taken as an input device
     if (d == null || adapter == null) { LaunchedEffect(Unit) { nav.back() }; return }
@@ -639,6 +676,7 @@ fun DeviceScreen(address: String) {
         val receiver = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { tick++ } }
         ContextCompat.registerReceiver(ctx, receiver, IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED); addAction(BluetoothDevice.ACTION_ACL_CONNECTED); addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(ACTION_HID_STATE)
         }, ContextCompat.RECEIVER_EXPORTED)
         // Connected is when the system has it as an input device: followed as those come and go.
         val im = ctx.getSystemService(InputManager::class.java)
@@ -656,7 +694,7 @@ fun DeviceScreen(address: String) {
     }
     val kind = inputKind(d)
     val seen = tick
-    val connected = seen >= 0 && isLive(d, connectedNames(ctx))
+    val connected = seen >= 0 && connectedNow(d, hid, connectedNames(ctx))
     val bonded = d.bondState == BluetoothDevice.BOND_BONDED
     LaunchedEffect(bonded) { if (!bonded) nav.back() }        // unpaired: nothing more here
     ListScreen { lc ->
