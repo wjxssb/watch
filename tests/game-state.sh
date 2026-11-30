@@ -56,6 +56,23 @@ set_ quitting "Race Game" watch "正在关闭"; kill "${pids[-1]}"; rm -f "$home
 get >/dev/null; sleep 5.2
 check "a quit whose worker is gone without an outcome: resolved by what runs" "$(field phase why)" "ended 已不在运行（关闭的结果没有记下）"
 check "the history keeps each step, newest last" "$(get | /usr/bin/python3 -I -c "import json,sys; h=json.load(sys.stdin)['history']; print(h[-1]['phase'], h[-1]['seq'] - h[-2]['seq'])")" "ended 1"
+# A scan that cannot finish in its budget is not known: the absence being timed starts over (never ended on it).
+set_ launching "Race Game" watch "手表点了 Race Game"
+spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-3\race.exe'; r3=${pids[-1]}
+check "up" "$(field phase)" "running"
+kill "$r3"; sleep 0.3; get >/dev/null; sleep 3
+/usr/bin/python3 -I - "$here" <<'PY'
+import sys, importlib.util, subprocess
+spec = importlib.util.spec_from_file_location('gs', sys.argv[1] + '/game-state.py'); gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
+def slow(ident, timeout):
+    raise subprocess.TimeoutExpired('scan', timeout)
+gs.scan = slow
+sys.argv = ['game-state.py', 'get']; gs.main(['get'])
+PY
+sleep 2.5
+check "an absence interrupted by a scan that timed out starts over (not ended yet)" "$(field phase)" "running"
+sleep 5.2
+check "…and ends after 5 s of known absence" "$(field phase)" "ended"
 # A real quit through game-ctl.sh: quitting, then ended (written before its mark goes).
 set_ launching "Race Game" watch "手表点了 Race Game"
 spawn WINE_APPLICATION_ID=xodus-nexus-game-dd-aaa111 'Z:\g\Games\Xodus Nexus\.xodus-chain-2\race.exe'

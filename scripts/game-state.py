@@ -85,10 +85,13 @@ OWN_HELPERS = {'xalia.exe', 'services.exe', 'winedevice.exe', 'plugplay.exe', 'e
                'steamwebhelper.exe', 'steamservice.exe', 'rundll32.exe', 'cmd.exe'}
 
 
-def scan(ident):
+SCAN_BUDGET = 3.0            # s for all scans together: under the gateway's 4 s, so a slow scan ends here, as not known
+
+
+def scan(ident, timeout):
     """(up, any, known) of one game: its own program runs, anything of it runs (its launcher preparing it too)."""
     r = subprocess.run(['/usr/bin/python3', '-I', str(HERE / 'game-procs.py'), 'of', ident],
-                       capture_output=True, text=True, timeout=2)
+                       capture_output=True, text=True, timeout=timeout)
     names = [line.split(' ', 1)[1] for line in r.stdout.splitlines() if ' ' in line]
     up = any(n.lower().endswith('.exe') and n.lower() not in OWN_HELPERS for n in names)
     return up, bool(names), r.returncode == 0
@@ -114,8 +117,12 @@ def observe():
         pass
     up = prep = ''
     known = True
+    deadline = time.monotonic() + SCAN_BUDGET
     for name, ident in apps():
-        u, a, k = scan(ident)
+        left = deadline - time.monotonic()
+        if left < 0.1:
+            raise TimeoutError('scans took too long')     # not known (the absence timer starts over)
+        u, a, k = scan(ident, left)
         known = known and k
         if u and not up:
             up = name
