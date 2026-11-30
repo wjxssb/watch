@@ -112,6 +112,8 @@ case ${1:-} in
     forced_chain=""; graced=" "; rounds=0
     # The game's own programs not yet ended the graceful way (a bootstrap .exe may start the game's .exe after it got
     # its TERM: that one gets its own), while rounds are left (3 at most: the quit stays bounded).
+    # Gone for good: a second empty scan 3 s after the first (a program handed over late is seen, not missed).
+    quiet() { sleep 3; local again; again=$(of_game "$want") && [ -z "$again" ]; }
     new_own() { [ "$rounds" -lt 3 ] || return 0; own_programs | while read -r p; do case "$graced" in *" $p "*) ;; *) echo "$p" ;; esac; done; }
     # 0: closed or nothing to close; 1: still there, or could not be checked.
     close_nexus_if_forced() {
@@ -146,7 +148,8 @@ case ${1:-} in
           [ -n "$(printf '%s\n' "$left" | new_own)" ] && { end_them; return $?; }
         done
         for _ in $(seq 60); do          # … then the launcher finishes by itself (30 s at most)
-          left=$(of_game "$want") && [ -z "$left" ] && return 0
+          left=$(of_game "$want") && [ -z "$left" ] && quiet && return 0
+          [ -n "$(printf '%s\n' "$left" | new_own)" ] && { end_them; return $?; }    # a program of it came up: its turn
           sleep 0.5
         done
       fi
@@ -179,7 +182,7 @@ case ${1:-} in
     # way); else ended again and looked at again for 10 s, and if still not, not done.
     out=2
     for _ in $(seq 10); do
-      left=$(of_game "$want") && [ -z "$left" ] && { out=0; break; }
+      left=$(of_game "$want") && [ -z "$left" ] && quiet && { out=0; break; }
       end_them >/dev/null; sleep 1
     done
     close_nexus_if_forced || out=2           # a launcher still stuck: the next launch would be refused
