@@ -223,8 +223,11 @@ async function gameApp(): Promise<string> {
  */
 function gameIdentity(app: string): string | null {
   try {
-    const apps = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/apps.json"), "utf8")).apps ?? []
-    const cmd = String((apps.find((a: Json) => a.name === app)?.detached ?? [""])[0] ?? "")
+    const apps = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/apps.json"), "utf8")).apps
+    // No list, or not this app in it (replaced or edited meanwhile): not known, never "no game".
+    const found = Array.isArray(apps) ? apps.find((a: Json) => a && a.name === app) : undefined
+    if (!found) return null
+    const cmd = String((Array.isArray(found.detached) ? found.detached[0] : "") ?? "")
     if (!cmd.includes("game-launch.sh")) return ""
     const steam = /steam:\/\/rungameid\/(\d+)/.exec(cmd)
     if (steam) return "steam:" + steam[1]
