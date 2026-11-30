@@ -73,6 +73,8 @@ case ${1:-} in
     cancel=$RUN/opencode-watch/game-cancelling
     lock=$RUN/opencode-watch/game-launch.lock
     mkdir -p "$RUN/opencode-watch"
+    # One quit at a time (a second waits for the first): each owns the quit-in-progress mark for its whole run.
+    exec 8>"$RUN/opencode-watch/game-stop.lock"; flock 8
     # Under the launch lock, at once: the launch of this game still in its claim's life (its token and deadline), and
     # a mark that a quit is cancelling it (game-launch.sh refuses to start this game again until it is done).
     token=""; until=$(date +%s)

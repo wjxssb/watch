@@ -64,10 +64,13 @@ def remove_sink():
 
 
 def set_target(node, target):
-    if target is None:
-        subprocess.run(['pw-metadata', '-d', str(node), 'target.object'], capture_output=True, timeout=5)
-    else:
-        subprocess.run(['pw-metadata', str(node), 'target.object', target], capture_output=True, timeout=5)
+    """True when PipeWire took it."""
+    try:
+        if target is None:
+            return subprocess.run(['pw-metadata', '-d', str(node), 'target.object'], capture_output=True, timeout=5).returncode == 0
+        return subprocess.run(['pw-metadata', str(node), 'target.object', target], capture_output=True, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def game_pids(ident):
@@ -146,9 +149,10 @@ def run():
 
     def put_back():
         nonlocal copy
-        for (node, _), before in list(moved.items()):
-            set_target(node, before if isinstance(before, str) and before and before != SINK else None)
-        moved.clear()
+        # Each goes back; one PipeWire did not take stays listed and is tried again next time (while it lives).
+        for key, before in list(moved.items()):
+            if set_target(key[0], before if isinstance(before, str) and before and before != SINK else None):
+                del moved[key]
         if copy:
             copy.terminate()
             copy = None
@@ -233,8 +237,9 @@ def run():
                     continue
                 key = (n['id'], props.get('object.serial'))
                 if pid in pids and key not in moved:
-                    moved[key] = targets(objects).get(n['id'])     # where it played by its own choice, to go back to
-                    set_target(n['id'], SINK)
+                    before = targets(objects).get(n['id'])         # where it played by its own choice, to go back to
+                    if set_target(n['id'], SINK):
+                        moved[key] = before
         time.sleep(1)
 
 
