@@ -153,7 +153,7 @@ X 显示）截取并编码，声音取自代理 Chrome 播放进去的私有音�
 
 工作台 → 应用里，游戏（GTA V、Forza Horizon 6）和「桌面」以海报显示在最前面，点开就玩。电脑上跑 Sunshine
 （`~/.config/sunshine`：用核显 AMD VCN 截屏并硬件编码，N 卡不参与；网页界面只在本机），手表内置 Moonlight 协议
-（`com.limelight.*`，来自 moonlight-android）。画面在电脑的 GPU 上缩到手表要的大小（游戏 640×360 或 960×540、
+（`com.limelight.*`，来自 moonlight-android）。画面在电脑的 GPU 上缩到手表要的大小（游戏默认 1080P 1920×1080，也可选 640×360「流畅」或 960×540「清晰」、
 桌面 1920×1080），电脑本身的 4K 不变。全部流量走应用内的 Tailscale 中转（`tsnode/forward.go`，Sunshine 的端口映射到
 手表的 127.0.0.1）：在家直连局域网，外面也能玩。配对自动完成：网关在 Sunshine 里替手表输入 PIN（`gateway/src/game.ts`）。
 电脑的 AMD 编码器（Mesa VCN）给 HEVC 写的 SPS 把高度补到 16 的倍数（640×360 写成 640×368、1920×1080 写成 1920×1088）却不标裁剪，
