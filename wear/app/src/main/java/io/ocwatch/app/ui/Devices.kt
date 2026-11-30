@@ -109,7 +109,9 @@ private fun isLive(d: BluetoothDevice, names: Set<String>): Boolean {
  * Pairs one device, start to end, one attempt at a time, as the watch's own settings do: discovery stopped, a moment
  * for the radio to settle (an LE device asked while it still scanned timed out at once: reason 105), then the bond
  * alone; the system shows the passkey and finishes it. Every way it can fail (refused, no answer within 20 s, the
- * bond refused) comes to one place: one retry, then the end. Work and callbacks of an attempt
+ * bond refused) comes to one place: up to four attempts, then the end. On the watch the chip's encryption start after a
+ * granted pairing fails now and then (link timeout, SMP_CONN_TOUT); the Xbox controller paired on an immediate second
+ * attempt (2026-11-29 21:45). Work and callbacks of an attempt
  * that is over (superseded, or the screen left) do nothing but close what they opened.
  */
 @SuppressLint("MissingPermission")
@@ -122,6 +124,8 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
     private var deadline: Runnable? = null
 
     fun start() { attempt++; run() }
+
+    private companion object { const val MAX_ATTEMPTS = 4 }
 
     private fun askBond(my: Int): Boolean {
         val ok = runCatching { device.createBond() }.getOrDefault(false) == true
@@ -159,12 +163,14 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
         // Asked as the watch's own settings ask: the bond alone, once discovery has stopped (an LE connection made while
         // the radio still scans fails at once: reason 105). Never a GATT link of ours first: on the watch it raced the
         // bond's own connection ("Ignore connection from"), and after the passkey was typed the encryption never
-        // started (SMP_STATE_ENCRYPTION_PENDING until the keyboard gave up, 2026-11-29).
+        // started (SMP_STATE_ENCRYPTION_PENDING until the keyboard gave up, 2026-11-29). An LE device waits 3 s, each attempt:
+        // a name lookup the search began cannot be cancelled ("Unable to cancel RNR") and was still running when the
+        // controller's encryption failed.
         main.postDelayed({
             if (my != gen || ended) return@postDelayed
             if (device.bondState == BluetoothDevice.BOND_BONDING) { bondingIn = my; return@postDelayed }   // started meanwhile: waited for
             if (!askBond(my)) fail(my)
-        }, if (le) 1_200 else 500)
+        }, if (le) 3_000 else 500)
     }
 
     /** The bond's news for this device (from the screen's receiver). */
@@ -185,7 +191,7 @@ internal class Pairing(private val ctx: Context, private val adapter: BluetoothA
 
     private fun fail(my: Int) {
         if (my != gen || ended) return
-        if (attempt < 2 && !aborting) start() else finish(false)
+        if (attempt < MAX_ATTEMPTS && !aborting) start() else finish(false)
     }
 
     private fun finish(ok: Boolean?) {
