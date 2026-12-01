@@ -628,7 +628,8 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // the switch under way (asked here, a game's launch, a hand-back after a quit) is done; the models also only once no
     // game runs or starts. The latest ask wins.
     await want(mode === "game" ? "games" : "pending")
-    if (switching || (await switchLockHeld())) return json({ ok: true, mode, queued: true }, 202)
+    // (Acted on at the next look, within 10 s of the switch under way ending, not after a retry pause.)
+    if (switching || (await switchLockHeld())) { handbackTried = 0; return json({ ok: true, mode, queued: true }, 202) }
     if (mode === "game") {
       // (Kept as wanted until the cards are with games: settled by keepInLine, retried there if this attempt fails.)
       handbackTried = Date.now()
@@ -638,7 +639,7 @@ export async function gameRoute(path: string, req: Request, stateDir: string, ad
     // The models: game-ctl.sh to-models (only while no game runs or starts; it closes the idle Nexus launcher, and
     // gpu-mode closes Steam gracefully and starts the models). Refused for now: owed, and said why.
     const check = await run([GAME_CTL, "to-models", "check"], 8000)
-    if (check.code !== 0) return json({ ok: true, mode, queued: true, message: check.out.trim() }, 202)
+    if (check.code !== 0) { handbackTried = 0; return json({ ok: true, mode, queued: true, message: check.out.trim() }, 202) }
     handbackTried = Date.now()
     startSwitch([GAME_CTL, "to-models"])
     return json({ ok: true, mode }, 202)
