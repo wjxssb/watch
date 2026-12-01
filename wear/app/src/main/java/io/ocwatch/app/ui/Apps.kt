@@ -110,6 +110,8 @@ object GameHub {
     var handback by mutableStateOf(false)
     /** Games asked for while a switch was under way: the PC switches to them once it is done. */
     var wantGames by mutableStateOf(false)
+    /** The PC is switching the cards right now (its gateway's switch running); a request only waiting is not this. */
+    var pcSwitching by mutableStateOf(false)
     /** Apps that take the NVIDIA cards; null when the PC could not say (then every game asks first). */
     var gpuApps by mutableStateOf<Set<String>?>(null)
     var httpsPort = 47984
@@ -130,6 +132,7 @@ object GameHub {
             gpu = s["gpu"].text
             handback = (s["state"] as? JsonObject)?.get("handback")?.text == "pending"
             wantGames = (s["state"] as? JsonObject)?.get("handback")?.text == "games"
+            pcSwitching = s["switching"].bool
             gpuApps = (s["gpuApps"] as? JsonArray)?.map { it.text }?.toSet()
             httpsPort = s["httpsPort"].long.toInt().takeIf { it > 0 } ?: 47984
             val client = GameClient(app)
@@ -171,6 +174,7 @@ object GameHub {
     suspend fun gpuNow(app: App): String = runCatching { app.store.api.get("/watch/game").obj }.getOrNull()?.let { s ->
         handback = (s["state"] as? JsonObject)?.get("handback")?.text == "pending"
         wantGames = (s["state"] as? JsonObject)?.get("handback")?.text == "games"
+        pcSwitching = s["switching"].bool
         s["gpu"].text.also { if (it.isNotEmpty()) gpu = it }
     } ?: ""
 }
@@ -234,28 +238,32 @@ fun AppsScreen(sessionId: String) {
     // happen, a second one does it). After a switch the chip follows the PC until it has finished.
     var gpuArmed by remember { mutableStateOf(false) }
     var gpuLoops by remember { mutableStateOf(0) }           // switches asked here and still being followed
-    val gpuSwitching = gpuLoops > 0
     var goingTo by remember { mutableStateOf("") }            // where the switch under way is going ("" not known)
     // What a switch now would do: with a hand-back owed, stay with games; otherwise the other side of where the cards are.
     // During a switch a tap only says where it is going (the user, 2026-11-30: a tap while the switch back to the models
     // looked slow queued games, and the PC would have gone back to games right after).
-    fun gpuBusy() = gpuSwitching || GameHub.gpu == "switching" || GameHub.wantGames
+    // Busy only while the PC is actually switching (a request that only waits, refused for now or queued, can be called
+    // off with two taps instead).
+    fun gpuBusy() = GameHub.pcSwitching || GameHub.gpu == "switching"
     fun gpuGoing(): String = when {
         GameHub.wantGames || goingTo == "game" -> "正在把显卡给游戏，稍等"
         goingTo == "model" || GameHub.handback -> "正在切回本地模型，稍等"
         else -> "显卡正在切换，稍等"
     }
     fun gpuTarget(): String = when {
+        GameHub.wantGames && GameHub.gpu == "model" -> "model"       // games waiting: call it off, stay with the models
         GameHub.handback && GameHub.gpu == "game" -> "game"
         GameHub.gpu == "game" -> "model"
         else -> "game"
     }
     // A hand-back the PC owes (after a game): followed while this screen is up, so the chip shows when it has landed.
-    LaunchedEffect(GameHub.handback, GameHub.wantGames) { while (GameHub.handback || GameHub.wantGames) { kotlinx.coroutines.delay(5000); GameHub.gpuNow(app) } }
+    LaunchedEffect(GameHub.handback, GameHub.wantGames, GameHub.pcSwitching, GameHub.gpu) {
+        while (GameHub.handback || GameHub.wantGames || GameHub.pcSwitching || GameHub.gpu == "switching") { kotlinx.coroutines.delay(5000); GameHub.gpuNow(app) }
+    }
     // A first tap waits 4 s for the second, then lapses (never a switch from a tap long ago).
     LaunchedEffect(gpuArmed) { if (gpuArmed) { kotlinx.coroutines.delay(4000); gpuArmed = false } }
     fun switchGpu() {
-        if (gpuBusy()) { gpuArmed = false; store.toast(gpuGoing()); return }
+        if (gpuBusy()) { gpuArmed = false; store.toast(gpuGoing()); scope.launch { GameHub.gpuNow(app) }; return }
         val owed = GameHub.handback && GameHub.gpu == "game" && !gpuBusy()
         val to = gpuTarget()
         if (!gpuArmed) { gpuArmed = true; armed = null; return }
@@ -388,6 +396,8 @@ fun AppsScreen(sessionId: String) {
                             if (gpuBusy()) Dots(modifier = Modifier.size(18.dp, 5.dp))
                             // Owed: the models' mark in yellow (on its way back); two taps keep the cards with games instead.
                             else if (owed) Icon(Ic.Model, "正在切回本地模型：点两下留在游戏", Modifier.size(16.dp), tint = T.c.yellow)
+                            // Games waiting (asked during a switch): a gamepad in yellow; two taps stay with the models.
+                            else if (GameHub.wantGames && GameHub.gpu == "model") Icon(Ic.Gamepad, "正在把显卡给游戏：点两下留在本地模型", Modifier.size(16.dp), tint = T.c.yellow)
                             else Icon(if (forGames) Ic.Gamepad else Ic.Model, if (forGames) "显卡给了游戏：点两下切回本地模型" else "显卡给了本地模型：点两下给游戏",
                                 Modifier.size(16.dp), tint = if (forGames) T.c.purple else T.c.green)
                         }
@@ -433,9 +443,11 @@ fun AppsScreen(sessionId: String) {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     val to = gpuTarget()
                     val owed = GameHub.handback && GameHub.gpu == "game" && !gpuBusy()
+                    val gamesWaiting = GameHub.wantGames && GameHub.gpu == "model"
                     Icon(if (to == "model") Ic.Model else Ic.Gamepad, null, Modifier.size(13.dp), tint = T.c.yellow)
                     Text(when {
                         owed -> " 再点一次 · 留在游戏（不切回本地模型）"
+                        gamesWaiting -> " 再点一次 · 留在本地模型（不给游戏）"
                         to == "model" -> " 再点一次 · 切回本地模型（Steam、Nexus 会关）"
                         else -> " 再点一次 · 显卡给游戏（本地模型会停）"
                     }, style = T.t.tiny, color = T.c.yellow)
