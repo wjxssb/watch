@@ -237,6 +237,7 @@ fun AppsScreen(sessionId: String) {
     // The NVIDIA cards: given to the local models or to games, switched here either way (a first tap says what will
     // happen, a second one does it). After a switch the chip follows the PC until it has finished.
     var gpuArmed by remember { mutableStateOf(false) }
+    var armedTo by remember { mutableStateOf("") }            // what the first tap said the second would do
     var gpuLoops by remember { mutableStateOf(0) }           // switches asked here and still being followed
     var goingTo by remember { mutableStateOf("") }            // where the switch under way is going ("" not known)
     // What a switch now would do: with a hand-back owed, stay with games; otherwise the other side of where the cards are.
@@ -245,9 +246,11 @@ fun AppsScreen(sessionId: String) {
     // Busy only while the PC is actually switching (a request that only waits, refused for now or queued, can be called
     // off with two taps instead).
     fun gpuBusy() = GameHub.pcSwitching || GameHub.gpu == "switching"
+    // Where the switch running now goes, when known (asked here and started, not queued; or a hand-back with nothing
+    // queued after it); otherwise only that it is switching.
     fun gpuGoing(): String = when {
-        GameHub.wantGames || goingTo == "game" -> "正在把显卡给游戏，稍等"
-        goingTo == "model" || GameHub.handback -> "正在切回本地模型，稍等"
+        goingTo == "game" -> "正在把显卡给游戏，稍等"
+        goingTo == "model" || (GameHub.handback && !GameHub.wantGames) -> "正在切回本地模型，稍等"
         else -> "显卡正在切换，稍等"
     }
     fun gpuTarget(): String = when {
@@ -264,15 +267,28 @@ fun AppsScreen(sessionId: String) {
     LaunchedEffect(gpuArmed) { if (gpuArmed) { kotlinx.coroutines.delay(4000); gpuArmed = false } }
     fun switchGpu() {
         if (gpuBusy()) { gpuArmed = false; store.toast(gpuGoing()); scope.launch { GameHub.gpuNow(app) }; return }
-        val owed = GameHub.handback && GameHub.gpu == "game" && !gpuBusy()
-        val to = gpuTarget()
-        if (!gpuArmed) { gpuArmed = true; armed = null; return }
+        if (!gpuArmed) {
+            // The first tap: the state read afresh, then what the second tap would do is shown (and held to).
+            scope.launch {
+                GameHub.gpuNow(app)
+                if (gpuBusy()) { store.toast(gpuGoing()); return@launch }
+                armedTo = gpuTarget(); gpuArmed = true; armed = null
+            }
+            return
+        }
         gpuArmed = false
         scope.launch {
+            // The second tap: read afresh once more; a switch begun meanwhile, or a different action than the one shown,
+            // sends nothing.
+            GameHub.gpuNow(app)
+            if (gpuBusy()) { store.toast(gpuGoing()); return@launch }
+            val to = gpuTarget()
+            if (to != armedTo) { store.toast("显卡的状态刚变了：再看一眼"); return@launch }
+            val owed = GameHub.handback && GameHub.gpu == "game"
             gpuLoops++
             try {
                 val r = app.store.api.post("/watch/game/mode", buildJsonObject { put("mode", JsonPrimitive(to)) }).obj
-                goingTo = to
+                if (!r["queued"].bool) goingTo = to
                 store.toast(when {
                     r["queued"].bool -> r["message"].text.takeIf { it.isNotEmpty() }?.let { "$it：之后切回本地模型" }
                         ?: if (to == "model") "切换完后切回本地模型" else "切换完后显卡留给游戏"
@@ -441,7 +457,7 @@ fun AppsScreen(sessionId: String) {
             }
             if (gpuArmed) item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    val to = gpuTarget()
+                    val to = armedTo.ifEmpty { gpuTarget() }
                     val owed = GameHub.handback && GameHub.gpu == "game" && !gpuBusy()
                     val gamesWaiting = GameHub.wantGames && GameHub.gpu == "model"
                     Icon(if (to == "model") Ic.Model else Ic.Gamepad, null, Modifier.size(13.dp), tint = T.c.yellow)
