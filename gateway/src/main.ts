@@ -20,6 +20,7 @@ import type { Server, ServerWebSocket } from "bun"
 import { handleDocs } from "./docs"
 import { liveSocket, liveCount, type LiveData } from "./live"
 import { gameRoute } from "./game"
+import { animatedThumbnail, convert } from "./thumb"
 
 export const VERSION = "0.1.0"
 
@@ -825,23 +826,19 @@ const IMAGE_TYPES: Record<string, string> = {
 
 // Returns a JPEG no larger than `size` px on its long edge. The watch decodes
 // a 480 px image far faster than a full screenshot and it travels in one or two
-// packets over a relayed tailnet path.
+// packets over a relayed tailnet path. A GIF or animated WebP comes back as an
+// animated WebP (thumb.ts), or as this still when that cannot be made.
 async function thumbnail(source: { path?: string; bytes?: Uint8Array }, size: number): Promise<Response> {
+  const headers = { "cache-control": "private, max-age=3600" }
+  const animated = await animatedThumbnail(source, size)
+  if (animated) return new Response(animated, { headers: { ...headers, "content-type": "image/webp" } })
   const arg = source.path ? `${source.path}[0]` : "-"
-  const proc = Bun.spawn(
+  const out = await convert(
     ["convert", arg, "-auto-orient", "-background", "#101014", "-flatten", "-resize", `${size}x${size}>`, "-quality", "82", "jpeg:-"],
-    { stdin: source.bytes ? "pipe" : "ignore", stdout: "pipe", stderr: "ignore" },
+    source.path ? undefined : source.bytes,
   )
-  if (source.bytes && proc.stdin) {
-    ;(proc.stdin as any).write(source.bytes)
-    ;(proc.stdin as any).end()
-  }
-  const timer = setTimeout(() => proc.kill(), 15_000)
-  const out = await new Response(proc.stdout).arrayBuffer()
-  const code = await proc.exited
-  clearTimeout(timer)
-  if (code !== 0 || out.byteLength === 0) return json({ error: "thumbnail_failed" }, 422)
-  return new Response(out, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=3600" } })
+  if (!out) return json({ error: "thumbnail_failed" }, 422)
+  return new Response(out, { headers: { ...headers, "content-type": "image/jpeg" } })
 }
 
 /** Whether a file starts like a picture (PNG, JPEG, GIF, WebP, BMP). */

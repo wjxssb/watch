@@ -6,6 +6,18 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.DisposableEffect
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.painter.Painter
+import kotlin.math.roundToInt
 import android.util.Base64
 import android.util.LruCache
 import androidx.compose.foundation.Image
@@ -821,16 +833,38 @@ fun isImageUri(uri: String, mime: String = ""): Boolean {
     return p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") || p.endsWith(".webp") || p.endsWith(".gif") || p.endsWith(".bmp")
 }
 
+/**
+ * A picture as loaded: its still (the first frame of an animation) and, for a GIF or animated WebP, the encoded
+ * bytes each view plays from (drawables are never cached: every view decodes and drops its own).
+ */
+class Picture(val still: ImageBitmap, val animation: ByteArray?)
+
 /** Decoded pictures, bounded by memory rather than count: a document page is far larger than a thumbnail. */
-private val imageCache = object : LruCache<String, ImageBitmap>(28 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
+private val imageCache = object : LruCache<String, Picture>(28 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Picture): Int = value.still.width * value.still.height * 4 + (value.animation?.size ?: 0)
 }
 
-suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? =
-    try { loadImageOrThrow(app, uri, size) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+/** Long edge an animation is played at: each frame is decoded live at this size, so it stays near the dial's. */
+private const val ANIMATION_EDGE = 480
+/** Larger encoded animations are shown still (the gateway sends at most 1.5 MB; an inline one is under 400 KB). */
+private const val ANIMATION_MAX_BYTES = 3_000_000
+
+/** A GIF (one frame or many: ImageDecoder tells), or a WebP whose VP8X header marks it animated / carries ANIM. */
+fun isAnimatedImage(b: ByteArray): Boolean {
+    fun s(at: Int) = if (b.size >= at + 4) String(b, at, 4, Charsets.ISO_8859_1) else ""
+    if (s(0) == "GIF8") return true
+    return s(0) == "RIFF" && s(8) == "WEBP" && s(12) == "VP8X" && b.size > 20 && ((b[20].toInt() and 0x02) != 0 || s(30) == "ANIM")
+}
+
+suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? = loadPicture(app, uri, size)?.still
+
+suspend fun loadPicture(app: App, uri: String, size: Int = 420): Picture? =
+    try { loadPictureOrThrow(app, uri, size) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
 
 /** [loadImage], telling why it failed (an [io.ocwatch.app.net.ApiException] carries the HTTP status). */
-suspend fun loadImageOrThrow(app: App, uri: String, size: Int = 420): ImageBitmap? = withContext(Dispatchers.IO) {
+suspend fun loadImageOrThrow(app: App, uri: String, size: Int = 420): ImageBitmap? = loadPictureOrThrow(app, uri, size)?.still
+
+suspend fun loadPictureOrThrow(app: App, uri: String, size: Int = 420): Picture? = withContext(Dispatchers.IO) {
     // Long URIs (inline pictures) are keyed by a SHA-256 of the whole URI: distinct URIs never share a bitmap.
     val key = if (uri.length > 200) "sha256:" + sha256Hex(uri) else uri
     imageCache.get("$key@$size")?.let { return@withContext it }
@@ -853,9 +887,58 @@ suspend fun loadImageOrThrow(app: App, uri: String, size: Int = 420): ImageBitma
         var sample = 1
         while (opts.outWidth / sample > size * 2 || opts.outHeight / sample > size * 2) sample *= 2
         BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply { inSampleSize = sample })
-    }?.asImageBitmap()
-    if (bmp != null) imageCache.put("$key@$size", bmp)
-    bmp
+    }?.asImageBitmap() ?: return@withContext null
+    val pic = Picture(bmp, bytes.takeIf { it.size <= ANIMATION_MAX_BYTES && isAnimatedImage(it) })
+    imageCache.put("$key@$size", pic)
+    pic
+}
+
+/** An animation decoded at no more than [size] (and [ANIMATION_EDGE]) on its long edge; null for a single frame. */
+private fun decodeAnimation(bytes: ByteArray, size: Int): AnimatedImageDrawable? {
+    val edge = minOf(size, ANIMATION_EDGE)
+    val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+        val w = info.size.width
+        val h = info.size.height
+        val scale = edge.toFloat() / maxOf(w, h, 1)
+        if (scale < 1f) decoder.setTargetSize(maxOf(1, (w * scale).roundToInt()), maxOf(1, (h * scale).roundToInt()))
+    }
+    return d as? AnimatedImageDrawable
+}
+
+/** Draws an [AnimatedImageDrawable] in Compose: each frame it announces redraws the painter. */
+private class AnimationPainter(private val d: AnimatedImageDrawable) : Painter() {
+    private var frame by mutableIntStateOf(0)
+    private val main = Handler(Looper.getMainLooper())
+    // Held here: a drawable keeps its callback only weakly.
+    private val callback = object : Drawable.Callback {
+        override fun invalidateDrawable(who: Drawable) { frame++ }
+        override fun scheduleDrawable(who: Drawable, what: Runnable, `when`: Long) { main.postAtTime(what, `when`) }
+        override fun unscheduleDrawable(who: Drawable, what: Runnable) { main.removeCallbacks(what) }
+    }
+    override val intrinsicSize: Size get() = Size(d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+    fun start() { d.callback = callback; d.start() }
+    fun stop() { d.stop(); d.callback = null }
+    override fun DrawScope.onDraw() {
+        frame // read, so a new frame draws again
+        d.setBounds(0, 0, size.width.roundToInt(), size.height.roundToInt())
+        drawIntoCanvas { d.draw(it.nativeCanvas) }
+    }
+}
+
+/** The animation in [bytes], playing while on screen and stopped when it leaves; null until decoded (or if it cannot be). */
+@Composable
+private fun rememberAnimation(bytes: ByteArray?, size: Int): Painter? {
+    if (bytes == null) return null
+    val drawable by produceState<AnimatedImageDrawable?>(null, bytes, size) {
+        value = withContext(Dispatchers.IO) { runCatching { decodeAnimation(bytes, size) }.getOrNull() }
+    }
+    val d = drawable ?: return null
+    val painter = remember(d) { AnimationPainter(d) }
+    DisposableEffect(painter) {
+        painter.start()
+        onDispose { painter.stop() }
+    }
+    return painter
 }
 
 /**
@@ -962,18 +1045,20 @@ fun quoteAttachment(app: App, a: Attachment) {
 fun RemoteImage(uri: String, modifier: Modifier = Modifier, size: Int = 420, scale: ContentScale = ContentScale.Fit, zoomUri: String? = null, origin: String? = null) {
     val app = LocalApp.current
     val nav = LocalNav.current
-    val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, size) }
-    val b = bmp
+    val pic by produceState<Picture?>(null, uri) { value = loadPicture(app, uri, size) }
+    val p = pic
     val ctx = LocalContext.current
-    // Tap to look closely; long-press to quote the picture in the message being gathered.
-    if (b != null) Image(
-        b, null,
-        modifier.combinedClickable(
+    // A GIF or animated WebP plays; until it is decoded (or if it cannot be) its first frame shows.
+    val animation = rememberAnimation(p?.animation, size)
+    // Tap to look closely; long-press to quote the picture (its first frame, for an animation) in the message being gathered.
+    if (p != null) {
+        val clicks = modifier.combinedClickable(
             onClick = { nav.go("image", zoomUri ?: uri) },
-            onLongClick = { Haptics.click(ctx); quoteImage(app, zoomUri ?: uri, b, origin) },
-        ),
-        contentScale = scale,
-    )
+            onLongClick = { Haptics.click(ctx); quoteImage(app, zoomUri ?: uri, p.still, origin) },
+        )
+        if (animation != null) Image(animation, null, clicks, contentScale = scale)
+        else Image(p.still, null, clicks, contentScale = scale)
+    }
     else Box(modifier.height(40.dp).background(T.c.surfaceHi), contentAlignment = Alignment.Center) { Icon(Ic.Image, null, Modifier.size(16.dp), tint = T.c.faint) }
 }
 
