@@ -171,6 +171,17 @@ object GameHub {
         }
     }
 
+    /** The GPU's state read afresh within 3 s, as one key ("gpu|handback|switching"); null when the PC did not answer in
+     *  time or said something not known (a tap then sends nothing). */
+    suspend fun gpuSnap(app: App): String? {
+        val s = kotlinx.coroutines.withTimeoutOrNull(3000) { runCatching { app.store.api.get("/watch/game").obj }.getOrNull() } ?: return null
+        val g = s["gpu"].text
+        if (g !in listOf("model", "game", "switching")) return null
+        val hb = (s["state"] as? JsonObject)?.get("handback")?.text ?: ""
+        gpu = g; handback = hb == "pending"; wantGames = hb == "games"; pcSwitching = s["switching"].bool
+        return "$g|$hb|$pcSwitching"
+    }
+
     suspend fun gpuNow(app: App): String = runCatching { app.store.api.get("/watch/game").obj }.getOrNull()?.let { s ->
         handback = (s["state"] as? JsonObject)?.get("handback")?.text == "pending"
         wantGames = (s["state"] as? JsonObject)?.get("handback")?.text == "games"
@@ -238,6 +249,9 @@ fun AppsScreen(sessionId: String) {
     // happen, a second one does it). After a switch the chip follows the PC until it has finished.
     var gpuArmed by remember { mutableStateOf(false) }
     var armedTo by remember { mutableStateOf("") }            // what the first tap said the second would do
+    var armedText by remember { mutableStateOf("") }          // …in the words it showed
+    var armedKey by remember { mutableStateOf("") }           // …on the PC state it read
+    var tapGen by remember { mutableStateOf(0) }              // each tap's number: a late answer to an older one is dropped
     var gpuLoops by remember { mutableStateOf(0) }           // switches asked here and still being followed
     var goingTo by remember { mutableStateOf("") }            // where the switch under way is going ("" not known)
     // What a switch now would do: with a hand-back owed, stay with games; otherwise the other side of where the cards are.
@@ -250,8 +264,15 @@ fun AppsScreen(sessionId: String) {
     // queued after it); otherwise only that it is switching.
     fun gpuGoing(): String = when {
         goingTo == "game" -> "正在把显卡给游戏，稍等"
-        goingTo == "model" || (GameHub.handback && !GameHub.wantGames) -> "正在切回本地模型，稍等"
+        goingTo == "model" -> "正在切回本地模型，稍等"
         else -> "显卡正在切换，稍等"
+    }
+    // The words for what a second tap would do now.
+    fun gpuSays(to: String): String = when {
+        GameHub.handback && GameHub.gpu == "game" -> " 再点一次 · 留在游戏（不切回本地模型）"
+        GameHub.wantGames && GameHub.gpu == "model" -> " 再点一次 · 留在本地模型（不给游戏）"
+        to == "model" -> " 再点一次 · 切回本地模型（Steam、Nexus 会关）"
+        else -> " 再点一次 · 显卡给游戏（本地模型会停）"
     }
     fun gpuTarget(): String = when {
         GameHub.wantGames && GameHub.gpu == "model" -> "model"       // games waiting: call it off, stay with the models
@@ -267,23 +288,29 @@ fun AppsScreen(sessionId: String) {
     LaunchedEffect(gpuArmed) { if (gpuArmed) { kotlinx.coroutines.delay(4000); gpuArmed = false } }
     fun switchGpu() {
         if (gpuBusy()) { gpuArmed = false; store.toast(gpuGoing()); scope.launch { GameHub.gpuNow(app) }; return }
+        val gen = ++tapGen
         if (!gpuArmed) {
-            // The first tap: the state read afresh, then what the second tap would do is shown (and held to).
+            // The first tap: the state read afresh (3 s at most; a later answer, or one to an older tap, is dropped), then
+            // what the second tap would do is shown and held, with the state it was read on.
             scope.launch {
-                GameHub.gpuNow(app)
+                val key = GameHub.gpuSnap(app)
+                if (gen != tapGen) return@launch
+                if (key == null) { store.toast("电脑没有回答显卡的状态，稍后再试"); return@launch }
                 if (gpuBusy()) { store.toast(gpuGoing()); return@launch }
-                armedTo = gpuTarget(); gpuArmed = true; armed = null
+                armedTo = gpuTarget(); armedText = gpuSays(armedTo); armedKey = key; gpuArmed = true; armed = null
             }
             return
         }
         gpuArmed = false
         scope.launch {
-            // The second tap: read afresh once more; a switch begun meanwhile, or a different action than the one shown,
-            // sends nothing.
-            GameHub.gpuNow(app)
+            // The second tap: read afresh once more; no answer, a switch begun meanwhile, or any change of the state the
+            // first tap was shown on, sends nothing.
+            val key = GameHub.gpuSnap(app)
+            if (gen != tapGen) return@launch
+            if (key == null) { store.toast("电脑没有回答显卡的状态，稍后再试"); return@launch }
             if (gpuBusy()) { store.toast(gpuGoing()); return@launch }
-            val to = gpuTarget()
-            if (to != armedTo) { store.toast("显卡的状态刚变了：再看一眼"); return@launch }
+            if (key != armedKey) { store.toast("显卡的状态刚变了：再看一眼"); return@launch }
+            val to = armedTo
             val owed = GameHub.handback && GameHub.gpu == "game"
             gpuLoops++
             try {
@@ -457,16 +484,9 @@ fun AppsScreen(sessionId: String) {
             }
             if (gpuArmed) item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    val to = armedTo.ifEmpty { gpuTarget() }
-                    val owed = GameHub.handback && GameHub.gpu == "game" && !gpuBusy()
-                    val gamesWaiting = GameHub.wantGames && GameHub.gpu == "model"
+                    val to = armedTo
                     Icon(if (to == "model") Ic.Model else Ic.Gamepad, null, Modifier.size(13.dp), tint = T.c.yellow)
-                    Text(when {
-                        owed -> " 再点一次 · 留在游戏（不切回本地模型）"
-                        gamesWaiting -> " 再点一次 · 留在本地模型（不给游戏）"
-                        to == "model" -> " 再点一次 · 切回本地模型（Steam、Nexus 会关）"
-                        else -> " 再点一次 · 显卡给游戏（本地模型会停）"
-                    }, style = T.t.tiny, color = T.c.yellow)
+                    Text(armedText, style = T.t.tiny, color = T.c.yellow)      // the words shown at the first tap, held
                 }
             }
             if (armed != null) item {
