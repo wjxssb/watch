@@ -177,7 +177,9 @@ object GameHub {
         val s = kotlinx.coroutines.withTimeoutOrNull(3000) { runCatching { app.store.api.get("/watch/game").obj }.getOrNull() } ?: return null
         val g = s["gpu"].text
         if (g !in listOf("model", "game", "switching")) return null
-        val hb = (s["state"] as? JsonObject)?.get("handback")?.text ?: ""
+        // The record itself must have answered (a gateway that could not read it says null): else nothing is known.
+        val st = (s["state"] as? JsonObject)?.takeIf { it["phase"].text.isNotEmpty() } ?: return null
+        val hb = st["handback"].text
         gpu = g; handback = hb == "pending"; wantGames = hb == "games"; pcSwitching = s["switching"].bool
         return "$g|$hb|$pcSwitching"
     }
@@ -251,7 +253,8 @@ fun AppsScreen(sessionId: String) {
     var armedTo by remember { mutableStateOf("") }            // what the first tap said the second would do
     var armedText by remember { mutableStateOf("") }          // …in the words it showed
     var armedKey by remember { mutableStateOf("") }           // …on the PC state it read
-    var tapGen by remember { mutableStateOf(0) }              // each tap's number: a late answer to an older one is dropped
+    var tapGen by remember { mutableStateOf(0) }
+    var armedUntil by remember { mutableStateOf(0L) }              // each tap's number: a late answer to an older one is dropped
     var gpuLoops by remember { mutableStateOf(0) }           // switches asked here and still being followed
     var goingTo by remember { mutableStateOf("") }            // where the switch under way is going ("" not known)
     // What a switch now would do: with a hand-back owed, stay with games; otherwise the other side of where the cards are.
@@ -285,30 +288,26 @@ fun AppsScreen(sessionId: String) {
         while (GameHub.handback || GameHub.wantGames || GameHub.pcSwitching || GameHub.gpu == "switching") { kotlinx.coroutines.delay(5000); GameHub.gpuNow(app) }
     }
     // A first tap waits 4 s for the second, then lapses (never a switch from a tap long ago).
-    LaunchedEffect(gpuArmed) { if (gpuArmed) { kotlinx.coroutines.delay(4000); gpuArmed = false } }
+    LaunchedEffect(gpuArmed) { if (gpuArmed) { kotlinx.coroutines.delay((armedUntil - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0)); gpuArmed = false } }
     fun switchGpu() {
-        if (gpuBusy()) { gpuArmed = false; store.toast(gpuGoing()); scope.launch { GameHub.gpuNow(app) }; return }
+        // Every tap has its number (an answer to an older one is dropped) and its time (a confirmation lapses 4 s after
+        // the tap that showed it); everything is judged on a snapshot read afresh for this tap.
         val gen = ++tapGen
-        if (!gpuArmed) {
-            // The first tap: the state read afresh (3 s at most; a later answer, or one to an older tap, is dropped), then
-            // what the second tap would do is shown and held, with the state it was read on.
-            scope.launch {
-                val key = GameHub.gpuSnap(app)
-                if (gen != tapGen) return@launch
-                if (key == null) { store.toast("电脑没有回答显卡的状态，稍后再试"); return@launch }
-                if (gpuBusy()) { store.toast(gpuGoing()); return@launch }
-                armedTo = gpuTarget(); armedText = gpuSays(armedTo); armedKey = key; gpuArmed = true; armed = null
-            }
-            return
-        }
+        val at = android.os.SystemClock.uptimeMillis()
+        val second = gpuArmed && at < armedUntil
         gpuArmed = false
         scope.launch {
-            // The second tap: read afresh once more; no answer, a switch begun meanwhile, or any change of the state the
-            // first tap was shown on, sends nothing.
             val key = GameHub.gpuSnap(app)
             if (gen != tapGen) return@launch
             if (key == null) { store.toast("电脑没有回答显卡的状态，稍后再试"); return@launch }
             if (gpuBusy()) { store.toast(gpuGoing()); return@launch }
+            if (!second) {
+                // The first tap: what the second would do is shown and held, with the snapshot it was read on.
+                armedTo = gpuTarget(); armedText = gpuSays(armedTo); armedKey = key; armedUntil = at + 4000
+                gpuArmed = android.os.SystemClock.uptimeMillis() < armedUntil; armed = null
+                return@launch
+            }
+            // The second tap: only on the very snapshot the first was shown on.
             if (key != armedKey) { store.toast("显卡的状态刚变了：再看一眼"); return@launch }
             val to = armedTo
             val owed = GameHub.handback && GameHub.gpu == "game"
