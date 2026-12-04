@@ -318,9 +318,9 @@ fun SessionScreen(sessionId: String) {
             }
     }
 
-    val title = info?.title?.ifEmpty { "新会话" } ?: "会话"
+    val title = info?.title?.ifEmpty { "New session" } ?: "Sessions"
     val linkBase = info?.directory?.ifEmpty { null }
-    QuoteSource("这段对话")
+    QuoteSource("This conversation")
     LinksIn(linkBase) {
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ScreenScaffold(
@@ -341,14 +341,14 @@ fun SessionScreen(sessionId: String) {
                         if (where.isNotEmpty() && where != "~") Text(where, style = T.t.tiny, color = T.c.muted, maxLines = 1)
                         if (t.olderCursor != null) {
                             Spacer(Modifier.height(5.dp))
-                            PillButton(if (t.loading) "载入中…" else "更早的消息", primary = false, icon = Ic.Up) { scope.launch { store.loadOlder(t) } }
+                            PillButton(if (t.loading) "Loading…" else "Earlier messages", primary = false, icon = Ic.Up) { scope.launch { store.loadOlder(t) } }
                         }
                         if (!t.loaded && t.error.isEmpty()) { Spacer(Modifier.height(8.dp)); Dots() }
                         if (t.error.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             Text(t.error, style = T.t.small, color = T.c.red, textAlign = TextAlign.Center)
                             Spacer(Modifier.height(4.dp))
-                            PillButton("重试", primary = false, icon = Ic.Refresh) { scope.launch { store.loadTranscript(t, force = true) } }
+                            PillButton("Try again", primary = false, icon = Ic.Refresh) { scope.launch { store.loadTranscript(t, force = true) } }
                         }
                     }
                 }
@@ -367,7 +367,7 @@ fun SessionScreen(sessionId: String) {
                         }
                         is TRow.Card -> NextStepRow(t, r.msg, r.part)
                         is TRow.Note -> if (r.msg.type == "shell") ShellCard(t, r.msg) { nav.go("note", r.msg) } else NoteRow(r.msg) { nav.go("note", r.msg) }
-                        is TRow.Failure -> ErrorCard(r.msg.json.path("error", "message").text.ifEmpty { "模型请求失败" })
+                        is TRow.Failure -> ErrorCard(r.msg.json.path("error", "message").text.ifEmpty { "The model's request failed" })
                     }
                     }
                 }
@@ -395,16 +395,16 @@ fun SessionScreen(sessionId: String) {
         RimPosition(state, keys = rimRows, gap = 7.dp, earlier = t.olderCursor != null)
         // Reply (or Stop while it works) appears when the wearer reaches the end, like the edge button did.
         FloatingAction(
-            if (busy) "停止" else "回复", if (busy) Ic.Stop else Ic.Reply, visible = atEnd() && !sheet,
+            if (busy) "Stop" else "Reply", if (busy) Ic.Stop else Ic.Reply, visible = atEnd() && !sheet,
             container = if (busy) T.c.red else T.c.accent, content = if (busy) Color(0xFF2A0B0E) else T.c.onAccent,
-        ) { if (busy) store.act("停止") { store.interrupt(sessionId) } else nav.go("compose", Drafts.forSession(sessionId)) }
+        ) { if (busy) store.act("Stop") { store.interrupt(sessionId) } else nav.go("compose", Drafts.forSession(sessionId)) }
         // Reading further up while new content arrives: one tap back to the latest.
         if (!follow && restored && !atEnd() && !sheet) Box(
             Modifier.align(Alignment.BottomCenter).offset(x = 56.dp).padding(bottom = 26.dp).size(30.dp).clip(CircleShape).background(T.c.surfaceHi)
                 .clickable { Haptics.tick(ctx); follow = true; scope.launch { runCatching { state.animateScrollToItem(rows.size + 1) } } },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Ic.ArrowDown, if (card != null) "下面有一个问题" else "回到最新", Modifier.size(16.dp), tint = T.c.accent)
+            Icon(Ic.ArrowDown, if (card != null) "A question below" else "To the latest", Modifier.size(16.dp), tint = T.c.accent)
             // A question waiting at the end is worth a mark on the way down to it.
             if (card != null) Box(
                 Modifier.align(Alignment.TopEnd).padding(2.dp).size(7.dp).clip(CircleShape).background(T.c.accent),
@@ -427,25 +427,25 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Dots()
                 Spacer(Modifier.width(6.dp))
-                Text(t.queue.ifEmpty { "运行中" }, style = T.t.tiny, color = T.c.accent)
+                Text(t.queue.ifEmpty { "Running" }, style = T.t.tiny, color = T.c.accent)
             }
             Spacer(Modifier.height(5.dp))
         }
         val queued = t.inbox.count { !isShellResult(it) }
         val results = t.inbox.size - queued
         if (queued > 0) {
-            Tag("排队 $queued", T.c.blue, Modifier.clickable { nav.go("queue", sessionId) })
+            Tag("Queued $queued", T.c.blue, Modifier.clickable { nav.go("queue", sessionId) })
             Spacer(Modifier.height(5.dp))
         }
         if (results > 0) {
-            Tag("待交 $results", T.c.cyan, Modifier.clickable { nav.go("queue", sessionId) })
+            Tag("To hand over $results", T.c.cyan, Modifier.clickable { nav.go("queue", sessionId) })
             Spacer(Modifier.height(5.dp))
         }
         // Shortcuts only for what is not already in reach: Reply/Stop is the edge button, model and the rest live in 选项.
         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            RoundAction(Ic.Sliders, size = 36.dp, description = "选项", onClick = onMenu)
-            RoundAction(Ic.Windows, size = 36.dp, description = "工作台") { nav.go("workbench", sessionId) }
-            if (busy) RoundAction(Ic.Keyboard, size = 36.dp, description = "插话", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", Drafts.forSession(sessionId)) }
+            RoundAction(Ic.Sliders, size = 36.dp, description = "Options", onClick = onMenu)
+            RoundAction(Ic.Windows, size = 36.dp, description = "Workbench") { nav.go("workbench", sessionId) }
+            if (busy) RoundAction(Ic.Keyboard, size = 36.dp, description = "Cut in", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", Drafts.forSession(sessionId)) }
         }
         Spacer(Modifier.height(4.dp))
         val model = info?.modelId.orEmpty()
@@ -501,10 +501,10 @@ fun attachmentsOf(j: JsonObject): List<Attachment> = j["files"].arr.mapNotNull {
 }
 
 private fun defaultName(kind: FileKind) = when (kind) {
-    FileKind.Image -> "图片"
-    FileKind.Video -> "视频"
-    FileKind.Audio -> "音频"
-    FileKind.Doc -> "文件"
+    FileKind.Image -> "Picture"
+    FileKind.Video -> "Video"
+    FileKind.Audio -> "Sound"
+    FileKind.Doc -> "Files"
 }
 
 /**
@@ -564,18 +564,18 @@ fun openAttachment(app: App, nav: Nav, a: Attachment) {
         // since, and then the wearer would watch another recording than the one in the conversation (Codex on #1,
         // round 3). A recording that is only a path on the PC is played from there, as before.
         a.media && a.path != null && a.ref == null -> nav.go("media", MediaArgs(a.path, a.name, a.kind))
-        a.ref != null -> app.store.act("打开附件") {
+        a.ref != null -> app.store.act("Open it") {
             val q = a.ref.split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }
             val r = app.api.get("/watch/attachment", q + ("save" to "1"))
             val p = r["path"].text
             when {
-                p.isEmpty() -> app.store.toast("打不开这个附件")
+                p.isEmpty() -> app.store.toast("This one will not open")
                 a.media -> { SavedCopies.put(p, a.path); nav.go("media", MediaArgs(p, a.name, a.kind)) }
                 else -> { SavedCopies.put(p, a.path); nav.go("open", OpenArgs(p, copyOf = a.path)) }
             }
         }
         a.path != null -> nav.go("open", OpenArgs(a.path))
-        else -> app.store.toast("这个附件没有可打开的内容")
+        else -> app.store.toast("There is nothing in it to open")
     }
 }
 
@@ -639,7 +639,7 @@ fun AttachmentView(a: Attachment, modifier: Modifier = Modifier, large: Boolean 
             ) {
                 if (a.thumb != null) RemoteImage(a.thumb, Modifier.fillMaxSize(), size = if (large) 720 else 480, scale = ContentScale.Crop, interactive = false)
                 Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xB3101014)), contentAlignment = Alignment.Center) {
-                    Icon(Ic.Play, "播放", Modifier.size(18.dp).offset(x = 1.dp), tint = Color.White)
+                    Icon(Ic.Play, "Play", Modifier.size(18.dp).offset(x = 1.dp), tint = Color.White)
                 }
                 val length = clockOf(info?.seconds ?: 0.0)
                 if (length.isNotEmpty()) Text(
@@ -659,7 +659,7 @@ fun AttachmentView(a: Attachment, modifier: Modifier = Modifier, large: Boolean 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.size(32.dp).clip(CircleShape).background(T.c.accent), contentAlignment = Alignment.Center) {
-                Icon(Ic.Play, "播放", Modifier.size(15.dp).offset(x = 1.dp), tint = T.c.onAccent)
+                Icon(Ic.Play, "Play", Modifier.size(15.dp).offset(x = 1.dp), tint = T.c.onAccent)
             }
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
@@ -743,7 +743,7 @@ private fun ThinkRow(part: Part, open: Boolean, onToggle: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Ic.Thought, null, Modifier.size(13.dp), tint = T.c.purple)
             Spacer(Modifier.width(5.dp))
-            Text(if (!part.done) "思考中" else if (secs > 0) "思考了 ${secs} 秒" else "思考", style = T.t.tiny, color = T.c.purple)
+            Text(if (!part.done) "Thinking" else if (secs > 0) "Thought for ${secs} s" else "Thinking", style = T.t.tiny, color = T.c.purple)
             if (!part.done) { Spacer(Modifier.width(6.dp)); Dots(T.c.purple) }
         }
         if (open || !part.done) {
@@ -781,27 +781,27 @@ fun toolLook(p: Part): ToolLook {
     val n = p.name
     val file = arg("filePath", "file_path", "path", "file").let { shortPath(it) }
     return when {
-        n == "shell" || n == "bash" -> ToolLook(Ic.Terminal, "终端", arg("command", "description"))
-        n == "read" -> ToolLook(Ic.File, "读取", file)
-        n == "write" -> ToolLook(Ic.Pencil, "写入", file)
-        n == "edit" || n == "multiedit" -> ToolLook(Ic.Pencil, "编辑", file)
-        n == "patch" || n == "apply_patch" -> ToolLook(Ic.Diff, "补丁", file.ifEmpty { arg("description") })
-        n == "glob" -> ToolLook(Ic.Search, "查找文件", arg("pattern"))
-        n == "grep" -> ToolLook(Ic.Search, "搜索", arg("pattern", "query"))
-        n == "webfetch" -> ToolLook(Ic.Globe, "抓取网页", arg("url").removePrefix("https://"))
-        n == "websearch" -> ToolLook(Ic.Globe, "网络搜索", arg("query"))
-        n == "task" || n == "subagent" -> ToolLook(Ic.Agent, "子代理", arg("description", "prompt", "agent"))
-        n == "execute" -> ToolLook(Ic.Bolt, "执行", arg("description", "title").ifEmpty { arg("code").lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty() })
-        n == "question" -> ToolLook(Ic.Form, "提问", arg("title", "question"))
-        n == "next_step" -> ToolLook(Ic.Forward, "下一步", arg("title", "summary"))
-        n == "skill" -> ToolLook(Ic.Book, "技能", arg("name", "skill"))
-        n == "review" -> ToolLook(Ic.Eye, "审查", arg("title", "description"))
-        n.startsWith("todo") -> ToolLook(Ic.Check, "待办", "")
+        n == "shell" || n == "bash" -> ToolLook(Ic.Terminal, "Terminals", arg("command", "description"))
+        n == "read" -> ToolLook(Ic.File, "Read", file)
+        n == "write" -> ToolLook(Ic.Pencil, "Wrote", file)
+        n == "edit" || n == "multiedit" -> ToolLook(Ic.Pencil, "Edited", file)
+        n == "patch" || n == "apply_patch" -> ToolLook(Ic.Diff, "Patch", file.ifEmpty { arg("description") })
+        n == "glob" -> ToolLook(Ic.Search, "Found files", arg("pattern"))
+        n == "grep" -> ToolLook(Ic.Search, "Search", arg("pattern", "query"))
+        n == "webfetch" -> ToolLook(Ic.Globe, "Fetched", arg("url").removePrefix("https://"))
+        n == "websearch" -> ToolLook(Ic.Globe, "Searched", arg("query"))
+        n == "task" || n == "subagent" -> ToolLook(Ic.Agent, "Subagents", arg("description", "prompt", "agent"))
+        n == "execute" -> ToolLook(Ic.Bolt, "Ran", arg("description", "title").ifEmpty { arg("code").lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty() })
+        n == "question" -> ToolLook(Ic.Form, "Asked", arg("title", "question"))
+        n == "next_step" -> ToolLook(Ic.Forward, "Next", arg("title", "summary"))
+        n == "skill" -> ToolLook(Ic.Book, "Skills", arg("name", "skill"))
+        n == "review" -> ToolLook(Ic.Eye, "Review", arg("title", "description"))
+        n.startsWith("todo") -> ToolLook(Ic.Check, "To do", "")
         n.startsWith("trace_") -> ToolLook(Ic.Target, "Trace", n.removePrefix("trace_"))
         n.startsWith("kernel_") -> ToolLook(Ic.Stack, "Kernel", n.removePrefix("kernel_"))
-        n.startsWith("engineering_memory") -> ToolLook(Ic.Book, "记忆", arg("query", "text"))
-        n.startsWith("deep-research") -> ToolLook(Ic.Globe, "深度研究", arg("query", "topic", "question"))
-        n.startsWith("supertask") || n.startsWith("supervisor") -> ToolLook(Ic.Stack, "任务", n.substringAfter('_'))
+        n.startsWith("engineering_memory") -> ToolLook(Ic.Book, "Memory", arg("query", "text"))
+        n.startsWith("deep-research") -> ToolLook(Ic.Globe, "Deep research", arg("query", "topic", "question"))
+        n.startsWith("supertask") || n.startsWith("supervisor") -> ToolLook(Ic.Stack, "Task", n.substringAfter('_'))
         else -> ToolLook(Ic.Wrench, n.replace('_', ' '), arg("description", "title", "query", "command", "path", "url", "name"))
     }
 }
@@ -821,14 +821,14 @@ private fun ToolGroup(row: TRow.Tools, open: Boolean, onToggle: () -> Unit, onOp
                 Icon(Ic.Wrench, null, Modifier.size(14.dp), tint = if (failed > 0) T.c.red else T.c.muted)
                 Spacer(Modifier.width(7.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("${parts.size} 次工具调用" + if (failed > 0) " · $failed 失败" else "", style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1)
+                    Text(many(parts.size, "tool call") + if (failed > 0) " · $failed failed" else "", style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1)
                     Text(kinds, style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Icon(Ic.Down, null, Modifier.size(13.dp), tint = T.c.faint)
             }
         } else {
             for (p in parts) ToolLine(p) { onOpen(p) }
-            if (parts.size > 3 && parts.all { it.done }) Text("收起", style = T.t.tiny, color = T.c.faint, modifier = Modifier.align(Alignment.CenterHorizontally).clickable(onClick = onToggle).padding(4.dp))
+            if (parts.size > 3 && parts.all { it.done }) Text("Fold", style = T.t.tiny, color = T.c.faint, modifier = Modifier.align(Alignment.CenterHorizontally).clickable(onClick = onToggle).padding(4.dp))
         }
     }
 }
@@ -862,7 +862,7 @@ internal fun ToolLine(p: Part, onClick: () -> Unit) {
         val files = remember(p.content) { p.content.filter { it["type"].text == "file" }.map { toolFile(it) } }
         for (f in files.take(TOOL_FILES_SHOWN)) AttachmentView(f, Modifier.padding(top = 5.dp))
         if (files.size > TOOL_FILES_SHOWN) Text(
-            "还有 ${files.size - TOOL_FILES_SHOWN} 个文件", style = T.t.tiny, color = T.c.faint,
+            many(files.size - TOOL_FILES_SHOWN, "more file"), style = T.t.tiny, color = T.c.faint,
             modifier = Modifier.padding(start = 18.dp, top = 3.dp),
         )
         // A failed tool says so in one short line; the tool page has the whole message.
@@ -903,38 +903,38 @@ private fun ShellCard(t: Transcript, msg: Msg, onOpen: () -> Unit) {
             Spacer(Modifier.width(5.dp))
             when {
                 running -> Dots(T.c.cyan)
-                ok -> Icon(Ic.Check, "完成", Modifier.size(14.dp), tint = T.c.green)
-                else -> Text("退出 $exit", style = T.t.tiny, color = T.c.red)
+                ok -> Icon(Ic.Check, "Done", Modifier.size(14.dp), tint = T.c.green)
+                else -> Text("Exit $exit", style = T.t.tiny, color = T.c.red)
             }
         }
         if (tail.isNotEmpty()) Text(
             tail, style = T.t.monoSmall, color = T.c.muted, maxLines = 6, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 5.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(T.c.bg).padding(horizontal = 6.dp, vertical = 4.dp),
-        ) else if (!running) Text("（没有输出）", style = T.t.tiny, color = T.c.faint, modifier = Modifier.padding(top = 3.dp))
+        ) else if (!running) Text("(no output)", style = T.t.tiny, color = T.c.faint, modifier = Modifier.padding(top = 3.dp))
         if (pending != null) {
-            Text("结果会随你的下一条消息交给 AI", style = T.t.tiny, color = T.c.faint, modifier = Modifier.padding(top = 5.dp))
+            Text("The result goes to the AI with your next message", style = T.t.tiny, color = T.c.faint, modifier = Modifier.padding(top = 5.dp))
             Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val id = pending["id"].text
                 Row(
                     Modifier.clip(RoundedCornerShape(14.dp)).background(T.c.accentDim).clickable {
                         Haptics.click(ctx)
-                        store.act("交给 AI") {
+                        store.act("Give it to the AI") {
                             store.api.post("/api/session/${t.sessionId}/inbox/$id/now")
                             t.inbox.removeAll { it["id"].text == id }
-                            store.toast("已交给 AI")
+                            store.toast("Given to the AI")
                         }
                     }.padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Ic.Send, null, Modifier.size(12.dp), tint = T.c.accent)
                     Spacer(Modifier.width(4.dp))
-                    Text("现在交给 AI", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent)
+                    Text("Give it to the AI now", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent)
                 }
                 Text(
-                    "不交给 AI", style = T.t.tiny, color = T.c.muted,
+                    "Keep it from the AI", style = T.t.tiny, color = T.c.muted,
                     modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(T.c.surfaceHi).clickable {
                         Haptics.tick(ctx)
-                        store.act("撤回") {
+                        store.act("Undo") {
                             store.api.delete("/api/session/${t.sessionId}/inbox/$id")
                             t.inbox.removeAll { it["id"].text == id }
                         }
@@ -949,16 +949,16 @@ private fun ShellCard(t: Transcript, msg: Msg, onOpen: () -> Unit) {
 private fun NoteRow(msg: Msg, onClick: () -> Unit) {
     val j = msg.json
     val (icon, text, color) = when (msg.type) {
-        "model-switched" -> Triple(Ic.Model, "模型 → " + j.path("model", "id").text + j.path("model", "variant").text.let { if (it.isEmpty()) "" else " · $it" }, T.c.muted)
-        "agent-switched" -> Triple(Ic.Agent, "代理 → " + j["agent"].text, T.c.muted)
-        "location-switched" -> Triple(Ic.Folder, "目录 → " + shortPath(j.path("location", "directory").text), T.c.muted)
-        "context-compressed" -> Triple(Ic.Compact, "上下文已压缩" + j["contextTokens"].long.let { if (it > 0) " · ${compactNumber(it)}" else "" }, T.c.muted)
-        "compaction" -> Triple(Ic.Compact, when (j["status"].text) { "running" -> "正在压缩上下文…"; "failed" -> "压缩失败"; else -> "已压缩上下文" }, T.c.muted)
-        "idle" -> Triple(Ic.Warn, if (j["outcome"].text == "interrupted") "已停止" else j.path("error", "message").text.ifEmpty { "任务失败" }, if (j["outcome"].text == "interrupted") T.c.muted else T.c.red)
+        "model-switched" -> Triple(Ic.Model, "Model → " + j.path("model", "id").text + j.path("model", "variant").text.let { if (it.isEmpty()) "" else " · $it" }, T.c.muted)
+        "agent-switched" -> Triple(Ic.Agent, "Agent → " + j["agent"].text, T.c.muted)
+        "location-switched" -> Triple(Ic.Folder, "Folder → " + shortPath(j.path("location", "directory").text), T.c.muted)
+        "context-compressed" -> Triple(Ic.Compact, "The context was compacted" + j["contextTokens"].long.let { if (it > 0) " · ${compactNumber(it)}" else "" }, T.c.muted)
+        "compaction" -> Triple(Ic.Compact, when (j["status"].text) { "running" -> "Compacting the context…"; "failed" -> "Compacting failed"; else -> "The context is compacted" }, T.c.muted)
+        "idle" -> Triple(Ic.Warn, if (j["outcome"].text == "interrupted") "Stopped" else j.path("error", "message").text.ifEmpty { "Failed" }, if (j["outcome"].text == "interrupted") T.c.muted else T.c.red)
         "shell" -> Triple(Ic.Terminal, "! " + j["command"].text, T.c.cyan)
-        "synthetic" -> Triple(Ic.Info, j["description"].text.ifEmpty { "系统注入" }, T.c.faint)
-        "skill" -> Triple(Ic.Book, "技能 " + j["name"].text, T.c.cyan)
-        "system" -> Triple(Ic.Info, j["description"].text.ifEmpty { j.path("metadata", "notice").text.ifEmpty { "系统消息" } }, T.c.faint)
+        "synthetic" -> Triple(Ic.Info, j["description"].text.ifEmpty { "System insert" }, T.c.faint)
+        "skill" -> Triple(Ic.Book, "Skill " + j["name"].text, T.c.cyan)
+        "system" -> Triple(Ic.Info, j["description"].text.ifEmpty { j.path("metadata", "notice").text.ifEmpty { "System message" } }, T.c.faint)
         else -> Triple(Ic.Info, msg.type, T.c.faint)
     }
     Row(
@@ -1133,7 +1133,7 @@ fun quoteImage(app: App, uri: String, shown: ImageBitmap, origin: String? = null
     val target = store.lastSessionId
     val here = app.ui.directory
     // The destination is decided at the long-press, not when the save finishes.
-    AskState.gatherLater(store, target, here, "引用图片", save = {
+    AskState.gatherLater(store, target, here, "Quote the picture", save = {
         val path = when {
             uri.startsWith("file://") -> pcPath(uri, null, null) ?: ""
             uri.startsWith("/") -> uri
@@ -1149,7 +1149,7 @@ fun quoteImage(app: App, uri: String, shown: ImageBitmap, origin: String? = null
             }
         }
         path.takeIf { it.isNotEmpty() }?.let { it to origin }
-    }, done = { added -> if (added) "已引用图片" else "已引用过" })
+    }, done = { added -> if (added) "Picture quoted" else "Already quoted" })
 }
 
 /**
@@ -1162,23 +1162,23 @@ fun quoteLink(app: App, raw: String, baseDir: String?) {
     val t = raw.trim().trim('<', '>')
     fun file(path: String) {
         val draft = AskState.gather(target, app.ui.directory)
-        store.toast(if (draft.draft.addFile(path)) "已引用 ${displayName(path)}" else "已引用过")
+        store.toast(if (draft.draft.addFile(path)) "Quoted ${displayName(path)}" else "Already quoted")
     }
     when {
         t.startsWith("http://") || t.startsWith("https://") ->
-            store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "链接"))) "已引用链接" else "已引用过")
+            store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "Link"))) "Link quoted" else "Already quoted")
         t.startsWith("opencode://file") -> {
             val named = t.substringAfter('?', "").split('&').firstOrNull { it.startsWith("path=") }?.let { pctDecode(it.removePrefix("path=")) }
             val abs = named?.let { pcPath(it, baseDir, app.ui.directory, literal = true) }
             // Somewhere the watch cannot place: the words are quoted instead of attaching a guess.
-            if (abs != null) file(abs) else store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(named ?: t, "路径"))) "已引用" else "已引用过")
+            if (abs != null) file(abs) else store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(named ?: t, "Path"))) "Quoted" else "Already quoted")
         }
         t.startsWith("opencode://") || t.startsWith("ssh://") || t.startsWith("mailto:") || t.startsWith("tel:") || t.startsWith("#") ->
-            store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "链接"))) "已引用链接" else "已引用过")
+            store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "Link"))) "Link quoted" else "Already quoted")
         else -> {
             val abs = pcPath(t, baseDir, app.ui.directory)
             // A path with nowhere to resolve it: quote the words rather than attach a guess.
-            if (abs != null) file(abs) else store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "路径"))) "已引用" else "已引用过")
+            if (abs != null) file(abs) else store.toast(if (AskState.gather(target, app.ui.directory).draft.addQuote(Quote(t, "Path"))) "Quoted" else "Already quoted")
         }
     }
 }
@@ -1215,13 +1215,13 @@ fun quoteAttachment(app: App, a: Attachment) {
     val target = store.lastSessionId
     val here = app.ui.directory
     // The destination is decided at the long-press, not when the save finishes.
-    AskState.gatherLater(store, target, here, "引用附件", save = {
+    AskState.gatherLater(store, target, here, "Quote the file", save = {
         val path = a.ref?.let { ref ->
             val q = ref.split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }
             app.api.get("/watch/attachment", q + ("save" to "1"))["path"].text.ifEmpty { null }?.also { SavedCopies.put(it, a.path) }
         } ?: a.path
         path?.let { it to a.path }
-    }, done = { added -> if (added) "已引用 ${a.name}" else "已引用过" })
+    }, done = { added -> if (added) "Quoted ${a.name}" else "Already quoted" })
 }
 
 @Composable

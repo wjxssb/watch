@@ -103,7 +103,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var stopped = false
     private val prefs = PreferenceConfiguration()
 
-    private var status by mutableStateOf("连接中…")
+    private var status by mutableStateOf("Connecting…")
     /** The stream's numbers, about once a second (Moonlight's own measurement). */
     private class Perf(val fps: Float, val rx: Float, val drops: Float, val rtt: Int, val rttVar: Int, val host: Float, val decode: Float, val res: String)
     private var perf by mutableStateOf<Perf?>(null)
@@ -114,7 +114,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     /** When the PC last answered the loading screen's ask (uptime ms; 0: not yet). */
     @Volatile private var answeredAt = 0L
     private var starting by mutableStateOf(true)
-    private var startNote by mutableStateOf("正在连接")
+    private var startNote by mutableStateOf("Connecting")
     private var connected = false
     private var slow by mutableStateOf(false)
     // What the PC's game record says went wrong with this launch (refused, or ended without starting): shown at once.
@@ -128,14 +128,14 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private class Metric(val key: String, val label: String, val value: (Perf) -> String)
     /** In the order shown; fps, rtt and drop are on until the wearer changes them. */
     private val METRICS = listOf(
-        Metric("fps", "帧率") { "%.0f FPS".format(it.fps) },
-        Metric("rtt", "延迟") { "${it.rtt} ms" },
-        Metric("drop", "丢帧") { "%.0f%%".format(it.drops) },
-        Metric("decode", "解码") { "解 %.1f".format(it.decode) },
-        Metric("host", "电脑") { if (it.host < 0) "电脑 –" else "电脑 %.1f".format(it.host) },
-        Metric("jitter", "抖动") { "±${it.rttVar}" },
-        Metric("rx", "接收") { "收 %.0f".format(it.rx) },
-        Metric("res", "画面") { it.res },
+        Metric("fps", "FPS") { "%.0f FPS".format(it.fps) },
+        Metric("rtt", "Lag") { "${it.rtt} ms" },
+        Metric("drop", "Dropped") { "%.0f%%".format(it.drops) },
+        Metric("decode", "Decode") { "Dec %.1f".format(it.decode) },
+        Metric("host", "PC") { if (it.host < 0) "PC –" else "PC %.1f".format(it.host) },
+        Metric("jitter", "Jitter") { "±${it.rttVar}" },
+        Metric("rx", "In") { "In %.0f".format(it.rx) },
+        Metric("res", "Picture") { it.res },
     )
     private var deviceListener: InputManager.InputDeviceListener? = null
     /** The whole desktop (zoom, pan, pointer on the watch) rather than a game (controller, picture fitted). */
@@ -229,7 +229,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         GameNet.useRelay(); heldRelay = true
         // The stream sets the relay up itself (the list may have been left long ago, the node paused and resumed).
         val relayError = GameNet.relay(intent.getStringExtra(EXTRA_TARGET) ?: "", intent.getBooleanExtra(EXTRA_PLAIN, false))
-        if (relayError.isNotEmpty()) { status = "连不上电脑（$relayError）"; stopStream() }      // (gives the Wi-Fi lock back too)
+        if (relayError.isNotEmpty()) { status = "No way through to the PC ($relayError)"; stopStream() }      // (gives the Wi-Fi lock back too)
         lifecycleScope.launch { while (true) { pads.tick(); delay(100) } }
         // The starting screen stays until there is something to see: the desktop as soon as the stream runs; a game
         // once its own program is up on the PC (the stream first shows the desktop it starts from), at most 150 s.
@@ -263,13 +263,13 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 if (stopped && pcSays.isNotEmpty()) {
                     val mine = now.app == appName
                     val nowSays = when {
-                        mine && now.phase == "running" -> "$appName 又在电脑上运行了"
-                        mine && now.phase == "preparing" -> "启动器正在准备 $appName"
-                        mine && now.phase == "launching" -> "$appName 正在电脑上启动"
-                        mine && now.phase == "quitting" -> "$appName 正在关闭"
-                        mine && now.phase == "ended" -> "$appName 已在电脑上关掉了"
-                        mine && now.phase in listOf("quit_failed", "refused") -> now.why.ifEmpty { "$appName：电脑上没有完成" }
-                        !mine && now.phase in listOf("running", "preparing", "launching") -> "电脑上开着的是 ${now.app}"
+                        mine && now.phase == "running" -> "$appName is running on the PC again"
+                        mine && now.phase == "preparing" -> "The launcher is getting $appName ready"
+                        mine && now.phase == "launching" -> "$appName is starting on the PC"
+                        mine && now.phase == "quitting" -> "$appName is closing"
+                        mine && now.phase == "ended" -> "$appName was closed on the PC"
+                        mine && now.phase in listOf("quit_failed", "refused") -> now.why.ifEmpty { "$appName: not finished on the PC" }
+                        !mine && now.phase in listOf("running", "preparing", "launching") -> "What is open on the PC is ${now.app}"
                         else -> null
                     }
                     if (newer && nowSays != null && nowSays != pcSays) say(nowSays)
@@ -279,7 +279,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                     if (now.app == appName && now.phase in listOf("preparing", "running") && newer) {
                         seenRunning = true
                         pcSays = ""
-                        if (now.phase == "running") starting = false else { startNote = "启动器正在准备 $appName"; starting = true; following = true }
+                        if (now.phase == "running") starting = false else { startNote = "The launcher is getting $appName ready"; starting = true; following = true }
                     }
                     continue
                 }
@@ -291,7 +291,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 // (Looked at again after the answer: a reason said meanwhile, or a stop, wins.)
                 if (seenRunning && over && pcSays.isEmpty()) {
                     seenRunning = false
-                    say(if (launcherOnly) now.why.ifEmpty { "$appName 已在电脑上关掉了" } else "$appName 已在电脑上关掉了")
+                    say(if (launcherOnly) now.why.ifEmpty { "$appName was closed on the PC" } else "$appName was closed on the PC")
                     starting = true
                 }
             }
@@ -347,7 +347,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                             if (shownNow()?.get("shown")?.bool == true) { if (stopped) { if (!isDesktop) pcVerdict()?.let { say(it) }; return@launch }; seenRunning = true; break }
                             continue
                         }
-                        startNote = if (g["game"].text.isNotEmpty()) "正在加载 $appName" else "正在启动 $appName"
+                        startNote = if (g["game"].text.isNotEmpty()) "Loading $appName" else "Starting $appName"
                     }
                 }
                 delay(1200)
@@ -414,7 +414,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         val upSince = hist?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }?.any {
             it["seq"].long > (bad?.get("seq")?.long ?: Long.MAX_VALUE) && it["app"].text == appName && it["phase"].text == "running"
         } == true
-        return if (bad != null && !upSince) bad["why"].text.ifEmpty { "没有开起来" } else null
+        return if (bad != null && !upSince) bad["why"].text.ifEmpty { "It did not start" } else null
     }
 
     @Composable
@@ -442,24 +442,24 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             // Locked: only the lock, for a moment after a touch.
             AnimatedVisibility(!chrome.shown && chrome.peek && !starting, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
                 enter = fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.8f), exit = fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.8f)) {
-                Box(Modifier.size(26.dp).clip(CircleShape).background(ACCENT).clickable(onClickLabel = "显示工具") { io.ocwatch.app.ui.Haptics.click(this@GameActivity); chrome.toggle() },
+                Box(Modifier.size(26.dp).clip(CircleShape).background(ACCENT).clickable(onClickLabel = "Show tools") { io.ocwatch.app.ui.Haptics.click(this@GameActivity); chrome.toggle() },
                     contentAlignment = Alignment.Center) { Icon(Ic.Lock, null, Modifier.size(13.dp), tint = ON_ACCENT) }
             }
             // Unlocked: one slim capsule at the bottom edge: lock · ⋯ · keyboard · back to the whole view · the way out.
             AnimatedVisibility(chrome.shown && !starting, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
                 Row(Modifier.padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Tool(Ic.Unlock, "锁定") { chrome.toggle() }
-                    Tool(Ic.More, "更多") { menuOpen = true }
-                    Tool(Ic.Keyboard, "键盘") { typing = true }
-                    if (zoomed) Tool(Ic.Shrink, "整个画面") { dk.reset() }
-                    Tool(Ic.Back, "离开") { leave() }
+                    Tool(Ic.Unlock, "Lock") { chrome.toggle() }
+                    Tool(Ic.More, "More") { menuOpen = true }
+                    Tool(Ic.Keyboard, "Keyboard") { typing = true }
+                    if (zoomed) Tool(Ic.Shrink, "Whole picture") { dk.reset() }
+                    Tool(Ic.Back, "Leave") { leave() }
                 }
             }
             // Typing into the PC: a field on the stream itself (the system keyboard opens over it). Done sends the text.
             if (typing) TypeField(onDone = { t -> typing = false; if (t.isNotEmpty()) conn.sendUtf8Text(t); takeInput() })
             // The PC's game record not answering: said on the picture (its state there cannot be told), gone on its next answer.
-            if (pcUnsure && !starting && status.isEmpty()) Text("电脑没有回答 · 游戏状态不确定", color = Color(0xFFE8E2DA), fontSize = 12.sp, textAlign = TextAlign.Center,
+            if (pcUnsure && !starting && status.isEmpty()) Text("No answer from the PC · the game's state is unknown", color = Color(0xFFE8E2DA), fontSize = 12.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 34.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xCC151518)).padding(horizontal = 10.dp, vertical = 4.dp))
             if (status.isNotEmpty() && !starting) Text(status, color = Color(0xFFE8E2DA), fontSize = 13.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(30.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xCC151518)).padding(horizontal = 12.dp, vertical = 6.dp))
@@ -517,23 +517,23 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 Text(appName, color = Color(0xFFEDE7E0), fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1)
                 Spacer(Modifier.height(3.dp))
                 val trouble = stopped || slow || pcSays.isNotEmpty()
-                Text(if (pcSays.isNotEmpty()) pcSays else if (status.isNotEmpty() && status != "连接中…") status else if (slow) "还没加载好" else startNote, color = ACCENT.copy(alpha = glow), fontSize = 12.sp, textAlign = TextAlign.Center,
+                Text(if (pcSays.isNotEmpty()) pcSays else if (status.isNotEmpty() && status != "Connecting…") status else if (slow) "Not loaded yet" else startNote, color = ACCENT.copy(alpha = glow), fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 36.dp))
                 // The PC has not answered for a while: what is said above is the last thing known, never asserted as now.
                 if (pcUnsure) {
                     Spacer(Modifier.height(4.dp))
-                    Text(if (pcSays.isNotEmpty()) "电脑没有回答 · 这是上次的结果" else "电脑没有回答 · 游戏状态不确定", color = Color(0xFFB8B0A8), fontSize = 11.sp,
+                    Text(if (pcSays.isNotEmpty()) "No answer from the PC · this is the last result" else "No answer from the PC · the game's state is unknown", color = Color(0xFFB8B0A8), fontSize = 11.sp,
                         textAlign = TextAlign.Center, maxLines = 2, modifier = Modifier.padding(horizontal = 36.dp))
                 }
                 if (trouble) {
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
-                        if (!stopped) Text("看画面", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
+                        if (!stopped) Text("Watch", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
                             .clickable { pcSays = ""; seenRunning = false; starting = false }.padding(horizontal = 16.dp, vertical = 8.dp))
                         // The stream is gone (cut off, or the PC ended it): a fresh connection to the same game, this screen built anew.
-                        if (stopped && !isFinishing) Text("重连", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
+                        if (stopped && !isFinishing) Text("Reconnect", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
                             .clickable { recreate() }.padding(horizontal = 16.dp, vertical = 8.dp))
-                        Text("离开", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
+                        Text("Leave", color = Color(0xFFEDE7E0), fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF2A2A30))
                             .clickable { leave() }.padding(horizontal = 16.dp, vertical = 8.dp))
                     }
                 }
@@ -546,7 +546,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private fun Menu() {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             io.ocwatch.app.ui.ListScreen { lc ->
-                item { io.ocwatch.app.ui.Heading("性能", modifier = morph(lc.spec), sub = "解锁时显示在上方") }
+                item { io.ocwatch.app.ui.Heading("Performance", modifier = morph(lc.spec), sub = "Shown above when unlocked") }
                 for (m in METRICS) item(key = m.key) {
                     val p = perf
                     io.ocwatch.app.ui.Toggle(m.label, m.key in shown, morph(lc.spec), sub = if (p != null) m.value(p) else null) { on ->
@@ -554,7 +554,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                         getSharedPreferences("ocw-game", Context.MODE_PRIVATE).edit().putStringSet("statsShown", shown).apply()
                     }
                 }
-                if (zoomed) item { io.ocwatch.app.ui.Item("整个画面", icon = Ic.Shrink, modifier = morph(lc.spec)) { desktop?.reset(); menuOpen = false } }
+                if (zoomed) item { io.ocwatch.app.ui.Item("Whole picture", icon = Ic.Shrink, modifier = morph(lc.spec)) { desktop?.reset(); menuOpen = false } }
             }
         }
     }
@@ -582,8 +582,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 )
                 Spacer(Modifier.size(6.dp))
                 // The explicit way: ✓ sends what is in the field.
-                Box(Modifier.size(32.dp).clip(CircleShape).background(Color(0xFFFAB283)).clickable(onClickLabel = "发送") { finish() }, contentAlignment = Alignment.Center) {
-                    Icon(Ic.Check, "发送", Modifier.size(16.dp), tint = Color(0xFF2A1607))
+                Box(Modifier.size(32.dp).clip(CircleShape).background(Color(0xFFFAB283)).clickable(onClickLabel = "Send") { finish() }, contentAlignment = Alignment.Center) {
+                    Icon(Ic.Check, "Send", Modifier.size(16.dp), tint = Color(0xFF2A1607))
                 }
             }
         }
@@ -676,15 +676,15 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     }
 
     // ---- connection ------------------------------------------------------------------------------------------------
-    override fun stageStarting(stage: String) { runOnUiThread { status = "连接中…" } }
+    override fun stageStarting(stage: String) { runOnUiThread { status = "Connecting…" } }
     override fun stageComplete(stage: String) {}
     override fun stageFailed(stage: String, portFlags: Int, errorCode: Int) {
-        runOnUiThread { status = "连不上电脑（$stage）"; stopStream() }
+        runOnUiThread { status = "No way through to the PC ($stage)"; stopStream() }
     }
     override fun connectionStarted() {
         runOnUiThread {
             connected = true
-            if (!isDesktop) startNote = "正在启动 $appName"
+            if (!isDesktop) startNote = "Starting $appName"
             status = ""
             desktop?.sync()
             surface.requestFocus()
@@ -696,14 +696,14 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         runOnUiThread {
             // Ended by the PC while a game is still starting (a refused launch closes its session): the loading screen
             // stays and says why, from the PC's record (the loading coroutine's last look). Otherwise: gone, as before.
-            if (errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION && starting && !isDesktop) { status = "电脑结束了串流"; stopStream() }
+            if (errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION && starting && !isDesktop) { status = "The PC ended the stream"; stopStream() }
             else if (errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) leave()
             // Cut off (the network, the PC): the overlay says so, with 重连 (a fresh connection) and 离开; never a frozen picture.
-            else { status = "串流中断（$errorCode）"; stopStream(); starting = true }
+            else { status = "Stream broke ($errorCode)"; stopStream(); starting = true }
         }
     }
     override fun connectionStatusUpdate(connectionStatus: Int) {
-        runOnUiThread { status = if (connectionStatus == MoonBridge.CONN_STATUS_POOR) "网络不稳" else "" }
+        runOnUiThread { status = if (connectionStatus == MoonBridge.CONN_STATUS_POOR) "Shaky network" else "" }
     }
     override fun displayMessage(message: String) { runOnUiThread { status = message } }
     override fun displayTransientMessage(message: String) {}
@@ -777,7 +777,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
         fun start(ctx: Context, target: String, plain: Boolean, httpsPort: Int, app: NvApp, width: Int, height: Int, bitrate: Int, desktop: Boolean = false, fps: Int = 60, base: io.ocwatch.app.ui.GameHub.Baseline? = null): String? {
             playingNow()?.let { (id, name) ->
-                if (id != app.appId) return "正在玩 $name：先退出它，再开 ${app.appName}"
+                if (id != app.appId) return "$name is being played: leave it first, then open ${app.appName}"
                 // Brought to the front only when its screen exists (one still appearing: it comes by itself).
                 if (screenAlive()) runCatching {
                     ctx.startActivity(Intent(ctx, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
@@ -785,7 +785,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 }
                 return null
             }
-            val cert = GameClient(ctx).serverCert ?: return "还没和电脑配对"
+            val cert = GameClient(ctx).serverCert ?: return "Not paired with the PC yet"
             // From 工作台 the context is the application, not an activity: Android then wants a task of its own.
             val newTask = if (ctx is android.app.Activity) 0 else Intent.FLAG_ACTIVITY_NEW_TASK
             // Marked playing only once the screen is asked for without error (a failed start never leaves a mark).
@@ -794,7 +794,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 .putExtra(EXTRA_APP_ID, app.appId).putExtra(EXTRA_APP_NAME, app.appName)
                 .putExtra(EXTRA_WIDTH, width).putExtra(EXTRA_HEIGHT, height).putExtra(EXTRA_BITRATE, bitrate).putExtra(EXTRA_FPS, fps).putExtra(EXTRA_STATE_SEQ, base?.seq ?: -1L).putExtra(EXTRA_STATE_EPOCH, base?.epoch ?: "")
                 .putExtra(EXTRA_STATE_RUNNING, base != null && base.app == app.appName && base.phase in listOf("running", "preparing", "quitting", "quit_failed"))) }
-            started.exceptionOrNull()?.let { return "打不开游戏画面（${it.message ?: it::class.java.simpleName}）" }
+            started.exceptionOrNull()?.let { return "Cannot open the game picture (${it.message ?: it::class.java.simpleName})" }
             markPlaying(app.appId, app.appName)
             return null
         }

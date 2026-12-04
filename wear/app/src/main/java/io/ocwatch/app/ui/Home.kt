@@ -63,32 +63,32 @@ fun Home() {
         item {
             // Three marks, no words: the computer's windows, a new session (the main action, larger), everything else.
             Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                RoundAction(Ic.Windows, size = 40.dp, description = "工作台") { nav.go("workbench") }
-                RoundAction(Ic.Plus, size = 50.dp, description = "新会话", container = T.c.accent, tint = T.c.onAccent) { nav.go("compose", Drafts.forSession(null)) }
-                RoundAction(Ic.Mesh, size = 40.dp, description = "更多") { nav.go("hub") }
+                RoundAction(Ic.Windows, size = 40.dp, description = "Workbench") { nav.go("workbench") }
+                RoundAction(Ic.Plus, size = 50.dp, description = "New session", container = T.c.accent, tint = T.c.onAccent) { nav.go("compose", Drafts.forSession(null)) }
+                RoundAction(Ic.Mesh, size = 40.dp, description = "More") { nav.go("hub") }
             }
         }
         // Waiting for the wearer first (shield, amber), then running (moving dots), then the rest by time: the row's
         // own mark says which, so no headings.
         items(attention.size, key = { "a" + attention[it].id }) { i -> SessionRow(attention[i], morph(ctx.spec)) }
         items(orphanRequests.size, key = { "o" + orphanRequests[it] }) { i ->
-            Item("待处理的请求", icon = Ic.Shield, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", orphanRequests[i]) }
+            Item("Waiting for you", icon = Ic.Shield, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", orphanRequests[i]) }
         }
         items(running.size, key = { "r" + running[it].id }) { i -> SessionRow(running[i], morph(ctx.spec)) }
         // The three latest; the earlier ones only when the wearer scrolls down and opens them.
         val shown = if (earlier.value) rest else rest.take(RECENT)
         items(shown.size, key = { "s" + shown[it].id }) { i -> SessionRow(shown[i], morph(ctx.spec)) }
         if (!earlier.value && (rest.size > RECENT || store.sessionsCursor != null)) item {
-            Item("更早的对话", icon = Ic.Clock, tint = T.c.muted, modifier = morph(ctx.spec)) { earlier.value = true }
+            Item("Earlier", icon = Ic.Clock, tint = T.c.muted, modifier = morph(ctx.spec)) { earlier.value = true }
         }
         if (store.sessionsLoaded && store.sessions.isEmpty()) item {
-            Icon(Ic.Chat, "还没有会话", morph(ctx.spec).padding(16.dp).size(26.dp), tint = T.c.faint)
+            Icon(Ic.Chat, "No sessions yet", morph(ctx.spec).padding(16.dp).size(26.dp), tint = T.c.faint)
         }
         if (!store.sessionsLoaded && store.conn != Conn.Offline) item { Dots(modifier = morph(ctx.spec).padding(12.dp)) }
         if (earlier.value && store.sessionsCursor != null) item {
-            Item("更早", icon = Ic.Clock, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act { store.moreSessions() } }
+            Item("Earlier", icon = Ic.Clock, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act { store.moreSessions() } }
         }
-        item { RoundAction(Ic.Search, morph(ctx.spec).padding(top = 2.dp), size = 36.dp, description = "搜索会话", container = T.c.surface, tint = T.c.muted) { nav.go("search") } }
+        item { RoundAction(Ic.Search, morph(ctx.spec).padding(top = 2.dp), size = 36.dp, description = "Search sessions", container = T.c.surface, tint = T.c.muted) { nav.go("search") } }
     }
 }
 
@@ -119,15 +119,15 @@ fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val pending = store.pendingFor(s.id)
     val busy = store.busy.containsKey(s.id)
-    val title = s.title.trim().ifEmpty { "新会话" }
+    val title = s.title.trim().ifEmpty { "New session" }
     val project = projectName(s.directory)
     val tint = projectColor(project)
     val topic = topicIcon(title)
     val ago = shortAgo(s.updated)
     // Heard as seen: a time ahead of this watch's clock is said as its date, like the row shows it.
     val spokenTime = if (s.updated - System.currentTimeMillis() > 120_000) ago else relativeTime(s.updated)
-    val said = listOf(title, if (pending > 0) "等你确认" else if (busy) "运行中" else if (s.outcome == "failed") "失败" else spokenTime, project)
-        .filter { it.isNotEmpty() }.joinToString("，")
+    val said = listOf(title, if (pending > 0) "Waiting on you" else if (busy) "Running" else if (s.outcome == "failed") "Failed" else spokenTime, project)
+        .filter { it.isNotEmpty() }.joinToString(", ")
     Row(
         modifier.fillMaxWidth().heightIn(min = 58.dp).clip(RoundedCornerShape(28.dp)).background(T.c.surface).focusRing(RoundedCornerShape(28.dp))
             .semantics(mergeDescendants = true) { contentDescription = said }
@@ -163,7 +163,7 @@ internal fun projectName(dir: String): String {
     return name.removeSuffix("-wt")
 }
 
-private val CONTAINERS = setOf("src", "projects", "project", "code", "repos", "git", "documents", "desktop", "文档", "桌面", "dev", "work")
+private val CONTAINERS = setOf("src", "projects", "project", "code", "repos", "git", "documents", "desktop", "Documents", "Desktop", "dev", "work")
 
 /** A steady colour per project (the same project always the same). */
 @Composable
@@ -182,16 +182,16 @@ internal fun topicIcon(title: String): androidx.compose.ui.graphics.vector.Image
 
 private val TOPICS: List<Pair<Regex, androidx.compose.ui.graphics.vector.ImageVector>> = listOf(
     topic("手柄|游戏", "gta game steam controller gamepad xbox sunshine moonlight") to Ic.Gamepad,
-    topic("手表", "watch wear") to Ic.Clock,
+    topic("Watch", "watch wear") to Ic.Clock,
     topic("修复|报错|错误|崩溃|卡住|卡死", "bug fix crash") to Ic.Wrench,
     topic("审查|审核", "review codex") to Ic.Eye,
     topic("视频|播放|音频|声音", "video audio") to Ic.Play,
     topic("图片|图像|截图|视觉|渲染", "image screenshot vision blender gimp render") to Ic.Image,
     topic("网页|浏览器|网站|下载", "browser chrome web") to Ic.Globe,
-    topic("记忆", "memory hindsight") to Ic.Book,
+    topic("Memory", "memory hindsight") to Ic.Book,
     topic("界面|设计|侧栏|布局|样式", "ui design panel") to Ic.Sliders,
     topic("分支|快照", "git github pr(?![A-Za-z0-9]) pull.request merge branch snapshot") to Ic.Branch,
-    topic("测试", "test qualif") to Ic.Check,
+    topic("Tests", "test qualif") to Ic.Check,
     topic("模型|显卡", "model gpu vllm qwen glm bonsai") to Ic.Model,
     topic("终端|命令", "terminal shell ssh") to Ic.Terminal,
     topic("文件|文档|报告", "file pdf word ppt docs?(?![A-Za-z0-9]) report") to Ic.File,
@@ -218,11 +218,11 @@ internal fun shortAgo(ms: Long, now: Long = System.currentTimeMillis()): String 
     val days = java.time.temporal.ChronoUnit.DAYS.between(then, today)       // calendar days, not 24-hour spans
     return when {
         s < -120 -> "${then.monthValue}/${then.dayOfMonth}"                    // ahead of this watch's clock: its date
-        s < 60 -> "刚刚"
-        s < 3600 -> "${s / 60}分"
-        days == 0L -> "${s / 3600}时"
-        days == 1L -> "昨天"
-        days < 7 -> "${days}天"
+        s < 60 -> "just now"
+        s < 3600 -> "${s / 60}m"
+        days == 0L -> "${s / 3600}h"
+        days == 1L -> "yesterday"
+        days < 7 -> "${days}d"
         else -> "${then.monthValue}/${then.dayOfMonth}"
     }
 }

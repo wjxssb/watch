@@ -582,7 +582,7 @@ private fun TableBody(rows: List<List<String>>) {
     val mc = mdColors()
     val onLink = LocalLinks.current
     ListScreen { ctx ->
-        item { Heading("表格", sub = "${body.size} 行 · ${header.size} 列", modifier = morph(ctx.spec)) }
+        item { Heading("Table", sub = "${many(body.size, "row")} · ${many(header.size, "column")}", modifier = morph(ctx.spec)) }
         items(body.size) { r ->
             val row = body[r]
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).padding(horizontal = 11.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -615,7 +615,7 @@ fun CodeBlock(code: String, lang: String = "", modifier: Modifier = Modifier, ma
     // Paths and URLs in code and command output open like any other link; the rest of the block opens it full size.
     val styled = remember(shown, lang, syntax, links) {
         if (lang == "math") AnnotatedString(shown)
-        else (if (lang == "参数") AnnotatedString(shown) else highlightCode(shown, lang, syntax)).withLinks(linkColor, links)
+        else (if (lang == "Arguments") AnnotatedString(shown) else highlightCode(shown, lang, syntax)).withLinks(linkColor, links)
     }
     val shape = when (piece) {
         1 -> RoundedCornerShape(10.dp, 10.dp, 0.dp, 0.dp)
@@ -667,7 +667,7 @@ private fun CodeBody(args: CodeArgs) {
             Text(styled, style = T.t.mono.copy(fontSize = size.sp, lineHeight = (size * 1.35f).sp), color = T.c.text, softWrap = false)
         }
         TopFade()
-        Text("拖动平移 · 转表圈调字号", style = T.t.tiny, color = T.c.faint, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+        Text("Drag to pan · turn the bezel for text size", style = T.t.tiny, color = T.c.faint, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
     }
 }
 

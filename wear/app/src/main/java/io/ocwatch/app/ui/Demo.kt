@@ -51,16 +51,16 @@ private fun DemoFiles(dir: String, media: Boolean) {
     val sound = "file://$dir/note.mp3"
     val user = remember(dir) {
         jsonOf(
-            "text" to "这几个文件在手表上看看",
+            "text" to "Have a look at these files on the watch",
             "files" to listOf(
                 mapOf("name" to "shot.png", "mime" to "image/png", "source" to mapOf("type" to "uri", "uri" to shot)),
-                mapOf("name" to "说明.pdf", "mime" to "application/pdf", "size" to 184320),
+                mapOf("name" to "notes.pdf", "mime" to "application/pdf", "size" to 184320),
             ),
         )
     }
     ListScreen { ctx ->
         if (media) {
-            item(key = "say") { Markdown("好的，录屏和语音在这里：", reading(ctx).padding(horizontal = 4.dp)) }
+            item(key = "say") { Markdown("Here are the recording and the voice note:", reading(ctx).padding(horizontal = 4.dp)) }
             item(key = "film") { Column(morph(ctx.spec)) { AttachmentView(messageFile(filePart(film, "video/mp4", "demo.mp4")), large = true) } }
             item(key = "sound") { Column(morph(ctx.spec)) { AttachmentView(messageFile(filePart(sound, "audio/mpeg", "note.mp3")), large = true) } }
             item(key = "long") { Column(morph(ctx.spec)) { AttachmentView(messageFile(filePart("file://$dir/long.mp4", "video/mp4", "long.mp4")), large = true) } }
@@ -72,7 +72,7 @@ private fun DemoFiles(dir: String, media: Boolean) {
                     Modifier.widthIn(max = 168.dp).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp))
                         .background(T.c.accentDim.copy(alpha = 0.7f)).padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
-                    Text("这几个文件在手表上看看", style = T.t.body, color = T.c.text)
+                    Text("Have a look at these files on the watch", style = T.t.body, color = T.c.text)
                     for (a in attachmentsOf(user)) AttachmentView(a, Modifier.padding(top = 4.dp))
                 }
             }
@@ -99,7 +99,7 @@ private fun DemoTool(dir: String) {
         }
     }
     ListScreen { ctx ->
-        item(key = "say") { Markdown("读了这几个文件：", reading(ctx).padding(horizontal = 4.dp)) }
+        item(key = "say") { Markdown("Read these files:", reading(ctx).padding(horizontal = 4.dp)) }
         item(key = "tool") { Column(morph(ctx.spec)) { ToolLine(part) {} } }
     }
 }
@@ -114,25 +114,25 @@ private fun DemoCard() {
             status = "completed"
             done = true
             input = jsonOf(
-                "recap" to "网关的媒体接口加好了，测试都过了。还没有在真手表上装。",
-                "ask" to "现在要装到手表上吗？",
+                "recap" to "The gateway's media routes are in and the tests pass. Not installed on the real watch yet.",
+                "ask" to "Install it on the watch now?",
                 "options" to listOf(
-                    mapOf("label" to "装上去", "message" to "把这个版本装到手表上"),
-                    mapOf("label" to "先看截图", "message" to "先把截图发给我看看"),
-                    mapOf("label" to "先不装"),
+                    mapOf("label" to "Install it", "message" to "Put this build on the watch"),
+                    mapOf("label" to "Screenshots first", "message" to "Send me the screenshots first"),
+                    mapOf("label" to "Not now"),
                 ),
             )
         }
     }
     val msg = remember {
         Msg("msg_demo", jsonOf("id" to "msg_demo", "type" to "assistant")).also {
-            it.parts.add(Part("text").apply { text = "网关的媒体接口加好了。"; done = true })
+            it.parts.add(Part("text").apply { text = "The gateway's media routes are in."; done = true })
             it.parts.add(part)
         }
     }
     remember { t.items.add(msg); 0 }
     ListScreen { ctx ->
-        item(key = "say") { Markdown("网关的媒体接口加好了。", reading(ctx).padding(horizontal = 4.dp)) }
+        item(key = "say") { Markdown("The gateway's media routes are in.", reading(ctx).padding(horizontal = 4.dp)) }
         item(key = "card") { Column(morph(ctx.spec)) { NextStepRow(t, msg, part) } }
         item(key = "answered") {
             val answered = remember { Transcript("ses_demo2") }

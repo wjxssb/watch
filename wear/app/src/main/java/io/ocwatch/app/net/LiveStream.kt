@@ -298,7 +298,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                         if (made != null && alive && audioOn && !closed) audio.also { audio = made } else null.also { made?.release() }
                     }
                     old?.release()
-                    main.post { audioError = if (made != null) null else "声音放不出来：${sink.exceptionOrNull()?.message}" }
+                    main.post { audioError = if (made != null) null else "No sound: ${sink.exceptionOrNull()?.message}" }
                 }
                 else -> main.post { if (!closed && alive) onText(m) }
             }
@@ -325,7 +325,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             // Ended on purpose by the PC (the window closed, another screen took over, the watch was unpaired): not
             // again. Anything else, a plain close included, is an interruption (the watch's own closes never get here:
             // their listener is no longer alive).
-            if (gone || code == 4000 || code == 4004 || code == 4401) { if (!gone) videoError = videoError ?: "实时画面已结束"; return@post }
+            if (gone || code == 4000 || code == 4004 || code == 4401) { if (!gone) videoError = videoError ?: "The live picture ended"; return@post }
             scheduleReconnect()
         }.let { }
 
@@ -334,7 +334,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             alive = false
             current = null; ws = null; connected = false; described = false; window = 0L
             // An old gateway has no live windows: still pictures, as before.
-            if (response?.code == 404 || response?.code == 400) { videoError = "电脑端不支持实时画面"; return@post }
+            if (response?.code == 404 || response?.code == 400) { videoError = "The PC cannot send a live picture"; return@post }
             scheduleReconnect()
         }.let { }
     }
@@ -346,7 +346,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                 windowW = size.getOrNull(0).long.toInt(); windowH = size.getOrNull(1).long.toInt()
                 title = m["title"].text; url = m["url"].text; program = m["program"].text; window = m["window"].long; described = true
             }
-            "error" -> if (m["what"].text == "audio") audioError = m["error"].text.ifEmpty { "没有声音" } else videoTrouble(m["error"].text.ifEmpty { "实时画面出错" })
+            "error" -> if (m["what"].text == "audio") audioError = m["error"].text.ifEmpty { "No sound" } else videoTrouble(m["error"].text.ifEmpty { "The live picture failed" })
             "gone" -> { gone = true; close() }
         }
     }
@@ -389,7 +389,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             if (queue.size > 90) {
                 // The decoder fell far behind: start over from a fresh key frame.
                 queue.clear(); stopCodec()
-                main.post { videoTrouble("解码跟不上") }
+                main.post { videoTrouble("Decoding cannot keep up") }
                 return@post
             }
             queue.addLast(data to SystemClock.elapsedRealtimeNanos() / 1000)
@@ -417,7 +417,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                     override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
                         if (mc !== codec) return
                         stopCodec(release = true)
-                        main.post { videoTrouble("画面解码出错") }
+                        main.post { videoTrouble("Picture decoding failed") }
                     }
                     override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) {}
                 }, h)
@@ -427,7 +427,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                 true
             } catch (e: Exception) {
                 stopCodec(release = true)
-                main.post { if (!closed) videoError = "解码器打不开：${e.message ?: e.javaClass.simpleName}" }
+                main.post { if (!closed) videoError = "No decoder: ${e.message ?: e.javaClass.simpleName}" }
                 false
             }
         }
@@ -551,7 +551,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                         mc.releaseOutputBuffer(index, false)
                     } catch (_: Exception) {}
                 }
-                override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) { main.post { if (!closed) audioError = "声音解码出错" } }
+                override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) { main.post { if (!closed) audioError = "Sound decoding failed" } }
                 override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) {}
             }, h)
             codec.configure(f, null, null, 0)

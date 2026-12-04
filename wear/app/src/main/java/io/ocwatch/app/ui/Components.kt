@@ -607,6 +607,9 @@ fun ToastHost(message: String?, onDone: () -> Unit) {
     }
 }
 
+/** "1 window", "3 windows": a count and the thing counted, in the only two shapes English has. */
+fun many(n: Int, one: String, more: String = one + "s"): String = "$n ${if (n == 1) one else more}"
+
 // ---------------------------------------------------------------- text input
 
 /**
@@ -652,11 +655,11 @@ fun relativeTime(ms: Long, now: Long = System.currentTimeMillis()): String {
     if (ms <= 0) return ""
     val s = (now - ms) / 1000
     return when {
-        s < 60 -> "刚刚"
-        s < 3600 -> "${s / 60} 分钟前"
-        s < 86400 -> "${s / 3600} 小时前"
-        s < 86400 * 30 -> "${s / 86400} 天前"
-        else -> java.text.SimpleDateFormat("M月d日", java.util.Locale.CHINA).format(java.util.Date(ms))
+        s < 60 -> "just now"
+        s < 3600 -> "${s / 60} min ago"
+        s < 86400 -> "${s / 3600} h ago"
+        s < 86400 * 30 -> "${s / 86400} d ago"
+        else -> java.text.SimpleDateFormat("MMM d", java.util.Locale.ENGLISH).format(java.util.Date(ms))
     }
 }
 

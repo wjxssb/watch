@@ -296,7 +296,7 @@ private fun Main(app: App) {
         AskCapsule(askToolbar, sourceOf = { controller.currentBackStackEntry?.id }) { q ->
             val draft = AskState.gather(store.lastSessionId, app.ui.directory)
             // The same words quoted again are recorded once.
-            store.toast(if (draft.draft.addQuote(q)) "已引用" else "已引用过")
+            store.toast(if (draft.draft.addQuote(q)) "Quoted" else "Already quoted")
         }
         GatheredCapsule { draft ->
             draft.prompted = draft.draft.text.isNotEmpty()
@@ -375,7 +375,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "goal" to { k -> GoalScreen(LocalNav.current.arg<String>(k) ?: "") },
     "terminal" to { k ->
         val nav = LocalNav.current
-        (nav.arg<TermArgs>(k) ?: nav.arg<String>(k)?.let { TermArgs(it, "终端") })?.let { TerminalScreen(it) }
+        (nav.arg<TermArgs>(k) ?: nav.arg<String>(k)?.let { TermArgs(it, "Terminals") })?.let { TerminalScreen(it) }
     },
     "computer" to { _ -> ComputerScreen() },
     "hub" to { _ -> HubScreen() },

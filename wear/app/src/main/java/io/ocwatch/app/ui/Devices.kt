@@ -47,10 +47,10 @@ import androidx.wear.compose.material3.Text
 
 /** What a Bluetooth input device is for: a controller plays games, a keyboard or a mouse works the desktop and the apps. */
 enum class InputKind(val label: String, val use: String) {
-    Pad("手柄", "只用于游戏"),
-    Keyboard("键盘", "用于桌面和所有应用"),
-    Mouse("鼠标", "用于桌面和所有应用"),
-    KeyboardMouse("键盘鼠标", "用于桌面和所有应用"),
+    Pad("Controller", "Games only"),
+    Keyboard("Keyboard", "The desktop and every app"),
+    Mouse("Mouse", "The desktop and every app"),
+    KeyboardMouse("Keyboard and mouse", "The desktop and every app"),
 }
 
 private fun InputKind.icon(): ImageVector = when (this) {
@@ -564,15 +564,15 @@ fun DevicesScreen() {
             }
         }
         when {
-            adapter == null -> item { Note("没有蓝牙", morph(lc.spec)) }
+            adapter == null -> item { Note("No Bluetooth", morph(lc.spec)) }
             !allowed -> item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    RoundAction(Ic.Bluetooth, size = 46.dp, container = T.c.accent, tint = T.c.onAccent, description = "允许使用蓝牙") { ask.launch(BT_PERMISSIONS) }
+                    RoundAction(Ic.Bluetooth, size = 46.dp, container = T.c.accent, tint = T.c.onAccent, description = "Allow Bluetooth") { ask.launch(BT_PERMISSIONS) }
                 }
             }
             adapter.isEnabled != true -> item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    RoundAction(Ic.Power, size = 46.dp, container = T.c.accent, tint = T.c.onAccent, description = "打开蓝牙") { enable.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
+                    RoundAction(Ic.Power, size = 46.dp, container = T.c.accent, tint = T.c.onAccent, description = "Turn Bluetooth on") { enable.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
                 }
             }
             else -> {
@@ -589,7 +589,7 @@ fun DevicesScreen() {
                     val connected = connectedNow(d, hid, live, adapter)
                     Item(d.name ?: kind.label, icon = kind.icon(), tint = if (connected) T.c.green else T.c.faint,
                         titleColor = if (connected) T.c.text else T.c.muted,
-                        modifier = morph(lc.spec).semantics { stateDescription = if (connected) "已连接" else "未连接" }) {
+                        modifier = morph(lc.spec).semantics { stateDescription = if (connected) "Connected" else "Not connected" }) {
                         nav.go("device", d.address)
                     }
                 }
@@ -598,7 +598,7 @@ fun DevicesScreen() {
                 // Nearby (in pairing mode): a radar line, the dots while it looks.
                 item(key = "s-near") {
                     Row(morph(lc.spec).fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        androidx.wear.compose.material3.Icon(Ic.Search, "附近", Modifier.size(14.dp), tint = T.c.faint)
+                        androidx.wear.compose.material3.Icon(Ic.Search, "Nearby", Modifier.size(14.dp), tint = T.c.faint)
                         if (scanning) { androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp)); Dots(color = T.c.faint) }
                     }
                 }
@@ -606,16 +606,16 @@ fun DevicesScreen() {
                 item(key = "n-" + d.address) {
                     val busy = pairing?.device?.address == d.address
                     Item(d.name ?: d.address, icon = kind?.icon() ?: Ic.Bluetooth, tint = if (kind != null) T.c.accent else T.c.muted,
-                        trailingIcon = Ic.Plus, modifier = morph(lc.spec).semantics { stateDescription = if (busy) "配对中" else "点一下配对" }) {
+                        trailingIcon = Ic.Plus, modifier = morph(lc.spec).semantics { stateDescription = if (busy) "Pairing" else "Tap to pair" }) {
                         if (pairing != null) return@Item
                         lateinit var p: Pairing
                         p = Pairing(ctx, adapter, d) { ok ->
                             if (pairing === p) pairing = null
                             passkey = null
-                            if (ok == true) { Haptics.done(ctx); store.toast("已配对") }
-                            else if (ok == null) store.toast("看看它是否已配对")
-                            else if (p.aborting) store.toast("已取消")
-                            else store.toast("没配上，再试一次")
+                            if (ok == true) { Haptics.done(ctx); store.toast("Paired") }
+                            else if (ok == null) store.toast("See whether it is paired")
+                            else if (p.aborting) store.toast("Cancelled")
+                            else store.toast("Did not pair; try again")
                         }
                         pairing = p
                         // Remembered from the start: whenever it ends up paired (even after an unconfirmed end), it stays listed.
@@ -631,14 +631,14 @@ fun DevicesScreen() {
                     Row(morph(lc.spec).fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         androidx.wear.compose.material3.Icon(Ic.Gamepad, null, Modifier.size(20.dp), tint = T.c.muted)
                         androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
-                        androidx.wear.compose.material3.Icon(Ic.Bluetooth, "长按配对键，直到灯快闪", Modifier.size(16.dp), tint = T.c.accent)
+                        androidx.wear.compose.material3.Icon(Ic.Bluetooth, "Hold its pairing key until the light blinks fast", Modifier.size(16.dp), tint = T.c.accent)
                         androidx.compose.foundation.layout.Spacer(Modifier.size(4.dp))
                         Dots(color = T.c.accent)
                     }
                 }
                 if (!scanning && pairing == null) item(key = "again") {
                     Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                        RoundAction(Ic.Refresh, description = "再找一次") { found.clear(); runCatching { adapter.startDiscovery() } }
+                        RoundAction(Ic.Refresh, description = "Look again") { found.clear(); runCatching { adapter.startDiscovery() } }
                     }
                 }
             }
@@ -660,17 +660,17 @@ fun DevicesScreen() {
                     Text(pk.first, style = T.t.title.copy(fontSize = androidx.compose.ui.unit.TextUnit(28f, androidx.compose.ui.unit.TextUnitType.Sp),
                         letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp)), color = T.c.accent)
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        androidx.wear.compose.material3.Icon(if (pk.second) Ic.Keyboard else Ic.Check, if (pk.second) "在键盘上输入" else "两边数字一样就确认", Modifier.size(16.dp), tint = T.c.muted)
+                        androidx.wear.compose.material3.Icon(if (pk.second) Ic.Keyboard else Ic.Check, if (pk.second) "Type it on the keyboard" else "Confirm when both numbers match", Modifier.size(16.dp), tint = T.c.muted)
                         if (pk.second) {
                             androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
-                            androidx.wear.compose.material3.Icon(Ic.Enter, "再按回车", Modifier.size(16.dp), tint = T.c.muted)
+                            androidx.wear.compose.material3.Icon(Ic.Enter, "then press enter", Modifier.size(16.dp), tint = T.c.muted)
                         }
                     }
                 } else {
                     // Working: the dots; a controller is reminded of its pairing mode by its icon and a blinking Bluetooth mark.
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         if (k == InputKind.Pad) {
-                            androidx.wear.compose.material3.Icon(Ic.Bluetooth, "手柄要在配对模式：配对键按住到灯快闪", Modifier.size(16.dp), tint = T.c.accent)
+                            androidx.wear.compose.material3.Icon(Ic.Bluetooth, "The controller must be pairing: hold its key until the light blinks fast", Modifier.size(16.dp), tint = T.c.accent)
                             androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
                         }
                         Dots()
@@ -678,8 +678,8 @@ fun DevicesScreen() {
                 }
                 androidx.compose.foundation.layout.Spacer(Modifier.size(10.dp))
                 if (p.aborting) Dots(color = T.c.muted)
-                else RoundAction(Ic.Close, description = "取消") {
-                    if (!p.abort()) store.toast("在系统对话框里取消")
+                else RoundAction(Ic.Close, description = "Cancel") {
+                    if (!p.abort()) store.toast("Cancel it in the system dialog")
                     tick++                                  // the panel says it is being cancelled until the end comes
                 }
             }
@@ -748,11 +748,11 @@ fun DeviceScreen(address: String) {
         r = Reconnect(ctx, adapter, d) { how ->
             if (joining === r) joining = null
             when (how) {
-                Joined.Connected -> { Haptics.done(ctx); store.toast("已连接") }
-                Joined.NotOn -> { notFound = true; store.toast(if (kind == InputKind.Pad) "没找到手柄" else "没找到它") }
-                Joined.Dropped -> { dropped = true; store.toast("连上又断了") }
-                Joined.Refused -> { refused = true; store.toast("要重新配对") }
-                Joined.NoWay -> store.toast("按一下它的键")
+                Joined.Connected -> { Haptics.done(ctx); store.toast("Connected") }
+                Joined.NotOn -> { notFound = true; store.toast(if (kind == InputKind.Pad) "No controller found" else "Not found") }
+                Joined.Dropped -> { dropped = true; store.toast("It connected and dropped") }
+                Joined.Refused -> { refused = true; store.toast("Pair it again") }
+                Joined.NoWay -> store.toast("Press one of its keys")
             }
         }
         joining = r
@@ -765,9 +765,9 @@ fun DeviceScreen(address: String) {
     ListScreen { lc ->
         item {
             androidx.compose.foundation.layout.Column(morph(lc.spec).fillMaxWidth().padding(top = 4.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                DeviceBadge(kind?.icon() ?: Ic.Bluetooth, connected = connected, busy = busy, what = kind?.label ?: "设备")
+                DeviceBadge(kind?.icon() ?: Ic.Bluetooth, connected = connected, busy = busy, what = kind?.label ?: "Devices")
                 androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
-                Text(d.name ?: kind?.label ?: "设备", style = T.t.title, color = T.c.text, maxLines = 1, textAlign = TextAlign.Center,
+                Text(d.name ?: kind?.label ?: "Devices", style = T.t.title, color = T.c.text, maxLines = 1, textAlign = TextAlign.Center,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 24.dp))
             }
         }
@@ -780,34 +780,34 @@ fun DeviceScreen(address: String) {
                     // 连接: the bond it has, inside the app. While it runs the button is the waiting dots.
                     if (busy) androidx.compose.foundation.layout.Box(Modifier.size(46.dp).clip(androidx.compose.foundation.shape.CircleShape).background(T.c.surfaceHi),
                         contentAlignment = androidx.compose.ui.Alignment.Center) { Dots() }
-                    else RoundAction(Ic.Link, size = 46.dp, container = T.c.accent, tint = T.c.onAccent, description = "连接") { join() }
+                    else RoundAction(Ic.Link, size = 46.dp, container = T.c.accent, tint = T.c.onAccent, description = "Connect") { join() }
                     // Not found, or no longer taken: pair it again (the old bond goes; 附近 then pairs it as the first time).
                     // Two taps (↻, then a red ✓): it removes the bond, and "not found" may only mean the device is off.
                     if (!busy && (refused || notFound)) RoundAction(if (repairSure) Ic.Check else Ic.Refresh,
                         container = if (repairSure) T.c.red.copy(alpha = 0.9f) else T.c.surfaceHi, tint = if (repairSure) T.c.bg else T.c.text,
-                        description = if (repairSure) "确定重新配对（会删掉现在的配对）" else "重新配对") {
+                        description = if (repairSure) "Pair again (the current pairing goes)" else "Pair again") {
                         if (!repairSure) armed = "repair"
                         else {
                             armed = null
-                            if (forgetDevice(d)) store.toast("长按配对键 → 附近")
-                            else systemSettings("在蓝牙设置里取消配对")
+                            if (forgetDevice(d)) store.toast("Hold the pairing key → Nearby")
+                            else systemSettings("Unpair it in Bluetooth settings")
                         }
                     }
                     // Linked but not taken as an input device: only the system's settings can allow it (offered, never opened by itself).
-                    if (!busy && dropped) RoundAction(Ic.Sliders, description = "系统蓝牙设置") { systemSettings("打开它的「输入设备」") }
+                    if (!busy && dropped) RoundAction(Ic.Sliders, description = "Bluetooth settings") { systemSettings("Open its \"input device\"") }
                 } else {
-                    RoundAction(Ic.Close, description = "断开") {
+                    RoundAction(Ic.Close, description = "Disconnect") {
                         disconnectDevice(ctx, adapter, d) { ok ->
-                            Handler(Looper.getMainLooper()).post { if (ok) store.toast("已断开") else systemSettings("在蓝牙设置里断开") }
+                            Handler(Looper.getMainLooper()).post { if (ok) store.toast("Disconnected") else systemSettings("Disconnect it in Bluetooth settings") }
                         }
                     }
                 }
                 // Unpair: the bin, then a red check to be sure.
                 RoundAction(if (sure) Ic.Check else Ic.Trash, container = T.c.red.copy(alpha = if (sure) 0.9f else 0.16f),
-                    tint = if (sure) T.c.bg else T.c.red, description = if (sure) "确定取消配对" else "取消配对") {
+                    tint = if (sure) T.c.bg else T.c.red, description = if (sure) "Unpair it" else "Unpair") {
                     if (!sure) armed = "unpair"
                     else {
-                        if (forgetDevice(d)) { Haptics.done(ctx); store.toast("已取消配对") } else systemSettings("在蓝牙设置里取消配对")
+                        if (forgetDevice(d)) { Haptics.done(ctx); store.toast("Unpaired") } else systemSettings("Unpair it in Bluetooth settings")
                         armed = null
                     }
                 }
@@ -819,12 +819,12 @@ fun DeviceScreen(address: String) {
             Row(morph(lc.spec).fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 androidx.wear.compose.material3.Icon(Ic.Gamepad, null, Modifier.size(16.dp), tint = T.c.muted)
                 androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
-                androidx.wear.compose.material3.Icon(Ic.Power, "按一下手柄的 Xbox 键", Modifier.size(16.dp), tint = T.c.accent)
+                androidx.wear.compose.material3.Icon(Ic.Power, "Press the controller's Xbox key", Modifier.size(16.dp), tint = T.c.accent)
             }
         }
     }
     val a = armed
-    if (a != null) Text(if (a == "repair") "再点 ✓：删掉配对，重新配" else "再点 ✓：取消配对", style = T.t.small, color = T.c.text, textAlign = TextAlign.Center,
+    if (a != null) Text(if (a == "repair") "✓ again: drop the pairing and pair anew" else "✓ again: unpair", style = T.t.small, color = T.c.text, textAlign = TextAlign.Center,
         modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter).padding(bottom = 22.dp, start = 30.dp, end = 30.dp)
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(T.c.red.copy(alpha = 0.92f)).padding(horizontal = 10.dp, vertical = 5.dp))
   }
@@ -842,7 +842,7 @@ private fun DeviceBadge(icon: ImageVector, connected: Boolean, busy: Boolean, wh
     val ringColor = if (connected) T.c.green else if (busy) T.c.accent else T.c.faint
     val iconTint = if (connected) T.c.green else if (busy) T.c.accent else T.c.muted
     // TalkBack hears what the ring shows.
-    val state = if (connected) "已连接" else if (busy) "正在连接" else "未连接"
+    val state = if (connected) "Connected" else if (busy) "Connecting" else "Not connected"
     androidx.compose.foundation.layout.Box(Modifier.size(64.dp).semantics(mergeDescendants = true) { contentDescription = what; stateDescription = state },
         contentAlignment = androidx.compose.ui.Alignment.Center) {
         androidx.compose.foundation.Canvas(Modifier.size(64.dp)) {

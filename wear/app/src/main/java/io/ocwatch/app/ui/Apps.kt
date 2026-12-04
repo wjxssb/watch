@@ -62,8 +62,8 @@ import kotlinx.serialization.json.buildJsonObject
 
 /** Stream quality the watch asks Sunshine for (the PC keeps its own resolution and scales on its GPU). */
 enum class GameQuality(val label: String, val width: Int, val height: Int, val kbps: Int, val fps: Int = 60) {
-    Smooth("流畅", 640, 360, 3500),
-    Sharp("清晰", 960, 540, 6000),
+    Smooth("Smooth", 640, 360, 3500),
+    Sharp("Sharp", 960, 540, 6000),
     // The user, 2026-11-30: GTA V and Forza at 1920x1080, to see the details (the desktop already streams at that size).
     // 8 Mbps (about 5.8 Mbps of HEVC video): at 15 Mbps (11 Mbps of video, five times 流畅's) the watch showed 网络不稳:
     // its Wi-Fi links at 72 Mbps and every packet is decrypted by the app's own Tailscale node on the watch's CPU.
@@ -124,7 +124,7 @@ object GameHub {
             var s = store.api.get("/watch/game").obj
             if (s["sunshine"].text == "missing") { games = emptyList(); state = ""; return@withLock }
             if (s["sunshine"].text != "running") {
-                state = "正在启动 Sunshine…"
+                state = "Starting Sunshine…"
                 store.api.post("/watch/game/start")
                 kotlinx.coroutines.delay(2500)
                 s = store.api.get("/watch/game").obj
@@ -139,7 +139,7 @@ object GameHub {
             // Sunshine is on the PC the watch already talks to: the same address, through the tailnet relay.
             client.connect(app.ui.targetHost, plain = app.ui.mode == "direct")?.let { state = it; return@withLock }
             if (client.pairState() != PairingManager.PairState.PAIRED) {
-                state = "配对中…"
+                state = "Pairing…"
                 // A half-way attempt left in Sunshine would refuse this one: cleared first (the gateway cannot when
                 // Sunshine's login is the user's own, then the PC's Sunshine page has to cancel it).
                 val cleared = runCatching { store.api.delete("/watch/game/pin") }.isSuccess
@@ -155,7 +155,7 @@ object GameHub {
                     null
                 }
                 if (r != PairingManager.PairState.PAIRED) {
-                    state = if (cleared) "配对没有成功" else "配对没有成功：在电脑的 Sunshine 网页里取消旧的配对请求"
+                    state = if (cleared) "Pairing did not work" else "Pairing did not work: cancel the old request on the PC's Sunshine page"
                     return@withLock
                 }
             }
@@ -266,16 +266,16 @@ fun AppsScreen(sessionId: String) {
     // Where the switch running now goes, when known (asked here and started, not queued; or a hand-back with nothing
     // queued after it); otherwise only that it is switching.
     fun gpuGoing(): String = when {
-        goingTo == "game" -> "正在把显卡给游戏，稍等"
-        goingTo == "model" -> "正在切回本地模型，稍等"
-        else -> "显卡正在切换，稍等"
+        goingTo == "game" -> "Giving the graphics card to the game, a moment"
+        goingTo == "model" -> "Going back to the local model, a moment"
+        else -> "The graphics card is changing hands, a moment"
     }
     // The words for what a second tap would do now.
     fun gpuSays(to: String): String = when {
-        GameHub.handback && GameHub.gpu == "game" -> " 再点一次 · 留在游戏（不切回本地模型）"
-        GameHub.wantGames && GameHub.gpu == "model" -> " 再点一次 · 留在本地模型（不给游戏）"
-        to == "model" -> " 再点一次 · 切回本地模型（Steam、Nexus 会关）"
-        else -> " 再点一次 · 显卡给游戏（本地模型会停）"
+        GameHub.handback && GameHub.gpu == "game" -> " Tap again · stay in the game (no local model)"
+        GameHub.wantGames && GameHub.gpu == "model" -> " Tap again · stay on the local model (not the game)"
+        to == "model" -> " Tap again · back to the local model (Steam and Nexus close)"
+        else -> " Tap again · card to the game (the local model stops)"
     }
     fun gpuTarget(): String = when {
         GameHub.wantGames && GameHub.gpu == "model" -> "model"       // games waiting: call it off, stay with the models
@@ -299,7 +299,7 @@ fun AppsScreen(sessionId: String) {
         scope.launch {
             val key = GameHub.gpuSnap(app)
             if (gen != tapGen) return@launch
-            if (key == null) { store.toast("电脑没有回答显卡的状态，稍后再试"); return@launch }
+            if (key == null) { store.toast("The PC did not say where the card is; try again shortly"); return@launch }
             if (gpuBusy()) { store.toast(gpuGoing()); return@launch }
             if (!second) {
                 // The first tap: what the second would do is shown and held, with the snapshot it was read on.
@@ -308,7 +308,7 @@ fun AppsScreen(sessionId: String) {
                 return@launch
             }
             // The second tap: only on the very snapshot the first was shown on.
-            if (key != armedKey) { store.toast("显卡的状态刚变了：再看一眼"); return@launch }
+            if (key != armedKey) { store.toast("The card just changed hands: look again"); return@launch }
             val to = armedTo
             val owed = GameHub.handback && GameHub.gpu == "game"
             gpuLoops++
@@ -316,11 +316,11 @@ fun AppsScreen(sessionId: String) {
                 val r = app.store.api.post("/watch/game/mode", buildJsonObject { put("mode", JsonPrimitive(to)) }).obj
                 if (!r["queued"].bool) goingTo = to
                 store.toast(when {
-                    r["queued"].bool -> r["message"].text.takeIf { it.isNotEmpty() }?.let { "$it：之后切回本地模型" }
-                        ?: if (to == "model") "切换完后切回本地模型" else "切换完后显卡留给游戏"
-                    to == "model" -> "正在切回本地模型（1–3 分钟）"
-                    owed -> "显卡留给游戏"
-                    else -> "正在把显卡给游戏"
+                    r["queued"].bool -> r["message"].text.takeIf { it.isNotEmpty() }?.let { "$it: back to the local model afterwards" }
+                        ?: if (to == "model") "Back to the local model once it is done" else "The card stays with the game once it is done"
+                    to == "model" -> "Going back to the local model (1–3 minutes)"
+                    owed -> "The card stays with the game"
+                    else -> "Giving the card to the game"
                 })
                 // Followed until the PC says it is done (5 minutes at most: then the chip shows what the PC says).
                 var reached = false
@@ -330,9 +330,9 @@ fun AppsScreen(sessionId: String) {
                 }
                 // Not there after 3 minutes: said, never left looking as if it were still on its way.
                 if (reached && to == "game") GameHub.handback = false
-                if (!reached) store.toast(if (to == "model") "还没切回本地模型：Steam 或 Nexus 可能还开着" else "显卡还没给游戏")
+                if (!reached) store.toast(if (to == "model") "Not back on the local model: Steam or Nexus may still be open" else "The card is not with the game yet")
             } catch (e: io.ocwatch.app.net.ApiException) {
-                store.toast(e.message ?: "现在不能切换")
+                store.toast(e.message ?: "It cannot change hands now")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -347,7 +347,7 @@ fun AppsScreen(sessionId: String) {
     androidx.compose.runtime.DisposableEffect(Unit) { io.ocwatch.app.game.GameNet.useRelay(); onDispose { io.ocwatch.app.game.GameNet.dropRelay() } }
     LaunchedEffect(Unit) { GameHub.load(app) }
 
-    Loaded("apps", "应用", load = { desktopApps(app) }) { all, _ ->
+    Loaded("apps", "Apps", load = { desktopApps(app) }) { all, _ ->
         val games = GameHub.games.filter { pins.pinned(gameKey(it), it.appName) }
         val apps = all.filter { (a, _, _) -> !shadowed(a, GameHub.games) && pins.pinned(appKey(a), a["name"].text) }
             .sortedWith(compareBy({ !it.third }, { it.first["name"].text.lowercase() }))
@@ -360,7 +360,7 @@ fun AppsScreen(sessionId: String) {
         fun tapGame(g: NvApp) {
             if (launching?.isActive == true) return
             // One game at a time: one playing on the watch comes back to the front; another one is refused.
-            GameActivity.playingNow()?.let { (id, name) -> if (id != g.appId) { store.toast("正在玩 $name：先退出它，再开 ${g.appName}"); return } }
+            GameActivity.playingNow()?.let { (id, name) -> if (id != g.appId) { store.toast("$name is being played: leave it first, then open ${g.appName}"); return } }
             val takesGpu = GameHub.gpuApps?.contains(g.appName) ?: true
             launching = scope.launch {
                 // What the PC's Sunshine runs right now. A different game still open there (left from an earlier
@@ -369,9 +369,9 @@ fun AppsScreen(sessionId: String) {
                 // The relay to the PC up right now (idempotent): the list's own setup may still be on its way, or a game
                 // screen that closed took the last hold on it (a tap then found nothing listening: "Sunshine 没有回答").
                 val relayErr = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { io.ocwatch.app.game.GameNet.relay(app.ui.targetHost, app.ui.mode == "direct") }
-                if (relayErr.isNotEmpty()) { store.toast("连不上电脑（$relayErr）"); armed = null; return@launch }
+                if (relayErr.isNotEmpty()) { store.toast("No way through to the PC ($relayErr)"); armed = null; return@launch }
                 val running = GameClient(app).runningApp()
-                if (running == null) { store.toast("电脑上的 Sunshine 没有回答，稍后再试"); armed = null; return@launch }
+                if (running == null) { store.toast("Sunshine on the PC did not answer; try again shortly"); armed = null; return@launch }
                 val other = GameHub.games.firstOrNull { it.appId == running }
                 // Sunshine may still hold the session of a game that is gone (closed on the PC): that one gives way.
                 // Only a game really running there, or still starting, holds the PC.
@@ -381,7 +381,7 @@ fun AppsScreen(sessionId: String) {
                 val gameUp = pc == null || pc["game"].text.isNotEmpty() || pc["launching"].text.isNotEmpty() ||
                     pc["preparing"].text.isNotEmpty() || pc["prepBusy"].bool || !pc["prepKnown"].bool
                 if (running != 0 && running != g.appId && gameUp && (other == null || (GameHub.gpuApps?.contains(other.appName) ?: true))) {
-                    store.toast("电脑上还开着 ${other?.appName ?: "一个游戏"}：点它继续玩，或在电脑上关掉它再开 ${g.appName}")
+                    store.toast("Still open on the PC: ${other?.appName ?: "a game"}. Tap it to carry on, or close it on the PC and open ${g.appName}")
                     armed = null
                     return@launch
                 }
@@ -396,13 +396,13 @@ fun AppsScreen(sessionId: String) {
                 if (running != 0 && gone && !(running == g.appId && !takesGpu)) {
                     val ended = GameClient(app).quit(io.ocwatch.app.game.GameNet.LOOPBACK)
                     if (ended.isFailure || GameClient(app).runningApp() != 0) {
-                        store.toast("电脑上留着的旧会话没能结束，稍后再试"); armed = null; return@launch
+                        store.toast("The old session on the PC would not end; try again shortly"); armed = null; return@launch
                     }
                 }
                 if (!takesGpu) { armed = null; startDesktop(g); return@launch }
                 // A game: the record's step number right before its launch, from the record's own quick answer (twice at
                 // most); without it the loading screen could not tell this launch's refusal, so nothing starts.
-                base = GameHub.stateNow(store) ?: run { store.toast("电脑没有回答，稍后再试"); armed = null; return@launch }
+                base = GameHub.stateNow(store) ?: run { store.toast("No answer from the PC; try again shortly"); armed = null; return@launch }
                 // A game that takes the NVIDIA cards starts without asking only when the PC says, right now, that they
                 // are already given to games; otherwise a second tap, which tells the PC (its launch script refuses
                 // without it: the local models never stop unasked). Tied to this screen: leaving cancels it.
@@ -415,7 +415,7 @@ fun AppsScreen(sessionId: String) {
         }
 
         ListScreen { lc ->
-            item(key = "title") { Heading("应用", modifier = morph(lc.spec)) }
+            item(key = "title") { Heading("Apps", modifier = morph(lc.spec)) }
             // The games' state as one small mark, not a sentence: moving dots while connecting or pairing, the PIN
             // when it has to be typed on the PC, a warning to tap (says why, and tries again) when it failed.
             // Always the same slot (empty when there is nothing to say): the list's anchor never jumps as it comes and goes.
@@ -424,7 +424,7 @@ fun AppsScreen(sessionId: String) {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                     // 手柄 · 键盘 · 鼠标: pair a controller (games) or a keyboard and mouse (the desktop, every app).
                     Box(Modifier.size(30.dp).clip(CircleShape).background(T.c.surface).focusRing(CircleShape).combinedClickable(onClick = { nav.go("devices", null) }), contentAlignment = Alignment.Center) {
-                        Icon(Ic.Bluetooth, "手柄、键盘、鼠标", Modifier.size(16.dp), tint = T.c.accent)
+                        Icon(Ic.Bluetooth, "Controller, keyboard, mouse", Modifier.size(16.dp), tint = T.c.accent)
                     }
                     // Where the NVIDIA cards are now: the local model (its mark) or games (a gamepad); moving dots while
                     // they change hands. Tap twice to switch.
@@ -437,10 +437,10 @@ fun AppsScreen(sessionId: String) {
                             val owed = GameHub.handback && GameHub.gpu == "game"
                             if (gpuBusy()) Dots(modifier = Modifier.size(18.dp, 5.dp))
                             // Owed: the models' mark in yellow (on its way back); two taps keep the cards with games instead.
-                            else if (owed) Icon(Ic.Model, "正在切回本地模型：点两下留在游戏", Modifier.size(16.dp), tint = T.c.yellow)
+                            else if (owed) Icon(Ic.Model, "Going back to the local model: tap twice to stay in the game", Modifier.size(16.dp), tint = T.c.yellow)
                             // Games waiting (asked during a switch): a gamepad in yellow; two taps stay with the models.
-                            else if (GameHub.wantGames && GameHub.gpu == "model") Icon(Ic.Gamepad, "正在把显卡给游戏：点两下留在本地模型", Modifier.size(16.dp), tint = T.c.yellow)
-                            else Icon(if (forGames) Ic.Gamepad else Ic.Model, if (forGames) "显卡给了游戏：点两下切回本地模型" else "显卡给了本地模型：点两下给游戏",
+                            else if (GameHub.wantGames && GameHub.gpu == "model") Icon(Ic.Gamepad, "Giving the card to the game: tap twice to stay on the local model", Modifier.size(16.dp), tint = T.c.yellow)
+                            else Icon(if (forGames) Ic.Gamepad else Ic.Model, if (forGames) "The card is with the game: tap twice to take it back" else "The card is with the local model: tap twice to give it to the game",
                                 Modifier.size(16.dp), tint = if (forGames) T.c.purple else T.c.green)
                         }
                     }
@@ -449,7 +449,7 @@ fun AppsScreen(sessionId: String) {
                         .combinedClickable(onClick = {
                             if (!GameHub.busy) { if (GameHub.state.isNotEmpty()) store.toast(GameHub.state); scope.launch { GameHub.load(app) } }
                         }).padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Ic.Gamepad, "游戏", Modifier.size(15.dp), tint = T.c.accent)
+                        Icon(Ic.Gamepad, "Games", Modifier.size(15.dp), tint = T.c.accent)
                         Spacer(Modifier.width(6.dp))
                         when {
                             GameHub.pin.isNotEmpty() -> Text("PIN " + GameHub.pin, style = T.t.small, color = T.c.text)
@@ -464,12 +464,12 @@ fun AppsScreen(sessionId: String) {
             val tiles: List<@Composable () -> Unit> = games.map { g ->
                 @Composable {
                     AppTile(name = g.appName, poster = GameHub.posters[g.appId], icon = null, badge = Ic.Gamepad, running = false, armed = armed == g.appId,
-                        onLongClick = { pins.set(gameKey(g), g.appName, false, allKeys(all)); store.toast("已移除，点 + 可加回") }) { tapGame(g) }
+                        onLongClick = { pins.set(gameKey(g), g.appName, false, allKeys(all)); store.toast("Removed; + puts it back") }) { tapGame(g) }
                 }
             } + apps.map { (a, icon, running) ->
                 @Composable {
                     AppTile(name = a["name"].text, poster = null, icon = icon, badge = null, running = running, armed = false,
-                        onLongClick = { pins.set(appKey(a), a["name"].text, false, allKeys(all)); store.toast("已移除，点 + 可加回") }) { openDesktopApp(app, nav, a, sessionId) }
+                        onLongClick = { pins.set(appKey(a), a["name"].text, false, allKeys(all)); store.toast("Removed; + puts it back") }) { openDesktopApp(app, nav, a, sessionId) }
                 }
             } + listOf(@Composable {
                 AppTile(name = "", poster = null, icon = null, badge = null, running = false, armed = false, plus = true, onLongClick = null) { nav.go("appsEdit", sessionId) }
@@ -491,7 +491,7 @@ fun AppsScreen(sessionId: String) {
             if (armed != null) item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     Icon(Ic.Model, null, Modifier.size(13.dp), tint = T.c.yellow)
-                    Text(" 再点一次 · 本地模型会停", style = T.t.tiny, color = T.c.yellow)
+                    Text(" Tap again · the local model stops", style = T.t.tiny, color = T.c.yellow)
                 }
             }
         }
@@ -514,7 +514,7 @@ fun AppsEditScreen(sessionId: String) {
     var filter by remember { mutableStateOf("") }
     val search = rememberTextInput { filter = it }      // opened with the words already searched for (below)
     var quality by remember { mutableStateOf(GameQuality.saved(ctx).ordinal) }
-    Loaded("appsEdit", "选择应用", load = { desktopApps(app) }) { all, _ ->
+    Loaded("appsEdit", "Pick an app", load = { desktopApps(app) }) { all, _ ->
         val keys = allKeys(all)
         fun match(name: String) = filter.isEmpty() || name.contains(filter, true)
         val games = GameHub.games.filter { match(it.appName) }
@@ -523,8 +523,8 @@ fun AppsEditScreen(sessionId: String) {
         ListScreen { lc ->
             item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    Text(filter.ifEmpty { "选择应用" }, style = T.t.title, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 8.dp))
-                    RoundAction(if (filter.isEmpty()) Ic.Search else Ic.Close, size = 30.dp, description = if (filter.isEmpty()) "搜索" else "清除筛选") { if (filter.isEmpty()) search("应用名", null) else filter = "" }
+                    Text(filter.ifEmpty { "Pick an app" }, style = T.t.title, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 8.dp))
+                    RoundAction(if (filter.isEmpty()) Ic.Search else Ic.Close, size = 30.dp, description = if (filter.isEmpty()) "Search" else "Clear the filter") { if (filter.isEmpty()) search("App name", null) else filter = "" }
                 }
             }
             items(games.size) { i ->
@@ -538,7 +538,7 @@ fun AppsEditScreen(sessionId: String) {
             // How games are streamed: smooth (lower latency, less data), sharp, or 1080P (the default: every detail).
             if (GameHub.games.isNotEmpty()) item {
                 Row(morph(lc.spec).fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Ic.Gamepad, "游戏画质", Modifier.size(16.dp), tint = T.c.muted)
+                    Icon(Ic.Gamepad, "Picture", Modifier.size(16.dp), tint = T.c.muted)
                     for (q in GameQuality.entries) {
                         val on = q.ordinal == quality
                         Box(Modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(14.dp)).background(if (on) T.c.accent else T.c.surface)
@@ -570,7 +570,7 @@ private fun PickRow(name: String, icon: ImageBitmap?, fallback: androidx.compose
         }
         Text(name, style = T.t.body, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 9.dp))
         Box(Modifier.size(22.dp).clip(CircleShape).background(if (on) T.c.accent else T.c.surfaceHi), contentAlignment = Alignment.Center) {
-            if (on) Icon(Ic.Check, "已添加", Modifier.size(14.dp), tint = T.c.onAccent)
+            if (on) Icon(Ic.Check, "Added", Modifier.size(14.dp), tint = T.c.onAccent)
         }
     }
 }

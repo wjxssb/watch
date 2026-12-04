@@ -91,19 +91,19 @@ fun MarkScreen(a: MarkArgs) {
                 val bytes = render(a.image, marks.toList())
                 val path = app.api.postBytes("/watch/mark", bytes).let { io.ocwatch.app.net.LenientJson.parseToJsonElement(String(it)) }
                     .let { (it as? kotlinx.serialization.json.JsonObject)?.get("path") as? JsonPrimitive }?.content
-                    ?: throw IllegalStateException("没有保存成功")
+                    ?: throw IllegalStateException("Not saved")
                 // The marked picture, like any attached image, and above it what it is a picture of: the window,
                 // the page, the moment of the recording — with the file it came from, so the agent can open it.
                 val draft = Drafts.forSession(a.sessionId)
                 draft.followFolder(here)
                 draft.draft.addFile(path)
-                if (a.subject.isNotEmpty()) draft.draft.addQuote(Quote(markSubject(a.subject, a.source), "标记"))
+                if (a.subject.isNotEmpty()) draft.draft.addQuote(Quote(markSubject(a.subject, a.source), "Mark"))
                 nav.back()
                 nav.go("compose", draft)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                store.toast(store.describe(e, "标记"))
+                store.toast(store.describe(e, "Mark"))
             } finally {
                 busy = false
             }
@@ -191,7 +191,7 @@ fun MarkScreen(a: MarkArgs) {
 
         // Top: what to do, until the first mark is made.
         if (marks.isEmpty() && current.isEmpty()) Text(
-            when (tool) { "box" -> "框出重点"; "pen" -> "圈出重点"; else -> "选一个工具" }, style = T.t.tiny, color = T.c.text,
+            when (tool) { "box" -> "Box what matters"; "pen" -> "Circle what matters"; else -> "Pick a tool" }, style = T.t.tiny, color = T.c.text,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 22.dp).clip(CircleShape).background(Color(0xE6151518)).padding(horizontal = 11.dp, vertical = 4.dp),
         )
         // Bottom: one slim capsule with the tools, in reach of the thumb and clear of the picture's middle.
@@ -200,16 +200,16 @@ fun MarkScreen(a: MarkArgs) {
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             // Leave marking without the side key.
-            ToolDot(Ic.Close, "退出标记") { nav.back() }
-            ToolDot(Ic.Pencil, "画圈", selected = tool == "pen") { tool = if (tool == "pen") null else "pen" }
-            ToolDot(Ic.Expand, "框选", selected = tool == "box") { tool = if (tool == "box") null else "box" }
-            ToolDot(Ic.Undo, "撤销", enabled = marks.isNotEmpty()) { if (marks.isNotEmpty()) marks.removeAt(marks.lastIndex) }
+            ToolDot(Ic.Close, "Leave marking") { nav.back() }
+            ToolDot(Ic.Pencil, "Circle", selected = tool == "pen") { tool = if (tool == "pen") null else "pen" }
+            ToolDot(Ic.Expand, "Box", selected = tool == "box") { tool = if (tool == "box") null else "box" }
+            ToolDot(Ic.Undo, "Undo", enabled = marks.isNotEmpty()) { if (marks.isNotEmpty()) marks.removeAt(marks.lastIndex) }
             Box(
                 Modifier.size(24.dp).clip(CircleShape).background(if (marks.isNotEmpty() && !busy) T.c.accent else Color(0xFF2E2E35))
                     .clickable(enabled = marks.isNotEmpty() && !busy) { Haptics.click(ctx); done() },
                 contentAlignment = Alignment.Center,
             ) {
-                if (busy) Dots(T.c.onAccent) else Icon(Ic.Check, "完成", Modifier.size(12.dp), tint = if (marks.isNotEmpty()) T.c.onAccent else T.c.faint)
+                if (busy) Dots(T.c.onAccent) else Icon(Ic.Check, "Done", Modifier.size(12.dp), tint = if (marks.isNotEmpty()) T.c.onAccent else T.c.faint)
             }
         }
     }

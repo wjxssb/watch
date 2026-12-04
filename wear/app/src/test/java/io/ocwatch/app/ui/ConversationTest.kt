@@ -141,9 +141,9 @@ class AttachmentTest {
     }
 
     @Test fun somethingWithNoNameStillSaysWhatItIs() {
-        assertEquals("视频", userFiles(jsonOf("mime" to "video/mp4")).single().name)
-        assertEquals("音频", userFiles(jsonOf("mime" to "audio/mpeg")).single().name)
-        assertEquals("图片", userFiles(jsonOf("mime" to "image/png")).single().name)
+        assertEquals("Video", userFiles(jsonOf("mime" to "video/mp4")).single().name)
+        assertEquals("Sound", userFiles(jsonOf("mime" to "audio/mpeg")).single().name)
+        assertEquals("Picture", userFiles(jsonOf("mime" to "image/png")).single().name)
     }
 }
 

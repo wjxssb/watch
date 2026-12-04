@@ -128,8 +128,8 @@ fun openLink(app: App, nav: Nav, raw: String, baseDir: String? = null) {
             val abs = pcPath(named, baseDir, app.ui.directory, literal = true)
             nav.go("open", OpenArgs(abs?.let { fileUri(it) } ?: named, baseDir))
         }
-        target.startsWith("opencode://attachment") -> app.store.toast("这张图片就在上面的工具输出里，点图片可放大")
-        target.startsWith("ssh://") || target.startsWith("opencode://ssh") -> app.store.toast("SSH 链接请在 终端 里打开")
+        target.startsWith("opencode://attachment") -> app.store.toast("The picture is in the tool output above; tap it to enlarge")
+        target.startsWith("ssh://") || target.startsWith("opencode://ssh") -> app.store.toast("Open an SSH link in Terminals")
         target.startsWith("mailto:") || target.startsWith("tel:") -> app.store.toast(target)
         target.startsWith("#") -> Unit
         else -> nav.go("open", OpenArgs(target, baseDir, link = true))
@@ -193,25 +193,25 @@ fun OpenScreen(args: OpenArgs) {
                 val base = found.path("location", "directory").text
                 val hits = found["data"].arr.map { it["path"].text }.filter { it.isNotEmpty() }.map { if (it.startsWith("/")) it else "$base/$it" }
                 when (hits.size) {
-                    0 -> error = "找不到这个文件"
+                    0 -> error = "Cannot find this file"
                     1 -> path = hits[0]
                     else -> candidates = hits
                 }
-            } else error = store.describe(e).let { if (it.contains("ENOENT") || it.contains("no such", true)) "找不到这个文件" else it }
+            } else error = store.describe(e).let { if (it.contains("ENOENT") || it.contains("no such", true)) "Cannot find this file" else it }
         }
     }
 
     val d = info
     when {
         candidates.isNotEmpty() && d == null -> ListScreen { ctx ->
-            item { Heading("是哪一个？", sub = wanted, modifier = morph(ctx.spec)) }
+            item { Heading("Which one?", sub = wanted, modifier = morph(ctx.spec)) }
             items(candidates.size) { i ->
                 Item(candidates[i].substringAfterLast('/'), sub = shortPath(candidates[i].substringBeforeLast('/')), icon = Ic.File, maxTitleLines = 1, modifier = morph(ctx.spec)) { val chosen = candidates[i]; candidates = emptyList(); path = chosen }
             }
         }
-        error.isNotEmpty() -> Centered(Ic.Warn, wanted.substringAfterLast('/'), error, action = "在文件里找", onAction = { nav.go("wbFiles", args.baseDir ?: "") })
-        d == null -> Centered(Ic.File, wanted.substringAfterLast('/'), "正在打开", busy = true)
-        d["pending"].bool -> Centered(Ic.File, shownName(d), "正在转换成可以翻看的页面…", busy = true)
+        error.isNotEmpty() -> Centered(Ic.Warn, wanted.substringAfterLast('/'), error, action = "Find in the file", onAction = { nav.go("wbFiles", args.baseDir ?: "") })
+        d == null -> Centered(Ic.File, wanted.substringAfterLast('/'), "Opening", busy = true)
+        d["pending"].bool -> Centered(Ic.File, shownName(d), "Turning it into pages you can leaf through…", busy = true)
         d["problem"].text.isNotEmpty() -> Centered(Ic.Warn, shownName(d), d["problem"].text)
         // Whichever way it was reached (a link, a file list), an explainer is shown as one.
         isExplainerFile(d["path"].text) -> ExplainerScreen(d["path"].text)
@@ -266,8 +266,8 @@ private fun FileInfoScreen(d: JsonObject) {
                 Text(listOf(d["mime"].text, humanBytes(d["bytes"].long)).filter { it.isNotEmpty() }.joinToString(" · "), style = T.t.tiny, color = T.c.muted)
             }
         }
-        item { Text("这种文件在手表上没有可看的画面。", style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 10.dp)) }
-        item { Item("在电脑屏幕上打开", icon = Ic.Computer, modifier = morph(ctx.spec)) { app.store.act("打开") { app.api.post("/watch/open", jsonOf("target" to d["path"].text)); app.store.toast("已在电脑上打开") } } }
+        item { Text("This kind of file has nothing to show on a watch.", style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 10.dp)) }
+        item { Item("Open it on the PC's screen", icon = Ic.Computer, modifier = morph(ctx.spec)) { app.store.act("Open") { app.api.post("/watch/open", jsonOf("target" to d["path"].text)); app.store.toast("Opened on the PC") } } }
     }
 }
 
@@ -328,15 +328,15 @@ fun DocScreen(d: JsonObject) {
             Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(if (slides) Ic.Image else Ic.Book, null, Modifier.size(18.dp), tint = if (slides) T.c.yellow else T.c.red)
                 Text(d["title"].text.ifEmpty { shownName(d) }, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp))
-                Text("${d["name"].text.substringAfterLast('.', "").uppercase()} · $pages ${if (slides) "张" else "页"} · ${humanBytes(d["bytes"].long)}", style = T.t.tiny, color = T.c.muted)
+                Text("${d["name"].text.substringAfterLast('.', "").uppercase()} · $pages ${if (slides) "slides" else "pages"} · ${humanBytes(d["bytes"].long)}", style = T.t.tiny, color = T.c.muted)
             }
         }
         item {
             Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RoundAction(Ic.Search, size = 34.dp, label = "查找") { find("在文档里找", null) }
-                RoundAction(Ic.Forward, size = 34.dp, label = if (slides) "跳到" else "跳页") { jump("页码 1–$pages", null) }
-                RoundAction(Ic.Text, size = 34.dp, label = "文字") { nav.go("docText", DocFind(path, digest, pages.toString())) }
-                RoundAction(Ic.Chat, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) { askAbout(nav, path, copyOf) }
+                RoundAction(Ic.Search, size = 34.dp, label = "Find") { find("Find in the document", null) }
+                RoundAction(Ic.Forward, size = 34.dp, label = if (slides) "Go to" else "Go to page") { jump("Page 1–$pages", null) }
+                RoundAction(Ic.Text, size = 34.dp, label = "Text") { nav.go("docText", DocFind(path, digest, pages.toString())) }
+                RoundAction(Ic.Chat, size = 34.dp, label = "Ask about it", container = T.c.accentDim, tint = T.c.accent) { askAbout(nav, path, copyOf) }
             }
         }
         items(pages, key = { "p$it" }) { i ->
@@ -411,11 +411,11 @@ private fun flowWords(words: List<JsonObject>): String {
 /** A document as running text, reflowed for the dial: for reading rather than looking. */
 @Composable
 fun DocTextScreen(args: DocFind) {
-    QuoteSource("《${args.path.substringAfterLast('/')}》")
+    QuoteSource(args.path.substringAfterLast('/'))
     val store = LocalApp.current.store
     val pages = args.query.toIntOrNull() ?: 1
     ListScreen { ctx ->
-        item { Heading("文字", sub = "按表盘宽度重新排版 · $pages 页", modifier = morph(ctx.spec)) }
+        item { Heading("Text", sub = "Set to the dial's width · ${many(pages, "page")}", modifier = morph(ctx.spec)) }
         items(pages, key = { "t$it" }) { i ->
             val text by produceState<String?>(null, args.path, i) {
                 value = runCatching { flowWords(store.api.rpc(WB, "words", jsonOf("path" to args.path, "digest" to args.digest, "page" to i + 1)).arr.mapNotNull { it.obj }) }.getOrDefault("")
@@ -423,13 +423,13 @@ fun DocTextScreen(args: DocFind) {
             Column(reading(ctx).fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.width(14.dp).height(1.dp).background(T.c.line))
-                    Text("  第 ${i + 1} 页  ", style = T.t.tiny, color = T.c.faint)
+                    Text("  page ${i + 1}  ", style = T.t.tiny, color = T.c.faint)
                     Box(Modifier.weight(1f).height(1.dp).background(T.c.line))
                 }
                 Spacer(Modifier.height(3.dp))
                 val t = text
                 if (t == null) Dots(modifier = Modifier.padding(8.dp))
-                else if (t.isBlank()) Text("（这一页没有可提取的文字）", style = T.t.small, color = T.c.faint)
+                else if (t.isBlank()) Text("(no text to take from this page)", style = T.t.small, color = T.c.faint)
                 else androidx.compose.foundation.text.selection.SelectionContainer { Text(t, style = T.t.body, color = T.c.text) }
             }
         }
@@ -440,12 +440,12 @@ fun DocTextScreen(args: DocFind) {
 fun DocFindScreen(args: DocFind) {
     val store = LocalApp.current.store
     val nav = LocalNav.current
-    Loaded("find${args.path}${args.query}", "查找", load = { store.api.rpc(WB, "find", jsonOf("path" to args.path, "digest" to args.digest, "query" to args.query)).arr.mapNotNull { it.obj } }) { hits, _ ->
+    Loaded("find${args.path}${args.query}", "Find", load = { store.api.rpc(WB, "find", jsonOf("path" to args.path, "digest" to args.digest, "query" to args.query)).arr.mapNotNull { it.obj } }) { hits, _ ->
         ListScreen { ctx ->
-            item { Heading("“${args.query}”", sub = if (hits.isEmpty()) "没有找到" else "${hits.size} 处", modifier = morph(ctx.spec)) }
+            item { Heading("\"${args.query}\"", sub = if (hits.isEmpty()) "Nothing found" else many(hits.size, "hit"), modifier = morph(ctx.spec)) }
             items(hits.size.coerceAtMost(80)) { i ->
                 val h = hits[i]
-                Item(h["text"].text.take(90), trailing = "第 ${h["page"].long} 页", icon = Ic.Search, tint = T.c.muted, maxTitleLines = 3, modifier = morph(ctx.spec)) {
+                Item(h["text"].text.take(90), trailing = "page ${h["page"].long}", icon = Ic.Search, tint = T.c.muted, maxTitleLines = 3, modifier = morph(ctx.spec)) {
                     nav.go("image", pageUri(args.path, args.digest, h["page"].long.toInt(), 1400))
                 }
             }
@@ -487,17 +487,17 @@ private fun WbTextScreen(d: JsonObject) {
     }
     LaunchedEffect(path, version) { if (kept == null) more() }
     val dir = parentOf(path)
-    QuoteSource("《${d["name"].text}》")
+    QuoteSource(d["name"].text)
     val lang = remember(path) { languageForPath(path) }
     val blocks = remember(text, markdown) { if (markdown) markdownBlocks(text) else emptyList() }
     val chunks = remember(text, markdown) { if (markdown) emptyList() else text.lines().chunked(12).map { it.joinToString("\n") } }
     LinksIn(dir) {
-        ListScreen(edgeLabel = "问它", edgeIcon = Ic.Chat, onEdge = { askAbout(nav, path, copyOf) }) { ctx ->
+        ListScreen(edgeLabel = "Ask about it", edgeIcon = Ic.Chat, onEdge = { askAbout(nav, path, copyOf) }) { ctx ->
             item { Heading(shownName(d), sub = shortPath(dir) + " · " + humanBytes(d["bytes"].long), modifier = morph(ctx.spec)) }
             if (markdown) markdownItems("f", blocks, ctx)
             else items(chunks.size, key = { "c$it" }) { i -> CodeBlock(chunks[i], if (i == 0) lang else lang, reading(ctx), piece = if (chunks.size == 1) 0 else if (i == 0) 1 else if (i == chunks.lastIndex) 3 else 2) }
             if (loading) item { Dots(modifier = Modifier.padding(8.dp)) }
-            else if (loadedLines < total) item { PillButton("继续（已读 $loadedLines / $total 行）", primary = false, icon = Ic.Down) { store.scope.launch { more() } } }
+            else if (loadedLines < total) item { PillButton("More ($loadedLines / $total lines read)", primary = false, icon = Ic.Down) { store.scope.launch { more() } } }
         }
     }
 }
@@ -520,16 +520,16 @@ private fun WbTableScreen(d: JsonObject) {
         val lettered = columns.isNotEmpty() && columns.all { it.length <= 2 && it.all { c -> c in 'A'..'Z' } }
         val rows = if (lettered && first == 0) body else listOf(columns) + body
         ListScreen { ctx ->
-            item { Heading(shownName(d), sub = listOf(t["sheet"].text, "$total 行 · ${columns.size} 列").filter { it.isNotEmpty() }.joinToString(" · "), modifier = morph(ctx.spec)) }
+            item { Heading(shownName(d), sub = listOf(t["sheet"].text, "${many(total, "row")} · ${many(columns.size, "column")}").filter { it.isNotEmpty() }.joinToString(" · "), modifier = morph(ctx.spec)) }
             if (sheets.size > 1) item {
                 Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
                     for (s in sheets.take(4)) Tag(s, if (s == t["sheet"].text) T.c.accent else T.c.muted, Modifier.clickable { sheet = s })
                 }
             }
             item { LinksIn(parentOf(path)) { TableBlock(rows) } }
-            item { PillButton("逐行查看", primary = false, icon = Ic.Stack) { nav.go("table", TableArgs(rows, parentOf(path))) } }
-            if (first > 0) item { Item("上一段", icon = Ic.Up, tint = T.c.muted, modifier = morph(ctx.spec)) { first = (first - 40).coerceAtLeast(0) } }
-            if (first + body.size < total) item { Item("下一段", sub = "第 ${first + body.size + 1} 行起", icon = Ic.Down, tint = T.c.muted, modifier = morph(ctx.spec)) { first += 40 } }
+            item { PillButton("Row by row", primary = false, icon = Ic.Stack) { nav.go("table", TableArgs(rows, parentOf(path))) } }
+            if (first > 0) item { Item("Back", icon = Ic.Up, tint = T.c.muted, modifier = morph(ctx.spec)) { first = (first - 40).coerceAtLeast(0) } }
+            if (first + body.size < total) item { Item("On", sub = "From row ${first + body.size + 1}", icon = Ic.Down, tint = T.c.muted, modifier = morph(ctx.spec)) { first += 40 } }
         }
     }
 }
@@ -545,20 +545,20 @@ fun WbFilesScreen(start: String) {
     var query by rememberSaveable { mutableStateOf("") }
     val search = rememberTextInput(empty = true) { query = it }
     val at = start.ifEmpty { app.ui.directory.ifEmpty { "~" } }
-    Loaded("wbfiles$at$hidden$query", "文件", load = {
+    Loaded("wbfiles$at$hidden$query", "Files", load = {
         if (query.isNotEmpty()) JsonObject(mapOf("path" to kotlinx.serialization.json.JsonPrimitive(at), "entries" to kotlinx.serialization.json.JsonArray(store.api.rpc(WB, "search", jsonOf("path" to at, "query" to query, "limit" to 40)).arr)))
         else store.api.rpc(WB, "list", jsonOf("path" to at, "hidden" to hidden)).obj ?: JsonObject(emptyMap())
     }) { r, _ ->
         val here = r["path"].text.ifEmpty { at }
         val entries = r["entries"].arr.mapNotNull { it.obj }.sortedWith(compareBy({ it["kind"].text != "folder" }, { it["name"].text.lowercase() }))
         ListScreen { ctx ->
-            item { Heading(if (query.isEmpty()) here.trimEnd('/').substringAfterLast('/').ifEmpty { "/" } else "“$query”", sub = shortPath(here), modifier = morph(ctx.spec)) }
+            item { Heading(if (query.isEmpty()) here.trimEnd('/').substringAfterLast('/').ifEmpty { "/" } else "\"$query\"", sub = shortPath(here), modifier = morph(ctx.spec)) }
             item {
                 Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     val parent = r["parent"].text
-                    RoundAction(Ic.Up, size = 34.dp, label = "上一级") { if (parent.isNotEmpty()) nav.go("wbFiles", parent) }
-                    RoundAction(if (query.isEmpty()) Ic.Search else Ic.Close, size = 34.dp, label = if (query.isEmpty()) "搜索" else "清除") { if (query.isEmpty()) search("文件名", null) else query = "" }
-                    RoundAction(Ic.Eye, size = 34.dp, label = if (hidden) "隐藏项开" else "隐藏项", container = if (hidden) T.c.accentDim else T.c.surfaceHi) { hidden = !hidden }
+                    RoundAction(Ic.Up, size = 34.dp, label = "Up") { if (parent.isNotEmpty()) nav.go("wbFiles", parent) }
+                    RoundAction(if (query.isEmpty()) Ic.Search else Ic.Close, size = 34.dp, label = if (query.isEmpty()) "Search" else "Clear") { if (query.isEmpty()) search("File name", null) else query = "" }
+                    RoundAction(Ic.Eye, size = 34.dp, label = if (hidden) "Hidden shown" else "Hidden", container = if (hidden) T.c.accentDim else T.c.surfaceHi) { hidden = !hidden }
                 }
             }
             items(entries.size, key = { entries[it]["path"].text }) { i ->
@@ -570,7 +570,7 @@ fun WbFilesScreen(start: String) {
                     trailingIcon = if (kind == "folder") Ic.Forward else null, modifier = morph(ctx.spec),
                 ) { if (kind == "folder") nav.go("wbFiles", e["path"].text) else nav.go("open", OpenArgs(e["path"].text)) }
             }
-            if (entries.isEmpty()) item { Text(if (query.isEmpty()) "空目录" else "没有找到", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(10.dp)) }
+            if (entries.isEmpty()) item { Text(if (query.isEmpty()) "Empty" else "Nothing found", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(10.dp)) }
         }
     }
 }
@@ -632,10 +632,10 @@ fun WorkbenchScreen(sessionId: String?) {
             delay(8000)
         }
     }
-    fun newTerminal() = store.act("打开终端") {
-        val r = store.api.post("/api/pty", jsonOf("title" to "终端", "cwd" to dir, "env" to mapOf("TERM" to "xterm-256color", "COLORTERM" to "truecolor")))
+    fun newTerminal() = store.act("Open a terminal") {
+        val r = store.api.post("/api/pty", jsonOf("title" to "Terminals", "cwd" to dir, "env" to mapOf("TERM" to "xterm-256color", "COLORTERM" to "truecolor")))
         val pty = r["data"].obj ?: return@act
-        nav.go("terminal", TermArgs(pty["id"].text, shortPath(pty["cwd"].text).ifEmpty { "终端" }, directory = r.path("location", "directory").text.ifEmpty { null }))
+        nav.go("terminal", TermArgs(pty["id"].text, shortPath(pty["cwd"].text).ifEmpty { "Terminals" }, directory = r.path("location", "directory").text.ifEmpty { null }))
     }
     LaunchedEffect(Unit) {
         var stamp: Long? = null
@@ -709,9 +709,9 @@ fun WorkbenchScreen(sessionId: String?) {
             if (pcClosing != name) break
         }
         GameQuits.asked.remove(name)
-        if (unknown) { store.toast("电脑没有回答：不知道 $name 关掉没有"); return@LaunchedEffect }
-        if (pcQuitFailed == name) store.toast("$name 没能确认关掉：请在电脑上看看")
-        else if (pcGame == name) store.toast("$name 还在运行：没能关掉，可以再试一次")
+        if (unknown) { store.toast("No answer from the PC: no telling whether $name closed"); return@LaunchedEffect }
+        if (pcQuitFailed == name) store.toast("$name was not confirmed closed: have a look on the PC")
+        else if (pcGame == name) store.toast("$name is still running: it did not close; you can try again")
     }
     val openPtys = ptys?.filter { it["id"].text !in ptyClosing }
         ?.sortedWith(compareBy({ it["status"].text != "running" }, { !it["busy"].bool }, { it["idleSeconds"].long }))
@@ -728,18 +728,18 @@ fun WorkbenchScreen(sessionId: String?) {
     ListScreen(state = listState) { ctx ->
         item(key = "head") {
             val counts = listOfNotNull(
-                (cards?.count { it["id"].text !in closing && it["id"].text !in hidden } ?: 0).takeIf { it > 0 }?.let { "$it 个窗口" },
-                (openPtys?.size ?: 0).takeIf { it > 0 }?.let { "$it 个终端" },
+                (cards?.count { it["id"].text !in closing && it["id"].text !in hidden } ?: 0).takeIf { it > 0 }?.let { many(it, "window") },
+                (openPtys?.size ?: 0).takeIf { it > 0 }?.let { many(it, "terminal") },
             ).joinToString(" · ")
-            Heading("工作台", sub = counts.ifEmpty { shortPath(dir).ifEmpty { "~" } }, modifier = morph(ctx.spec))
+            Heading("Workbench", sub = counts.ifEmpty { shortPath(dir).ifEmpty { "~" } }, modifier = morph(ctx.spec))
         }
         item(key = "acts") {
             // Everything that opens something new is here, at the top; everything already open is the list below.
             Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RoundAction(Ic.Folder, size = 40.dp, label = "文件", container = T.c.blue.copy(alpha = 0.22f), tint = T.c.blue) { nav.go("wbFiles", dir) }
-                RoundAction(Ic.Apps, size = 40.dp, label = "应用", container = T.c.purple.copy(alpha = 0.22f), tint = T.c.purple) { nav.go("apps", sessionId ?: "") }
-                RoundAction(Ic.Globe, size = 40.dp, label = "网页", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("网址或搜索", null) }
-                RoundAction(Ic.Terminal, size = 40.dp, label = "终端", container = T.c.cyan.copy(alpha = 0.22f), tint = T.c.cyan) { newTerminal() }
+                RoundAction(Ic.Folder, size = 40.dp, label = "Files", container = T.c.blue.copy(alpha = 0.22f), tint = T.c.blue) { nav.go("wbFiles", dir) }
+                RoundAction(Ic.Apps, size = 40.dp, label = "Apps", container = T.c.purple.copy(alpha = 0.22f), tint = T.c.purple) { nav.go("apps", sessionId ?: "") }
+                RoundAction(Ic.Globe, size = 40.dp, label = "Web", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("Address or search", null) }
+                RoundAction(Ic.Terminal, size = 40.dp, label = "Terminals", container = T.c.cyan.copy(alpha = 0.22f), tint = T.c.cyan) { newTerminal() }
             }
         }
         val all = cards?.filter { it["id"].text !in closing }
@@ -747,7 +747,7 @@ fun WorkbenchScreen(sessionId: String?) {
         val hiddenHere = (all?.size ?: 0) - (list?.size ?: 0)
         // Nothing open at all: a faint mark in its place (rows close by swiping left, as everywhere on the watch).
         if (list != null && list.isEmpty() && openPtys?.isEmpty() != false && pcGame.isEmpty()) {
-            item(key = "none") { Icon(Ic.Windows, "电脑上没有打开的东西", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
+            item(key = "none") { Icon(Ic.Windows, "Nothing is open on the PC", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
         }
         if (list == null) item(key = "wait") { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         if (feedError.isNotEmpty()) item(key = "feed-error") { Text(feedError, style = T.t.tiny, color = T.c.yellow, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 12.dp)) }
@@ -755,37 +755,37 @@ fun WorkbenchScreen(sessionId: String?) {
             Row(morph(ctx.spec).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Ic.Warn, null, Modifier.size(14.dp), tint = T.c.yellow)
                 Spacer(Modifier.width(6.dp))
-                Text("电脑没有回答 · 游戏状态不确定", style = T.t.tiny, color = T.c.muted, maxLines = 2)
+                Text("No answer from the PC · the game's state is unknown", style = T.t.tiny, color = T.c.muted, maxLines = 2)
             }
         } else if (pcClosing.isNotEmpty() && (pcClosing == pcGame || pcGame.isEmpty())) item(key = "pc-closing") {
             Row(morph(ctx.spec).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.c.surface).padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Dots(T.c.red, Modifier.size(22.dp, 6.dp))
                 Spacer(Modifier.width(9.dp))
-                Text("正在关闭 $pcClosing", style = T.t.small, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Closing $pcClosing", style = T.t.small, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         } else if (pcGame.isNotEmpty() && pcGame !in GameQuits.asked) item(key = "pc-game") {
             val g = GameHub.games.firstOrNull { it.appName == pcGame }
             val poster = g?.let { GameHub.posters[it.appId] }
             var unsure by remember { mutableStateOf(0) }
-            SwipeRow(label = "退出", icon = Ic.Power, modifier = morph(ctx.spec), resetKey = unsure.takeIf { it > 0 }, onAction = {
+            SwipeRow(label = "Leave", icon = Ic.Power, modifier = morph(ctx.spec), resetKey = unsure.takeIf { it > 0 }, onAction = {
                 // The game and its run as the row showed them when swiped (whatever polls change while the confirmation
                 // is open): the PC refuses the stop if that very run is over.
                 val name = pcGame
                 val rec = pcState?.takeIf { it["app"].text == name }
                 val gen = rec?.get("gen")?.long; val epoch = rec?.get("epoch")?.text
-                if (gen == null || epoch.isNullOrEmpty()) { unsure++; store.toast("电脑的游戏状态不确定，稍后再试"); return@SwipeRow }
+                if (gen == null || epoch.isNullOrEmpty()) { unsure++; store.toast("The game's state on the PC is unknown; try again shortly"); return@SwipeRow }
                 nav.go("quitConfirm", QuitAsk(name, game = true) {
                     GameQuits.asked[name] = android.os.SystemClock.uptimeMillis()
-                    store.act("退出游戏") {
+                    store.act("Leave the game") {
                         try {
                             app.api.post("/watch/game/stop", jsonOf("app" to name, "gen" to gen, "epoch" to epoch))
-                            store.toast("正在关闭 $name")
+                            store.toast("Closing $name")
                         } catch (e: io.ocwatch.app.net.ApiException) {
                             GameQuits.asked.remove(name)
                             // That run is over (the game was started again since): this quit is not for the new one.
-                            if (e.code == "stale") store.toast("$name 已经重新开过了：这次关闭不作数")
-                            else if (e.code == "busy") store.toast("电脑正忙：稍后再关 $name") else throw e
+                            if (e.code == "stale") store.toast("$name was opened again since: this close does not count")
+                            else if (e.code == "busy") store.toast("The PC is busy: close $name again shortly") else throw e
                         } catch (e: Exception) {
                             GameQuits.asked.remove(name)
                             throw e
@@ -797,7 +797,7 @@ fun WorkbenchScreen(sessionId: String?) {
                     .clickable {
                         if (g != null) store.act {
                             // The record's step number read now, right before: the loading screen judges what comes after.
-                            val base = GameHub.stateNow(store) ?: run { store.toast("电脑没有回答，稍后再试"); return@act }
+                            val base = GameHub.stateNow(store) ?: run { store.toast("No answer from the PC; try again shortly"); return@act }
                             val q = GameQuality.saved(app)
                             io.ocwatch.app.game.GameActivity.start(app, app.ui.targetHost, app.ui.mode == "direct", GameHub.httpsPort, g, q.width, q.height, q.kbps, fps = q.fps, base = base)?.let { store.toast(it) }
                         } else nav.go("apps", sessionId ?: "")
@@ -815,10 +815,10 @@ fun WorkbenchScreen(sessionId: String?) {
                             else Box(Modifier.size(5.dp).clip(CircleShape).background(if (failed) T.c.red else T.c.accent))
                             Spacer(Modifier.width(4.dp))
                             Text(when (phase) {
-                                "launching" -> "正在启动"
-                                "preparing" -> "启动器正在准备"
-                                "quit_failed" -> "没能关掉 · 左滑再试"
-                                else -> if (pcState?.get("by")?.text == "pc") "在电脑上开的" else "在电脑上运行"
+                                "launching" -> "Starting"
+                                "preparing" -> "The launcher is getting it ready"
+                                "quit_failed" -> "Did not close · swipe to try again"
+                                else -> if (pcState?.get("by")?.text == "pc") "Opened on the PC" else "Runs on the PC"
                             }, style = T.t.tiny, color = if (failed) T.c.red else T.c.muted, maxLines = 1)
                         }
                     }
@@ -842,7 +842,7 @@ fun WorkbenchScreen(sessionId: String?) {
                     CardThumb(id, Modifier.size(66.dp, 46.dp).border(1.dp, T.c.line, RoundedCornerShape(8.dp)))
                     Spacer(Modifier.width(9.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(c["title"].text.ifEmpty { c.path("program", "name").text.ifEmpty { "窗口" } }, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(c["title"].text.ifEmpty { c.path("program", "name").text.ifEmpty { "Windows" } }, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(5.dp).clip(CircleShape).background(if (web) T.c.green else T.c.purple))
                             Spacer(Modifier.width(4.dp))
@@ -851,9 +851,9 @@ fun WorkbenchScreen(sessionId: String?) {
                             val program = c.path("program", "name").text
                             val title = c["title"].text
                             Text(
-                                (if (web) "网页 · " + c["url"].text.removePrefix("https://").removePrefix("http://").substringBefore('/').ifEmpty { "浏览器" }
-                                else if (program.isEmpty() || title.contains(program, true)) "程序"
-                                else "程序 · $program") + if (mine) "" else " · 代理的",
+                                (if (web) "Web · " + c["url"].text.removePrefix("https://").removePrefix("http://").substringBefore('/').ifEmpty { "Browser" }
+                                else if (program.isEmpty() || title.contains(program, true)) "Programs"
+                                else "Program · $program") + if (mine) "" else " · the agent's",
                                 style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -861,21 +861,21 @@ fun WorkbenchScreen(sessionId: String?) {
                 }
             }
             SwipeRow(
-                label = "退出", icon = Ic.Power, modifier = morph(ctx.spec), resetKey = refused[id],
+                label = "Leave", icon = Ic.Power, modifier = morph(ctx.spec), resetKey = refused[id],
                 onAction = {
                     // Swiped and tapped: asked once more on a screen of its own, then the program is quit on the PC
                     // completely (not only this window): memory and processor given back.
                     refused[id] = (refused[id] ?: 0) + 1           // slid shut again behind the question
                     nav.go("quitConfirm", QuitAsk(cardName(c), game = false, agent = !mine) {
                         closing.add(id)
-                        store.act("退出程序") {
+                        store.act("Leave the program") {
                             try {
                                 val r = app.api.post("/watch/program/quit", jsonOf("card" to id))
                                 store.toast(when {
-                                    r["program"].bool -> "已退出 ${cardName(c)}"
-                                    r["agent"].bool && r["running"].bool -> "窗口已关；${cardName(c)} 还在运行"
-                                    r["agent"].bool -> "已关闭 ${cardName(c)}"
-                                    else -> "窗口已关；${cardName(c)} 的程序在电脑上没找到"
+                                    r["program"].bool -> "${cardName(c)} ended"
+                                    r["agent"].bool && r["running"].bool -> "The window closed; ${cardName(c)} is still running"
+                                    r["agent"].bool -> "${cardName(c)} closed"
+                                    else -> "The window closed; ${cardName(c)}'s program was not found on the PC"
                                 })
                             } catch (e: Exception) {
                                 closing.remove(id)
@@ -892,10 +892,10 @@ fun WorkbenchScreen(sessionId: String?) {
             val p = openPtys!![i]
             val id = p["id"].text
             SwipeRow(
-                label = "关闭", icon = Ic.Close, modifier = morph(ctx.spec), resetKey = ptyRefused[id],
+                label = "Off", icon = Ic.Close, modifier = morph(ctx.spec), resetKey = ptyRefused[id],
                 onAction = {
                     ptyClosing.add(id)
-                    store.act("关闭终端") {
+                    store.act("Close the terminal") {
                         try {
                             // The terminal's own project location, as listed: terminals live per directory.
                             store.api.delete("/watch/ptys/$id", listOfNotNull(p["directory"].text.ifEmpty { null } ?: dirs.firstOrNull()).associateBy { "dir" })
@@ -906,16 +906,16 @@ fun WorkbenchScreen(sessionId: String?) {
                         }
                     }
                 },
-            ) { TerminalRow(p) { nav.go("terminal", TermArgs(id, shortPath(p["cwd"].text).ifEmpty { "终端" }, directory = p["directory"].text.ifEmpty { null })) } }
+            ) { TerminalRow(p) { nav.go("terminal", TermArgs(id, shortPath(p["cwd"].text).ifEmpty { "Terminals" }, directory = p["directory"].text.ifEmpty { null })) } }
         }
         if (hiddenHere > 0) item(key = "hidden") {
-            Item("$hiddenHere 个隐藏的窗口", icon = Ic.Eye, tint = T.c.muted, modifier = morph(ctx.spec)) {
+            Item(many(hiddenHere, "hidden window"), icon = Ic.Eye, tint = T.c.muted, modifier = morph(ctx.spec)) {
                 app.prefs.hiddenCards = emptySet(); hidden = emptySet()
             }
         }
         if (!openPtys.isNullOrEmpty() && idleMinutes > 0) item(key = "pty-note") {
             Text(
-                "手表用过的终端，空闲超过 $idleMinutes 分钟会自动关闭", style = T.t.tiny, color = T.c.faint,
+                "A terminal opened from the watch closes itself after $idleMinutes idle minutes", style = T.t.tiny, color = T.c.faint,
                 textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 18.dp, vertical = 2.dp),
             )
         }
@@ -946,11 +946,11 @@ private fun TerminalRow(p: JsonObject, onClick: () -> Unit) {
                 Box(Modifier.size(5.dp).clip(CircleShape).background(tint))
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    "终端 · " + when {
-                        !running -> "已退出"
-                        busy -> "有程序在跑"
+                    "Terminal · " + when {
+                        !running -> "Ended"
+                        busy -> "Something is running"
                         p["fromWatch"].bool -> idleText(p["idleSeconds"].long)
-                        else -> "空闲"
+                        else -> "Idle"
                     } + if (program != null) " · " + shortPath(p["cwd"].text) else "",
                     style = T.t.tiny, color = if (busy) T.c.green else T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -976,24 +976,24 @@ fun QuitConfirmScreen(a: QuitAsk) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 26.dp)) {
             IconDisc(Ic.Power, T.c.red, size = 34.dp)
             Spacer(Modifier.height(8.dp))
-            Text((if (a.agent) "关闭 " else "退出 ") + "${a.name}？", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text((if (a.agent) "Close " else "Leave ") + "${a.name}?", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
             Text(when {
-                a.game -> "游戏会在电脑上关闭，释放显卡和内存；没存档的进度会丢失"
-                a.agent -> "代理打开的窗口，像在侧栏里关掉一样"
-                else -> "整个程序会在电脑上关闭，释放内存和性能；没保存的内容会丢失"
+                a.game -> "The game closes on the PC and gives back the card and the memory; anything unsaved is lost"
+                a.agent -> "A window the agent opened, closed as it would be in the side panel"
+                else -> "The whole program closes on the PC and gives back its memory; anything unsaved is lost"
             },
                 style = T.t.tiny, color = T.c.muted, textAlign = TextAlign.Center)
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(34.dp)) {
-                RoundAction(Ic.Close, size = 46.dp, description = "取消", container = T.c.surfaceHi, tint = T.c.text) { Haptics.tick(ctx); nav.back() }
-                RoundAction(Ic.Check, size = 46.dp, description = "退出", container = T.c.red, tint = Color.White) { Haptics.done(ctx); nav.back(); a.onYes() }
+                RoundAction(Ic.Close, size = 46.dp, description = "Cancel", container = T.c.surfaceHi, tint = T.c.text) { Haptics.tick(ctx); nav.back() }
+                RoundAction(Ic.Check, size = 46.dp, description = "Leave", container = T.c.red, tint = Color.White) { Haptics.done(ctx); nav.back(); a.onYes() }
             }
         }
     }
 }
 
-private fun cardName(c: JsonObject) = c["title"].text.ifEmpty { c.path("program", "name").text.ifEmpty { "窗口" } }
+private fun cardName(c: JsonObject) = c["title"].text.ifEmpty { c.path("program", "name").text.ifEmpty { "Windows" } }
 
 /**
  * Asks the PC to close a window the way its own close button would. True when it is gone; false when the
@@ -1025,37 +1025,37 @@ fun CardCloseScreen(a: CardClose) {
             Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 IconDisc(Ic.Warn, T.c.yellow, size = 30.dp)
                 Spacer(Modifier.height(4.dp))
-                Text("${a.name} 在确认", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 14.dp))
+                Text("${a.name} is asking", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 14.dp))
                 
             }
         }
         item {
-            Item("只从手表上移除", sub = "程序继续运行", icon = Ic.Eye, tint = T.c.accent, modifier = morph(ctx.spec)) {
-                store.act("移除") {
+            Item("Take it off the watch only", sub = "The program keeps running", icon = Ic.Eye, tint = T.c.accent, modifier = morph(ctx.spec)) {
+                store.act("Remove") {
                     // Dismiss the question it just asked, so the program is left as it was.
                     runCatching { app.api.feed(jsonOf("op" to "key", "card" to a.id, "key" to "Escape")) }
                     app.prefs.hiddenCards = app.prefs.hiddenCards + a.id
                     a.onHidden()
-                    store.toast("已从手表移除")
+                    store.toast("Taken off the watch")
                     leave()
                 }
             }
         }
         item {
-            Item("看看它问了什么", sub = null, icon = Ic.Image, modifier = morph(ctx.spec)) {
+            Item("See what it asked", sub = null, icon = Ic.Image, modifier = morph(ctx.spec)) {
                 nav.back()
                 if (!a.fromCard) nav.go("card", a.id)
             }
         }
         item {
             Item(
-                if (confirmForce) "再点一次：结束 ${a.name}" else "结束程序", sub = "会退出登录",
+                if (confirmForce) "Tap again: end ${a.name}" else "End the program", sub = "It signs out",
                 icon = Ic.Power, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec),
             ) {
                 if (!confirmForce) confirmForce = true
-                else store.act("结束程序") {
+                else store.act("End the program") {
                     closeCard(app, a.id, force = true)
-                    store.toast("已结束 ${a.name}")
+                    store.toast("${a.name} ended")
                     leave()
                 }
             }
@@ -1073,11 +1073,11 @@ internal fun openDesktopApp(app: io.ocwatch.app.App, nav: Nav, a: JsonObject, se
     val id = a["id"].text
     // A second tap while the first is still opening is the same open (never two windows of one app).
     if (!openingApps.add(id)) return
-    store.act("打开应用") {
+    store.act("Open an app") {
         val open = app.api.feed(jsonOf("op" to "cards")).first["cards"].arr.mapNotNull { it.obj }
             .firstOrNull { it["owner"].text == "user" && it.path("program", "id").text == id }
         if (open != null) { nav.go("card", open["id"].text); return@act }
-        store.toast("正在打开 ${a["name"].text}…")
+        store.toast("Opening ${a["name"].text}…")
         val body = jsonOf("op" to "open_app", "desktop_id" to id, "width" to APP_WIDTH, "height" to APP_HEIGHT,
             "session" to sessionId.ifEmpty { null }, "opener" to "user")
         app.api.feed(body).first["card"].obj?.get("id").text.takeIf { it.isNotEmpty() }?.let { nav.go("card", it) }
@@ -1143,7 +1143,7 @@ fun WebScreen(url: String, navKey: String? = null) {
                 opened
             }
             if (id.isNotEmpty() && page.left) return@LaunchedEffect       // opened after leaving: kept, in 工作台
-            if (id.isEmpty()) { page.opening = false; page.error = "窗口没有打开" }
+            if (id.isEmpty()) { page.opening = false; page.error = "No window opened" }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1155,7 +1155,7 @@ fun WebScreen(url: String, navKey: String? = null) {
         cardId.isNotEmpty() -> CardScreen(cardId, closeOnLeave = true)
         // No window service: the reading view still works.
         error.isNotEmpty() -> WebReaderScreen(url)
-        else -> Centered(Ic.Globe, url.removePrefix("https://").removePrefix("http://").substringBefore('/'), "正在电脑上打开页面", busy = true)
+        else -> Centered(Ic.Globe, url.removePrefix("https://").removePrefix("http://").substringBefore('/'), "Opening the page on the PC", busy = true)
     }
 }
 
@@ -1164,25 +1164,25 @@ fun WebReaderScreen(url: String) {
     val app = LocalApp.current
     val nav = LocalNav.current
     QuoteSource(url.removePrefix("https://").removePrefix("http://").substringBefore('/'))
-    Loaded("reader$url", "阅读", load = { app.api.get("/watch/web/read", mapOf("url" to url)).obj ?: JsonObject(emptyMap()) }) { r, _ ->
-        val blocks = remember(r) { markdownBlocks(r["markdown"].text.ifEmpty { "（这个页面没有可读的正文）" }) }
+    Loaded("reader$url", "Read", load = { app.api.get("/watch/web/read", mapOf("url" to url)).obj ?: JsonObject(emptyMap()) }) { r, _ ->
+        val blocks = remember(r) { markdownBlocks(r["markdown"].text.ifEmpty { "(this page has no text to read)" }) }
         androidx.compose.runtime.CompositionLocalProvider(LocalLinks provides { t -> openLink(app, nav, t) }, LocalLinkQuote provides { t -> quoteLink(app, t, null) }) {
             ListScreen { ctx ->
-                item { Heading(r["title"].text.ifEmpty { "网页" }, sub = r["url"].text.removePrefix("https://").substringBefore('/'), modifier = morph(ctx.spec)) }
+                item { Heading(r["title"].text.ifEmpty { "Web" }, sub = r["url"].text.removePrefix("https://").substringBefore('/'), modifier = morph(ctx.spec)) }
                 item {
                     Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        RoundAction(Ic.Globe, size = 34.dp, label = "实时页面") { nav.go("web", url) }
-                        RoundAction(Ic.Chat, size = 34.dp, label = "问它", container = T.c.accentDim, tint = T.c.accent) {
+                        RoundAction(Ic.Globe, size = 34.dp, label = "Live page") { nav.go("web", url) }
+                        RoundAction(Ic.Chat, size = 34.dp, label = "Ask about it", container = T.c.accentDim, tint = T.c.accent) {
                             val a = Drafts.forSession(null)
                             a.followFolder(app.ui.directory) // the folder the wearer is in when it gets its first words
-                            val line = "看一下这个网页：$url"
+                            val line = "Have a look at this page: $url"
                             if (!a.draft.text.contains(url)) a.draft.text = listOf(a.draft.text.trim(), line).filter { it.isNotEmpty() }.joinToString("\n")
                             nav.go("compose", a)
                         }
                     }
                 }
                 markdownItems("w", blocks, ctx)
-                item { Item("在电脑屏幕上打开", icon = Ic.Computer, tint = T.c.muted, modifier = morph(ctx.spec)) { app.store.act { app.api.post("/watch/open", jsonOf("target" to url)); app.store.toast("已在电脑上打开") } } }
+                item { Item("Open it on the PC's screen", icon = Ic.Computer, tint = T.c.muted, modifier = morph(ctx.spec)) { app.store.act { app.api.post("/watch/open", jsonOf("target" to url)); app.store.toast("Opened on the PC") } } }
             }
         }
     }
@@ -1320,10 +1320,10 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     }
     LaunchedEffect(live, sound) { live.setAudio(sound) }
     val liveOk = live.shown != null && live.videoError == null && !live.stale
-    if (live.gone && status.isEmpty()) status = "窗口已关闭"
+    if (live.gone && status.isEmpty()) status = "The window closed"
     // The live picture stands still while its connection is being made again: said, not hidden.
     LaunchedEffect(liveOk, live.connected) {
-        val again = "实时画面重新连接中…"
+        val again = "The live picture is reconnecting…"
         if (liveOk && !live.connected && !live.gone) { delay(1500); status = again } else if (status == again) status = ""
     }
     // A video playing (frames keep coming, or sound): the screen stays on, as in a video player; a still page lets it
@@ -1349,7 +1349,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         } finally { volumeHint = false }
     }
     /** What the status line says: a real message first, else the volume hint. */
-    val shownStatus = status.ifEmpty { if (volumeHint) "手表媒体音量为 0 · ⋯ 里调高" else "" }
+    val shownStatus = status.ifEmpty { if (volumeHint) "The watch's media volume is 0 · turn it up under ⋯" else "" }
     LaunchedEffect(live) {
         var before = live.frames
         while (isActive) {
@@ -1417,7 +1417,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 throw e
             } catch (e: Exception) {
                 status = store.describe(e)
-                if ((e as? ApiException)?.code in setOf("NO_CARD", "GONE", "UNKNOWN_CARD")) { status = "窗口已关闭"; break }
+                if ((e as? ApiException)?.code in setOf("NO_CARD", "GONE", "UNKNOWN_CARD")) { status = "The window closed"; break }
                 delay(2500)
             }
         }
@@ -1482,45 +1482,45 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     }
     if (menu) {
         ListScreen { lc ->
-            item { Heading(title.ifEmpty { "窗口" }, sub = pageUrl.removePrefix("https://").take(40).ifEmpty { null }, modifier = morph(lc.spec)) }
-            item { Item("输入文字", icon = Ic.Keyboard, modifier = morph(lc.spec)) { menu = false; typing("输入到窗口", null) } }
-            item { Item("按键", icon = Ic.Keys, modifier = morph(lc.spec)) { menu = false; keys = true } }
+            item { Heading(title.ifEmpty { "Windows" }, sub = pageUrl.removePrefix("https://").take(40).ifEmpty { null }, modifier = morph(lc.spec)) }
+            item { Item("Write", icon = Ic.Keyboard, modifier = morph(lc.spec)) { menu = false; typing("Type into the window", null) } }
+            item { Item("Keys", icon = Ic.Keys, modifier = morph(lc.spec)) { menu = false; keys = true } }
             if (kind == "web") {
                 item {
                     Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        RoundAction(Ic.Back, size = 36.dp, label = "后退") { act(jsonOf("op" to "back", "card" to cardId)); menu = false }
-                        RoundAction(Ic.Refresh, size = 36.dp, label = "刷新") { act(jsonOf("op" to "reload", "card" to cardId)); menu = false }
-                        RoundAction(Ic.Globe, size = 36.dp, label = "网址") { menu = false; address("网址或搜索", null) }
+                        RoundAction(Ic.Back, size = 36.dp, label = "Back") { act(jsonOf("op" to "back", "card" to cardId)); menu = false }
+                        RoundAction(Ic.Refresh, size = 36.dp, label = "Refresh") { act(jsonOf("op" to "reload", "card" to cardId)); menu = false }
+                        RoundAction(Ic.Globe, size = 36.dp, label = "Address") { menu = false; address("Address or search", null) }
                     }
                 }
-                if (pageUrl.startsWith("http")) item { Item("阅读模式", icon = Ic.Text, modifier = morph(lc.spec)) { menu = false; nav.go("reader", pageUrl) } }
+                if (pageUrl.startsWith("http")) item { Item("Reading", icon = Ic.Text, modifier = morph(lc.spec)) { menu = false; nav.go("reader", pageUrl) } }
             }
             if (kind == "web") item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    RoundAction(Ic.Text, size = 30.dp, label = "字小") { pageZoom = (pageZoom - 25).coerceAtLeast(50); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
+                    RoundAction(Ic.Text, size = 30.dp, label = "Smaller") { pageZoom = (pageZoom - 25).coerceAtLeast(50); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
                     Text("$pageZoom%", style = T.t.small, color = T.c.muted)
-                    RoundAction(Ic.Text, size = 40.dp, label = "字大") { pageZoom = (pageZoom + 25).coerceAtMost(300); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
+                    RoundAction(Ic.Text, size = 40.dp, label = "Bigger") { pageZoom = (pageZoom + 25).coerceAtMost(300); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
                 }
             }
             item {
                 Item(
-                    "声音", sub = live.audioError ?: if (!sound) "已关闭" else if (volume == 0) "手表媒体音量为 0，下面调高" else "在手表上播放",
+                    "Sound", sub = live.audioError ?: if (!sound) "Closed" else if (volume == 0) "The watch's media volume is 0; turn it up below" else "Play on the watch",
                     icon = if (sound) Ic.Volume else Ic.Mute, tint = if (sound) T.c.accent else T.c.muted, modifier = morph(lc.spec),
                 ) { sound = !sound; app.prefs.cardSound = sound }
             }
             // The watch's own media volume, right here (at 0 the window's sound is there but silent).
             if (sound) item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    RoundAction(Ic.Mute, size = 30.dp, label = "小声") { setVolume(android.media.AudioManager.ADJUST_LOWER) }
-                    Text("音量 $volume/$volumeMax", style = T.t.small, color = if (volume == 0) T.c.yellow else T.c.muted)
-                    RoundAction(Ic.Volume, size = 40.dp, label = "大声") { setVolume(android.media.AudioManager.ADJUST_RAISE) }
+                    RoundAction(Ic.Mute, size = 30.dp, label = "Quieter") { setVolume(android.media.AudioManager.ADJUST_LOWER) }
+                    Text("Volume $volume/$volumeMax", style = T.t.small, color = if (volume == 0) T.c.yellow else T.c.muted)
+                    RoundAction(Ic.Volume, size = 40.dp, label = "Louder") { setVolume(android.media.AudioManager.ADJUST_RAISE) }
                 }
             }
-            item { Item(if (zoom > 1.01f) "看全貌" else "放大画面", sub = if (zoom > 1.01f) null else "也可双指捏合或双击", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2.5f; pan = Offset.Zero; menu = false } } // 2.5x of the whole window, centred
+            item { Item(if (zoom > 1.01f) "Whole picture" else "Closer", sub = if (zoom > 1.01f) null else "Pinch or double-tap works too", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2.5f; pan = Offset.Zero; menu = false } } // 2.5x of the whole window, centred
             // Only leaving here (the window stays in 工作台); quitting the program is 工作台's: swipe it, confirm twice,
             // so the two never sit side by side (2026-11-29, the user).
-            item { Item("离开", sub = "程序继续在电脑上运行", icon = Ic.Back, modifier = morph(lc.spec)) { menu = false; nav.back() } }
-            item { Item("返回窗口", icon = Ic.Windows, tint = T.c.muted, modifier = morph(lc.spec)) { menu = false } }
+            item { Item("Leave", sub = "The program keeps running on the PC", icon = Ic.Back, modifier = morph(lc.spec)) { menu = false; nav.back() } }
+            item { Item("Back to the window", icon = Ic.Windows, tint = T.c.muted, modifier = morph(lc.spec)) { menu = false } }
         }
         return
     }
@@ -1872,14 +1872,14 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                         lockHint++
                     },
                 contentAlignment = Alignment.Center,
-            ) { Icon(Ic.Unlock, "锁定并收起工具", Modifier.size(11.dp), tint = T.c.text) }
+            ) { Icon(Ic.Unlock, "Lock and fold the tools", Modifier.size(11.dp), tint = T.c.text) }
             Spacer(Modifier.width(4.dp))
             // Mark up what is on screen for the agent.
             Box(
                 Modifier.size(22.dp).clip(CircleShape).background(Color(0xFF2E2E35))
                     .clickable(enabled = frame != null || liveOk) {
                         Haptics.click(ctx)
-                        val label = "「${title.ifEmpty { "窗口" }}」窗口（card $cardId）"
+                        val label = "${title.ifEmpty { "Window" }} window (card $cardId)"
                         if (!liveOk) frame?.let { f -> nav.go("mark", MarkArgs(f, label, store.lastSessionId)) }
                         // Live, the still picture is old: mark up the window as it is now.
                         else scope.launch {
@@ -1890,16 +1890,16 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                         }
                     },
                 contentAlignment = Alignment.Center,
-            ) { Icon(Ic.Pencil, "标记画面", Modifier.size(11.dp), tint = T.c.text) }
+            ) { Icon(Ic.Pencil, "Mark the picture", Modifier.size(11.dp), tint = T.c.text) }
             Spacer(Modifier.width(6.dp))
             var hint by remember { mutableStateOf("") }
             LaunchedEffect(lockHint) {
                 if (lockHint == 0) return@LaunchedEffect
-                hint = if (locked) "已锁定 · 只滑应用" else "已解锁 · 可拖画面"
+                hint = if (locked) "Locked · swipes go to the app" else "Unlocked · drag the picture"
                 delay(1800)
                 hint = ""
             }
-            val text = hint.ifEmpty { shownStatus.ifEmpty { title.ifEmpty { "窗口" } } }
+            val text = hint.ifEmpty { shownStatus.ifEmpty { title.ifEmpty { "Windows" } } }
             val tone = if (hint.isNotEmpty()) (if (locked) T.c.accent else T.c.text) else if (shownStatus.isEmpty()) T.c.text else T.c.yellow
             Text(text, style = T.t.tiny.copy(fontWeight = if (hint.isNotEmpty()) FontWeight.SemiBold else null), color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -1912,21 +1912,21 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Box(Modifier.size(22.dp).clip(CircleShape).clickable { Haptics.tick(ctx); menu = true }, contentAlignment = Alignment.Center) {
-                Icon(Ic.More, "更多", Modifier.size(12.dp), tint = T.c.text)
+                Icon(Ic.More, "More", Modifier.size(12.dp), tint = T.c.text)
             }
             Box(Modifier.size(22.dp).clip(CircleShape).clickable { Haptics.tick(ctx); keys = true }, contentAlignment = Alignment.Center) {
-                Icon(Ic.Keys, "按键", Modifier.size(12.dp), tint = T.c.text)
+                Icon(Ic.Keys, "Keys", Modifier.size(12.dp), tint = T.c.text)
             }
             Row(
-                Modifier.height(20.dp).clip(CircleShape).background(T.c.accent).clickable { Haptics.click(ctx); typing("输入到窗口", null) }.padding(horizontal = 8.dp),
+                Modifier.height(20.dp).clip(CircleShape).background(T.c.accent).clickable { Haptics.click(ctx); typing("Type into the window", null) }.padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Ic.Keyboard, null, Modifier.size(11.dp), tint = T.c.onAccent)
                 Spacer(Modifier.width(3.dp))
-                Text("输入", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.onAccent)
+                Text("In", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.onAccent)
             }
             if (kind == "web") Box(Modifier.size(22.dp).clip(CircleShape).clickable { Haptics.tick(ctx); act(jsonOf("op" to "back", "card" to cardId)) }, contentAlignment = Alignment.Center) {
-                Icon(Ic.Back, "后退", Modifier.size(12.dp), tint = T.c.text)
+                Icon(Ic.Back, "Back", Modifier.size(12.dp), tint = T.c.text)
             }
         }
         }
@@ -1934,7 +1934,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         var lockNote by remember { mutableStateOf("") }
         LaunchedEffect(lockHint) {
             if (lockHint == 0) return@LaunchedEffect
-            lockNote = if (locked) "已锁定 · 触摸都给应用" else ""
+            lockNote = if (locked) "Locked · every touch goes to the app" else ""
             delay(1600)
             lockNote = ""
         }
@@ -2078,7 +2078,7 @@ object WindowClipboard {
     fun clear() { history.clear(); text = ""; save() }
 }
 
-private val TERMINALS = listOf("terminal", "终端", "kitty", "alacritty", "konsole", "xterm", "tilix", "wezterm", "foot", "terminator", "ghostty", "urxvt", "st-")
+private val TERMINALS = listOf("terminal", "Terminals", "kitty", "alacritty", "konsole", "xterm", "tilix", "wezterm", "foot", "terminator", "ghostty", "urxvt", "st-")
 
 /**
  * The keys a desktop needs, for the window under it: copy and paste that work in every program (a terminal's are
@@ -2117,7 +2117,7 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
     class Changed : Exception()
     fun still() { if (stale()) throw Changed() }
     fun key(k: String) = KeyQueue.send(store.scope) {
-        if (stale()) { note = "窗口已经变了，按键没有发出"; return@send }
+        if (stale()) { note = "The window changed; the keys were not sent"; return@send }
         // A key pressed after "再点一次粘贴" is the wearer's own choice (the note says nothing was pasted): it goes, and
         // the paste waiting for its second tap is given up (a later paste asks again).
         WindowClipboard.armed = null
@@ -2135,7 +2135,7 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
         WindowClipboard.pending++
         KeyQueue.send(work, dropped = { WindowClipboard.pending-- }) {
             try {
-                if (stale()) { KeyQueue.abandon(); note = "窗口已经变了，没有复制"; return@send }
+                if (stale()) { KeyQueue.abandon(); note = "The window changed; nothing was copied"; return@send }
                 // The program's own copy (its key: a terminal's is Ctrl+Shift+C), seen by its clipboard changing. The
                 // clipboard is only read, never written: nothing of the PC's clipboard is ever overwritten here.
                 val before = clip().first
@@ -2157,20 +2157,20 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
                         val kept = WindowClipboard.copied(text)
                         // Longer than the watch keeps (or than the PC hands out): said, with how much was kept.
                         note = when {
-                            cut -> "原文没有完整读到（太长或太慢），只留了前 ${kept.length} 字"
-                            kept.length < text.length -> "太长，只留了前 ${kept.length} 字（共 ${text.length}）"
-                            else -> "已复制 ${text.length} 字"
+                            cut -> "The text was not read whole (too long or too slow); the first ${kept.length} characters were kept"
+                            kept.length < text.length -> "Too long; the first ${kept.length} characters were kept (of ${text.length})"
+                            else -> "Copied ${text.length} characters"
                         }
                     }
                     // Nothing changed: no copy can be told to have happened (nothing selected, or the program did not
                     // copy); never reported as one, and what was pressed after it (a paste of it) is not done.
-                    else -> { KeyQueue.abandon(); note = "没有复制到：先长按拖动选中文字（之后的按键已取消）" }
+                    else -> { KeyQueue.abandon(); note = "Nothing copied: hold and drag to select the text first (the keys after it were dropped)" }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Changed) {
                 KeyQueue.abandon()
-                note = "窗口已经变了，没有复制"
+                note = "The window changed; nothing was copied"
             } catch (e: Exception) {
                 KeyQueue.abandon()
                 note = store.describe(e)
@@ -2189,26 +2189,26 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
             var sent = false
             try {
                 runCatching {
-                    if (stale()) { note = "窗口已经变了，没有粘贴"; return@runCatching }
+                    if (stale()) { note = "The window changed; nothing was pasted"; return@runCatching }
                     // Decided when its turn comes, with the very text that would go in (nothing copied on the watch:
                     // what is on the PC's clipboard, read for this): several lines into a terminal may run as they
                     // arrive (a shell without bracketed paste), so that text goes only on a second tap within 3 s.
                     val fromPc = own.isEmpty() && terminal
                     val (text, cut) = if (fromPc) clip() else own to false
                     // A terminal gets only text that was checked whole: what the PC could not hand over whole is not sent.
-                    if (fromPc && cut) { note = "电脑剪贴板太长或没读全，没有粘贴"; return@runCatching }
-                    if (fromPc && text.isEmpty()) { note = "剪贴板是空的"; return@runCatching }
+                    if (fromPc && cut) { note = "The PC's clipboard was too long or not read whole; nothing was pasted"; return@runCatching }
+                    if (fromPc && text.isEmpty()) { note = "The clipboard is empty"; return@runCatching }
                     if (terminal && text.any { it == '\n' || it == '\r' }) {
                         // The pad it was pressed in is gone (or now shows another window): nothing goes, nothing is armed.
-                        if (WindowClipboard.session != session) { note = "窗口已经变了，没有粘贴"; return@runCatching }
+                        if (WindowClipboard.session != session) { note = "The window changed; nothing was pasted"; return@runCatching }
                         // Which window is behind the card is not known right now (the live link is down): several lines
                         // go into a terminal only once it is known again.
-                        if (window == 0L) { note = "实时连接断了，多行内容暂不粘贴"; return@runCatching }
+                        if (window == 0L) { note = "The live link dropped; several lines are not pasted"; return@runCatching }
                         val a = WindowClipboard.armed
                         val now = android.os.SystemClock.uptimeMillis()
                         if (a == null || a.text != text || a.session != session || now - a.at > 3000 || pressedAt <= a.at) {
                             WindowClipboard.armed = WindowClipboard.Armed(now, text, session)
-                            note = "多行内容：终端可能逐行执行，再点一次粘贴"
+                            note = "Several lines: a terminal may run them one by one; tap again to paste"
                             return@runCatching
                         }
                         WindowClipboard.armed = null
@@ -2217,7 +2217,7 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
                         // Nothing copied on the watch: the program's own paste (what was copied on the PC).
                         still()
                         app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to "ctrl+v"))
-                        note = "已粘贴电脑剪贴板"; sent = true
+                        note = "The PC's clipboard was pasted"; sent = true
                         return@runCatching
                     }
                     // A terminal with nothing copied on the watch: the PC's clipboard text as just read and checked goes in
@@ -2232,7 +2232,7 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
                         app.api.feed(jsonOf("op" to "key", "card" to cardId, "key" to if (terminal) "ctrl+shift+v" else "ctrl+v"))
                         // Said as what it is: the text handed over by the program's paste key (a program whose paste key is
                         // another one, such as Emacs, does not take it this way).
-                        note = "已用 ${if (terminal) "Ctrl+Shift+V" else "Ctrl+V"} 粘贴 ${text.length} 字"; sent = true
+                        note = "Pasted with ${if (terminal) "Ctrl+Shift+V" else "Ctrl+V"}, ${text.length} characters"; sent = true
                         return@runCatching
                     }
                     // Typed in, in order, a piece at a time (the feed takes at most 20 000 characters a request).
@@ -2244,11 +2244,11 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
                         app.api.feed(jsonOf("op" to "text", "card" to cardId, "text" to text.substring(at, end)))
                         at = end
                     }
-                    note = "已粘贴 ${text.length} 字"; sent = true
+                    note = "Pasted ${text.length} characters"; sent = true
                 }.onFailure {
                     // Part of the text may be in: nothing pressed after it runs (an Enter would run half a command).
                     KeyQueue.abandon()
-                    note = if (it is Changed) "窗口变了，粘贴停在半路，之后的按键已取消" else "粘贴中断，之后的按键已取消：请看窗口里的内容"
+                    note = if (it is Changed) "The window changed; the paste stopped half way and the keys after it were dropped" else "The paste broke off and the keys after it were dropped: look at what is in the window"
                 }
                 // Everything pressed before the warning showed goes, pastes too: only a tap made after it confirms.
                 if (!sent) KeyQueue.abandon()
@@ -2275,10 +2275,10 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
                         .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Ic.Paste, "剪贴板", Modifier.size(11.dp), tint = T.c.accent)
+                    Icon(Ic.Paste, "Clipboard", Modifier.size(11.dp), tint = T.c.accent)
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        if (clipped.isEmpty()) "剪贴板" else clipped.replace('\n', ' ').trim(),
+                        if (clipped.isEmpty()) "Clipboard" else clipped.replace('\n', ' ').trim(),
                         style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                     )
                     Icon(Ic.Forward, null, Modifier.size(10.dp), tint = T.c.muted)
@@ -2288,35 +2288,35 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
     }
     ListScreen(overlay = status) { lc ->
         item {
-            Text("按键", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, modifier = morph(lc.spec).fillMaxWidth())
+            Text("Keys", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, modifier = morph(lc.spec).fillMaxWidth())
         }
         // Three to a row (the round edge cuts a fourth), the arrows as a cross; every key the same round cap.
         item {
             KeyRow(morph(lc.spec)) {
-                KeyCap(Ic.Copy, "复制", accent = true) { copy() }
-                KeyCap(Ic.Paste, "粘贴", accent = true) { paste() }
-                KeyCap(Ic.Enter, "回车") { key("Return") }
+                KeyCap(Ic.Copy, "Copy", accent = true) { copy() }
+                KeyCap(Ic.Paste, "Paste", accent = true) { paste() }
+                KeyCap(Ic.Enter, "Enter") { key("Return") }
             }
         }
         item {
             KeyRow(morph(lc.spec)) {
-                KeyCap(Ic.Backspace, "退格") { key("BackSpace") }
-                KeyCap(Ic.DeleteKey, "删除") { key("Delete") }
+                KeyCap(Ic.Backspace, "Backspace") { key("BackSpace") }
+                KeyCap(Ic.DeleteKey, "Delete") { key("Delete") }
                 KeyCap("Esc", "Esc") { key("Escape") }
             }
         }
         item {
             KeyRow(morph(lc.spec)) {
                 KeyCap(Ic.Tab, "Tab") { key("Tab") }
-                KeyCap(Ic.Home, "行首") { key("Home") }
-                KeyCap(Ic.End, "行尾") { key("End") }
+                KeyCap(Ic.Home, "Line start") { key("Home") }
+                KeyCap(Ic.End, "Line end") { key("End") }
             }
         }
         item {
             KeyRow(morph(lc.spec)) {
-                KeyCap(Ic.PageUp, "上页") { key("Prior") }
+                KeyCap(Ic.PageUp, "Page up") { key("Prior") }
                 KeyCap(Ic.Up, null) { key("Up") }
-                KeyCap(Ic.PageDown, "下页") { key("Next") }
+                KeyCap(Ic.PageDown, "Page down") { key("Next") }
             }
         }
         item {
@@ -2330,17 +2330,17 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
         item {
             KeyRow(morph(lc.spec)) {
                 if (!terminal) {
-                    KeyCap(Ic.SelectAll, "全选") { key("ctrl+a") }
-                    KeyCap(Ic.Undo, "撤销") { key("ctrl+z") }
-                    KeyCap(Ic.Redo, "重做") { key("ctrl+shift+z") }
+                    KeyCap(Ic.SelectAll, "Select all") { key("ctrl+a") }
+                    KeyCap(Ic.Undo, "Undo") { key("ctrl+z") }
+                    KeyCap(Ic.Redo, "Redo") { key("ctrl+shift+z") }
                 } else {
-                    KeyCap("^C", "中断") { key("ctrl+c") }
-                    KeyCap("^D", "结束") { key("ctrl+d") }
-                    KeyCap("^L", "清屏") { key("ctrl+l") }
+                    KeyCap("^C", "Break") { key("ctrl+c") }
+                    KeyCap("^D", "End") { key("ctrl+d") }
+                    KeyCap("^L", "Clear") { key("ctrl+l") }
                 }
             }
         }
-        item { Item("返回窗口", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { onClose() } }
+        item { Item("Back to the window", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { onClose() } }
         item { Spacer(Modifier.height(44.dp)) }     // room under the pinned line: the last row is never hidden by it
     }
 }
@@ -2392,27 +2392,27 @@ private fun ClipboardPage(onPaste: (WindowClipboard.Entry) -> Unit, onBack: () -
     var note by remember { mutableStateOf("") }
     LaunchedEffect(note) { if (note.isNotEmpty()) { delay(2600); note = "" } }
     val edit = rememberTextInput(raw = true) { new ->
-        editing?.let { if (!WindowClipboard.edit(it, new)) note = "太长了：最多 100000 字，没有保存" }
+        editing?.let { if (!WindowClipboard.edit(it, new)) note = "Too long: 100000 characters at most, nothing saved" }
         editing = null
     }
     var confirm by remember { mutableStateOf(false) }
     LaunchedEffect(confirm) { if (confirm) { delay(2500); confirm = false } }
     val items = WindowClipboard.history
     ListScreen { lc ->
-        item { Heading("剪贴板", sub = note.ifEmpty { if (items.isEmpty()) "复制过的文字会留在这里" else "点一条粘贴 · ✎ 修改 · 左滑删除" }, modifier = morph(lc.spec)) }
+        item { Heading("Clipboard", sub = note.ifEmpty { if (items.isEmpty()) "What you copy stays here" else "Tap one to paste · ✎ to change it · swipe to delete" }, modifier = morph(lc.spec)) }
         items(items.size, key = { "c" + items[it].at + "-" + items[it].text.hashCode() }) { i ->
             val e = items[i]
-            SwipeRow("删除", Ic.Trash, onAction = { WindowClipboard.forget(e) }, modifier = morph(lc.spec)) {
-                ClipRow(e, current = e.text == WindowClipboard.text, onTap = { Haptics.click(ctx); onPaste(e) }, onEdit = { editing = e; edit("修改剪贴", e.text) })
+            SwipeRow("Delete", Ic.Trash, onAction = { WindowClipboard.forget(e) }, modifier = morph(lc.spec)) {
+                ClipRow(e, current = e.text == WindowClipboard.text, onTap = { Haptics.click(ctx); onPaste(e) }, onEdit = { editing = e; edit("Change the clip", e.text) })
             }
         }
         if (items.isNotEmpty()) item {
             Item(
-                if (confirm) "再点一次清空" else "清空剪贴板", icon = Ic.Trash, tint = T.c.red, titleColor = if (confirm) T.c.red else T.c.text,
+                if (confirm) "Tap again to empty it" else "Empty the clipboard", icon = Ic.Trash, tint = T.c.red, titleColor = if (confirm) T.c.red else T.c.text,
                 modifier = morph(lc.spec),
             ) { if (!confirm) confirm = true else { WindowClipboard.clear(); confirm = false } }
         }
-        item { Item("返回按键", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { onBack() } }
+        item { Item("Back to the keys", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { onBack() } }
     }
 }
 
@@ -2428,10 +2428,10 @@ private fun ClipRow(e: WindowClipboard.Entry, current: Boolean, onTap: () -> Uni
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(e.text.replace('\n', ' ').trim(), style = T.t.body, color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text("${e.text.length} 字 · ${relativeTime(e.at)}", style = T.t.tiny, color = if (current) T.c.accent else T.c.muted, maxLines = 1)
+            Text("${e.text.length} characters · ${relativeTime(e.at)}", style = T.t.tiny, color = if (current) T.c.accent else T.c.muted, maxLines = 1)
         }
         Box(Modifier.size(30.dp).clip(CircleShape).background(T.c.surfaceHi).clickable { onEdit() }, contentAlignment = Alignment.Center) {
-            Icon(Ic.Pencil, "修改", Modifier.size(13.dp), tint = T.c.text)
+            Icon(Ic.Pencil, "Change", Modifier.size(13.dp), tint = T.c.text)
         }
     }
 }

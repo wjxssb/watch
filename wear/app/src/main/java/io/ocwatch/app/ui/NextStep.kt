@@ -102,7 +102,7 @@ fun quoteNextStep(app: App, card: NextStep) {
     val text = nextStepQuote(card)
     if (text.isEmpty()) return
     val draft = AskState.gather(app.store.lastSessionId, app.ui.directory)
-    app.store.toast(if (draft.draft.addQuote(Quote(text, "下一步"))) "已引用这张卡" else "已引用过")
+    app.store.toast(if (draft.draft.addQuote(Quote(text, "Next"))) "Card quoted" else "Already quoted")
 }
 
 /**
@@ -117,7 +117,7 @@ fun answeringNextStep(part: Part): Boolean = answering[part.id] == true
 /** Sends the answer the wearer tapped as their own next message, marked with the card and key it came from. */
 fun answerNextStep(app: App, sessionId: String, msg: Msg, part: Part, index: Int, option: StepOption) {
     if (answering.put(part.id, true) == true) return
-    app.store.act("回答") {
+    app.store.act("Answer") {
         try {
             app.store.prompt(
                 sessionId, option.message,
@@ -157,7 +157,7 @@ fun NextStepRow(t: Transcript, msg: Msg, part: Part) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Ic.Forward, null, Modifier.size(11.dp), tint = if (open) T.c.accent else T.c.faint)
                 Spacer(Modifier.width(4.dp))
-                Text("下一步", style = T.t.tiny, color = if (open) T.c.accent else T.c.faint)
+                Text("Next", style = T.t.tiny, color = if (open) T.c.accent else T.c.faint)
             }
             if (card.recap.isNotEmpty()) Text(card.recap, style = T.t.small, color = T.c.text)
             if (card.ask.isNotEmpty()) Text(card.ask, style = T.t.body.copy(fontWeight = FontWeight.SemiBold), color = T.c.text)
@@ -171,7 +171,7 @@ fun NextStepRow(t: Transcript, msg: Msg, part: Part) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Ic.Check, null, Modifier.size(11.dp), tint = T.c.green)
                     Spacer(Modifier.width(4.dp))
-                    Text(chosen?.label ?: "在对话里回答了", style = T.t.tiny, color = T.c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(chosen?.label ?: "Answered in the conversation", style = T.t.tiny, color = T.c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

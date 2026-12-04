@@ -30,22 +30,20 @@ class TextEntryActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        // The keyboard opens at once; nothing is resized or panned for it, because the line lifts itself by the
+        // keyboard's own height below (a window the screen behind shows through is not resized for the keyboard).
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         val dp = { v: Float -> TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics).toInt() }
         val accent = intent.getIntExtra(EXTRA_ACCENT, 0xFFFAB283.toInt())
 
-        val title = TextView(this).apply {
-            text = intent.getStringExtra(EXTRA_LABEL) ?: ""
-            setTextColor(0xFF9A9AA3.toInt())
-            textSize = 12f
-            gravity = Gravity.CENTER
-        }
         // Raw: the text exactly as it is (a clipboard entry: its spaces, line breaks and letters stay as they are).
         raw = intent.getBooleanExtra(EXTRA_RAW, false)
         field = EditText(this).apply {
             setText(intent.getStringExtra(EXTRA_INITIAL) ?: "")
             setSelection(text.length)
-            hint = "输入文字"
+            // What to write, where a caller needs to say it, is the empty line's own hint, so it costs no room of
+            // its own — and a caller that needs to say nothing (the message box) leaves the line bare.
+            hint = intent.getStringExtra(EXTRA_LABEL) ?: ""
             setHintTextColor(0xFF63636C.toInt())
             setTextColor(0xFFEDEDED.toInt())
             textSize = 15f
@@ -54,7 +52,10 @@ class TextEntryActivity : Activity() {
                 else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
             setHorizontallyScrolling(false)
             maxLines = if (raw) 7 else 5
-            imeOptions = EditorInfo.IME_ACTION_DONE
+            // On a screen this small the keyboard otherwise takes the whole dial for itself and draws its own copy
+            // of the line and its own action button over everything — that is the window the writer did not want
+            // (2026-12-04). These two say: keys only, the line stays ours.
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
             background = GradientDrawable().apply { setColor(0xFF1E1E23.toInt()); cornerRadius = dp(18f).toFloat() }
             setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
             // The bezel moves the cursor, one character at a time: a finger on a dial this size cannot put it
@@ -84,7 +85,7 @@ class TextEntryActivity : Activity() {
         // closes the text goes straight back, so there is no moment to stand here and press a second button
         // (2026-12-04, the writer: the screen in between is one screen too many).
         val ok = TextView(this).apply {
-            text = "完成"
+            text = "Done"
             setTextColor(0xFF2A1607.toInt())
             textSize = 14f
             gravity = Gravity.CENTER
@@ -97,24 +98,23 @@ class TextEntryActivity : Activity() {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(26f), dp(30f), dp(26f), dp(20f))
-            addView(title, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6f) })
+            setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
             addView(field, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             addView(ok, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10f) })
         }
-        setContentView(FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-            addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        })
-        field.requestFocus()
-        field.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: android.text.Editable?) = wordLanded()
-        })
-        // On a watch, the keyboard's ✓ (and closing it) reaches this screen as "back". Back while the keyboard
-        // was just showing means "done": the text goes back. Back with no keyboard up leaves without it.
-        window.decorView.setOnApplyWindowInsetsListener { v, insets ->
+        // Nothing of this window is drawn but the line itself, and it sits just above the keys, over the screen
+        // that asked for it — so writing never looks like going somewhere else.
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        }
+        setContentView(root)
+        // A window that lets the screen behind show through is not resized for the keyboard, so the line is lifted
+        // by the keyboard's own height. This is also where the keyboard coming and going is heard.
+        window.setDecorFitsSystemWindows(false)
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val keys = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+            v.setPadding(0, 0, 0, keys)
             if (insets.isVisible(android.view.WindowInsets.Type.ime())) {
                 sawKeyboard = true; imeSeenAt = System.currentTimeMillis(); confirm.visibility = View.GONE
             } else if (sawKeyboard) {
@@ -122,8 +122,16 @@ class TextEntryActivity : Activity() {
                 // by itself instead of leaving the writer on a screen whose only job is one more button.
                 typingEnded()
             }
-            v.onApplyWindowInsets(insets)
+            insets
         }
+        field.requestFocus()
+        field.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) = wordLanded()
+        })
+        // On a watch, the keyboard's ✓ (and closing it) reaches this window as "back". Back while the keyboard
+        // was just showing means "done": the text goes back. Back with no keyboard up leaves without it.
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { onBack() }
         }

@@ -55,10 +55,10 @@ data class Palette(
 }
 
 val Accents = listOf(
-    "暖橙" to Triple(Color(0xFFFAB283), Color(0xFF2A1607), Color(0xFF5A3A22)),
-    "冰蓝" to Triple(Color(0xFF7CC8FF), Color(0xFF06182E), Color(0xFF1E3A5F)),
-    "薰紫" to Triple(Color(0xFFB79CF0), Color(0xFF180D33), Color(0xFF3B2C63)),
-    "薄荷" to Triple(Color(0xFF86E0A0), Color(0xFF062411), Color(0xFF1F4A2C)),
+    "Amber" to Triple(Color(0xFFFAB283), Color(0xFF2A1607), Color(0xFF5A3A22)),
+    "Ice" to Triple(Color(0xFF7CC8FF), Color(0xFF06182E), Color(0xFF1E3A5F)),
+    "Lilac" to Triple(Color(0xFFB79CF0), Color(0xFF180D33), Color(0xFF3B2C63)),
+    "Mint" to Triple(Color(0xFF86E0A0), Color(0xFF062411), Color(0xFF1F4A2C)),
 )
 
 fun paletteFor(index: Int): Palette {
