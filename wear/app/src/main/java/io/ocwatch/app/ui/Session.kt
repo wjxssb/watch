@@ -206,6 +206,8 @@ data class SessionView(
     val offset: Int = 0,
     val verbose: Boolean = false,
     val expanded: androidx.compose.runtime.snapshots.SnapshotStateList<String> = mutableStateListOf(),
+    /** Thoughts shown here while they were written (buildRows' `seen`); outlives going to another page and back. */
+    val seenThoughts: MutableSet<String> = HashSet(),
 )
 
 object SessionViews {
@@ -261,8 +263,9 @@ fun SessionScreen(sessionId: String) {
 
     LaunchedEffect(sessionId) { store.lastSessionId = sessionId; store.loadTranscript(t) }
 
-    // A plain set, not state: it only remembers, it never makes the rows be worked out again.
-    val seenThoughts = remember(sessionId) { HashSet<String>() }
+    // A plain set, not state: it only remembers, it never makes the rows be worked out again. Kept with the
+    // reading position, so a thought opened on its own page and finished there is still a row on coming back.
+    val seenThoughts = view.seenThoughts
     val rows by remember(t) { derivedStateOf { buildRows(t, app.ui.showThinking, verbose, seenThoughts) } }
 
     // Follow the newest content only while the wearer is at the end of the transcript.

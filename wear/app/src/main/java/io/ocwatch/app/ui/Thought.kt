@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -176,9 +177,14 @@ fun ThoughtScreen(args: ThoughtArgs) {
     val blocks = remember(text) { markdownBlocks(text.trim()) }
     val ms = thoughtMs(part)
     val state = rememberTransformingLazyColumnState()
+    // Links in the thought are read from the conversation's own folder, as in the conversation.
+    val base = LocalApp.current.store.session(args.t.sessionId)?.directory?.ifEmpty { null }
     // A live thought opens at its newest words and follows them while the wearer stays at the end; any move
     // back up stops that until they come to rest at the end again. A finished one opens at its start.
-    var follow by remember { mutableStateOf(live) }
+    // Saveable, like the conversation's own: coming back from a code block or a table opened from here keeps
+    // where the wearer was and whether they had stopped following.
+    var follow by rememberSaveable { mutableStateOf(live) }
+    var placed by rememberSaveable { mutableStateOf(false) }
     fun atEnd() = state.layoutInfo.visibleItems.any { it.key == "end" }
     LaunchedEffect(state) {
         snapshotFlow { state.isScrollInProgress to state.lastScrolledBackward }.collect { (scrolling, back) ->
@@ -188,6 +194,8 @@ fun ThoughtScreen(args: ThoughtArgs) {
     }
     // Opening a live thought: to its newest words once the list has been laid out (before that it has no end).
     LaunchedEffect(Unit) {
+        if (placed) return@LaunchedEffect
+        placed = true
         if (!live) return@LaunchedEffect
         snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > 0 }
         runCatching { state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
@@ -195,6 +203,7 @@ fun ThoughtScreen(args: ThoughtArgs) {
     LaunchedEffect(blocks.size, text.length) {
         if (follow && live && !state.isScrollInProgress && !atEnd()) runCatching { state.animateScrollToItem(state.layoutInfo.totalItemsCount - 1) }
     }
+    LinksIn(base) {
     ListScreen(state = state) { ctx ->
         item(key = "head") {
             Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -211,5 +220,6 @@ fun ThoughtScreen(args: ThoughtArgs) {
                 if (live) Dots(T.c.purple) else Spacer(Modifier.size(1.dp))
             }
         }
+    }
     }
 }
