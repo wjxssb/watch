@@ -201,7 +201,8 @@ fun ThoughtScreen(args: ThoughtArgs) {
         runCatching { state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
     }
     LaunchedEffect(blocks.size, text.length) {
-        if (follow && live && !state.isScrollInProgress && !atEnd()) runCatching { state.animateScrollToItem(state.layoutInfo.totalItemsCount - 1) }
+        // Not gated on the thought being live: its last words can be laid out just after it is marked done.
+        if (follow && !state.isScrollInProgress && !atEnd()) runCatching { state.animateScrollToItem(state.layoutInfo.totalItemsCount - 1) }
     }
     LinksIn(base) {
     ListScreen(state = state) { ctx ->
