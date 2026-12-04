@@ -541,7 +541,10 @@ fun messageFile(p: Part): Attachment = toolFile(p.input ?: JsonObject(emptyMap()
 fun openAttachment(app: App, nav: Nav, a: Attachment) {
     when {
         a.image && a.zoom != null -> nav.go("image", a.zoom)
-        a.media && a.path != null -> nav.go("media", MediaArgs(a.path, a.name, a.kind))
+        // The bytes the message carries come first: the file beside it may have been written again or deleted
+        // since, and then the wearer would watch another recording than the one in the conversation (Codex on #1,
+        // round 3). A recording that is only a path on the PC is played from there, as before.
+        a.media && a.path != null && a.ref == null -> nav.go("media", MediaArgs(a.path, a.name, a.kind))
         a.ref != null -> app.store.act("打开附件") {
             val q = a.ref.split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }
             val r = app.api.get("/watch/attachment", q + ("save" to "1"))
