@@ -280,7 +280,7 @@ fun ListScreen(
                 state = state,
                 contentPadding = padding,
                 modifier = Modifier.fillMaxSize().turnToScroll(state),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 flingBehavior = androidx.wear.compose.foundation.lazy.TransformingLazyColumnDefaults.snapFlingBehavior(state),
             ) { content(ctx) }
@@ -288,14 +288,20 @@ fun ListScreen(
                 state = state,
                 contentPadding = padding,
                 modifier = Modifier.fillMaxSize().turnToScroll(state),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                // A list shorter than the dial sits in the middle of it, not pushed against the top: on a round
+                // screen a half-empty bottom reads as something missing (looked at 2026-12-03). A longer list is
+                // unaffected: the alignment only has room to act when the content is smaller than the screen.
+                verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) { content(ctx) }
         }
         // The main action floats as a capsule over the end of the list (room is left for it below the last row).
         ScreenScaffold(
             scrollState = state,
-            contentPadding = PaddingValues(start = 11.dp, end = 11.dp, top = 26.dp, bottom = if (onEdge != null) 46.dp else 26.dp),
+            // 13.dp of side room, not 11: a tall card (a next-step card, a tool with its files) reaches the top
+            // and bottom of the reading band, where the dial has already begun to narrow, and two more points of
+            // room keep its corners inside the glass (measured on the 438 px dial, 2026-12-03).
+            contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = 26.dp, bottom = if (onEdge != null) 46.dp else 26.dp),
         ) { padding -> body(padding) }
         TopFade()
         BottomFade()

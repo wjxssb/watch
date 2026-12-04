@@ -60,7 +60,7 @@ class Ring(val label: String, val fraction: Float, val color: Color, val value: 
 
 /** Concentric gauge rings with a legend: how loaded is the machine, at a glance. */
 @Composable
-fun RingGauge(rings: List<Ring>, center: String, sub: String, modifier: Modifier = Modifier, size: Dp = 108.dp) {
+fun RingGauge(rings: List<Ring>, center: String, sub: String, modifier: Modifier = Modifier, size: Dp = 94.dp) {
     val track = T.c.line
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         // The name sits above the rings: with four rings the hole in the middle is too small for words.
@@ -83,7 +83,9 @@ fun RingGauge(rings: List<Ring>, center: String, sub: String, modifier: Modifier
         }
         Spacer(Modifier.height(5.dp))
         for (pair in rings.chunked(2)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+            // The legend sits low on the dial, where the glass has narrowed: it keeps its words off the curve
+            // instead of having them sliced (looked at 2026-12-03, 内存 97% lost its last character).
+            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 for (r in pair) Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(7.dp).clip(CircleShape).background(r.color))
                     Spacer(Modifier.width(4.dp))

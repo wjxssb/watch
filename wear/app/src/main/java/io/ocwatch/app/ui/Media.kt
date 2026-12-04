@@ -205,6 +205,7 @@ class MediaArgs(val path: String, val title: String = "", val kind: FileKind = F
  */
 @Composable
 fun MediaScreen(args: MediaArgs) {
+    NoClock() // the recording gets the whole dial; the clock used to sit on top of its name
     val app = LocalApp.current
     val nav = LocalNav.current
     val ctx = LocalContext.current
@@ -419,18 +420,20 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
                 modifier = Modifier.align(Alignment.Center),
             ) { controls(true) }
         } else {
-            // A recording of sound has nothing to look at: its name, its own wave, and the keys, one under the other.
+            // A recording of sound has nothing to look at: its name, its own wave, and the keys, one under the
+            // other, as one block in the middle of the dial. Kept short, so the name is not pushed into the
+            // curve at the top and the keys are not pushed into it at the bottom (looked at 2026-12-03).
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(name, style = T.t.body, color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(9.dp))
+                Text(name, style = T.t.small, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(7.dp))
                 RemoteImage(
-                    mediaPoster(args.path, 480), Modifier.fillMaxWidth().height(34.dp), size = 480,
+                    mediaPoster(args.path, 480), Modifier.fillMaxWidth().height(26.dp), size = 480,
                     scale = androidx.compose.ui.layout.ContentScale.FillBounds, interactive = false,
                 )
-                Spacer(Modifier.height(11.dp))
+                Spacer(Modifier.height(9.dp))
                 controls(false)
             }
         }

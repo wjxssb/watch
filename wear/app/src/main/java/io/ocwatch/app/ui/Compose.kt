@@ -502,7 +502,9 @@ fun ComposeScreen(args: ComposeArgs) {
                     ) {
                         // Fixed while it is being sent (removing or opening them then would change what failed or went out).
                         QuotesChip(
-                            d.quotes, Modifier.widthIn(max = 110.dp),
+                            // With pictures and files beside it the quote gives up room rather than pushing them
+                            // off the edge, where only a sliver of a picture showed (looked at 2026-12-03).
+                            d.quotes, Modifier.widthIn(max = if (d.files.isEmpty()) 110.dp else 68.dp),
                             onOpen = if (!sending) ({ nav.go("attach", d) }) else null,
                             onRemove = if (sending) null else ({ d.quotes.clear() }),
                         )
@@ -536,7 +538,8 @@ fun ComposeScreen(args: ComposeArgs) {
                 args.blocked() != null -> args.blocked()!!
                 d.shell -> "命令模式"
                 busy -> if (d.delivery == "queue") "排队：这一轮结束后处理" else "立即插入当前这一轮"
-                sid == null -> listOfNotNull(shortPath(d.directory).ifEmpty { "~" }, d.model?.second, d.agent).joinToString(" · ")
+                // The folder on its own as "~" reads as a stray mark under the keys; it is said in words instead.
+                sid == null -> listOfNotNull(shortPath(d.directory).let { if (it.isEmpty() || it == "~") "主目录" else it }, d.model?.second, d.agent).joinToString(" · ")
                 d.model != null || d.agent != null -> "先设 " + listOfNotNull(d.model?.second, d.agent).joinToString(" · ")
                 else -> ""
             }
