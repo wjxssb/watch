@@ -543,7 +543,7 @@ fun WbFilesScreen(start: String) {
     val nav = LocalNav.current
     var hidden by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    val search = rememberTextInput { query = it }
+    val search = rememberTextInput(empty = true) { query = it }
     val at = start.ifEmpty { app.ui.directory.ifEmpty { "~" } }
     Loaded("wbfiles$at$hidden$query", "文件", load = {
         if (query.isNotEmpty()) JsonObject(mapOf("path" to kotlinx.serialization.json.JsonPrimitive(at), "entries" to kotlinx.serialization.json.JsonArray(store.api.rpc(WB, "search", jsonOf("path" to at, "query" to query, "limit" to 40)).arr)))

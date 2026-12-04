@@ -94,7 +94,7 @@ fun ModelsScreen(target: Any?) {
     val draft = target as? Draft
     val current = sid?.let { store.session(it) }
     var filter by remember { mutableStateOf("") }
-    val search = rememberTextInput { filter = it }
+    val search = rememberTextInput(empty = true) { filter = it }
     // The conversation's own folder (asked of the PC when it is not among the recent ones), else the draft's.
     Loaded("models$sid:${draft?.sessionId}:${draft?.directory}", "模型", load = { store.api.data("/api/model", store.api.loc(pickerDir(store, sid ?: draft?.sessionId, draft))).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
         fun pick(m: JsonObject, variant: String) {
@@ -188,7 +188,7 @@ fun CommandsScreen(draft: Draft) {
     val store = LocalApp.current.store
     val nav = LocalNav.current
     var filter by remember { mutableStateOf("") }
-    val search = rememberTextInput { filter = it }
+    val search = rememberTextInput(empty = true) { filter = it }
     // The conversation's own workspace (asked of the PC if need be; an error rather than another project's commands).
     Loaded("commands:${draft.sessionId}:${draft.directory}", "命令", load = {
         val loc = store.api.loc(pickerDir(store, draft.sessionId, draft))
@@ -232,7 +232,7 @@ fun AttachScreen(draft: Draft) {
     var agents by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var base by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
-    val search = rememberTextInput { query = it }
+    val search = rememberTextInput(empty = true) { query = it }
     // The conversation's own folder (an existing conversation), else the new conversation's chosen folder.
     var dir by remember(draft) { mutableStateOf(draft.sessionId?.let { sessionDir(it) } ?: draft.directory.ifEmpty { null }) }
     // An existing conversation not among the recent ones: its folder is asked of the PC first, and nothing that
@@ -306,7 +306,7 @@ fun AttachScreen(draft: Draft) {
             item { if (dirError.isEmpty()) Dots(modifier = morph(ctx.spec).padding(8.dp)) else Item(dirError, sub = "点按重试", icon = Ic.Refresh, tint = T.c.yellow, modifier = morph(ctx.spec)) { dirTry++ } }
             return@ListScreen
         }
-        item { Item(if (query.isEmpty()) "搜索文件" else "搜索：$query", icon = Ic.Search, modifier = morph(ctx.spec)) { search("文件名", null) } }
+        item { Item(if (query.isEmpty()) "搜索文件" else "搜索：$query", icon = Ic.Search, modifier = morph(ctx.spec)) { search("文件名", query.ifEmpty { null }) } }
         if (searching) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         items(results.size, key = { "f" + results[it]["path"].text }) { i ->
             val p = results[i]["path"].text
@@ -381,10 +381,11 @@ fun SearchScreen() {
     val store = LocalApp.current.store
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<io.ocwatch.app.data.SessionInfo>?>(null) }
-    val input = rememberTextInput { query = it }
+    val input = rememberTextInput(empty = true) { query = it }
     LaunchedEffect(Unit) { input("搜索会话", null) }
     LaunchedEffect(query) {
-        if (query.isBlank()) return@LaunchedEffect
+        // Emptied: the screen goes back to asking for a word, with no stale list under it.
+        if (query.isBlank()) { results = null; return@LaunchedEffect }
         results = null
         try {
             val r = store.api.get("/api/session", mapOf("limit" to "30", "search" to query))
@@ -395,7 +396,7 @@ fun SearchScreen() {
     }
     ListScreen { ctx ->
         item { Heading("搜索会话", modifier = morph(ctx.spec)) }
-        item { Item(if (query.isEmpty()) "点按输入关键词" else query, icon = Ic.Search, modifier = morph(ctx.spec)) { input("搜索会话", null) } }
+        item { Item(if (query.isEmpty()) "点按输入关键词" else query, icon = Ic.Search, modifier = morph(ctx.spec)) { input("搜索会话", query.ifEmpty { null }) } }
         val r = results
         if (query.isNotEmpty() && r == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         if (r != null) {

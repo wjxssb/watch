@@ -8,9 +8,11 @@ apk="$(dirname "$0")/../wear/app/build/outputs/apk/release/app-armeabi-v7a-relea
 serial="${WATCH_SERIAL:-}"
 if [ -z "$serial" ]; then
   for _ in 1 2 3 4; do
-    serial=$(timeout 8 avahi-browse -rtp _adb-tls-connect._tcp 2>/dev/null | awk -F';' '$1=="=" && $8 ~ /^[0-9]+\./ {print $8":"$9; exit}')
+    # Each lookup may time out (avahi hangs when the watch is on another subnet); under pipefail that would end
+    # the script with 124 before the fallback below ever runs, so a lookup that finds nothing is simply nothing.
+    serial=$(timeout 8 avahi-browse -rtp _adb-tls-connect._tcp 2>/dev/null | awk -F';' '$1=="=" && $8 ~ /^[0-9]+\./ {print $8":"$9; exit}' || true)
     [ -n "$serial" ] && break
-    serial=$(timeout 8 adb mdns services 2>/dev/null | awk -F'\t' '$2 ~ /_adb-tls-connect/ {print $3; exit}')
+    serial=$(timeout 8 adb mdns services 2>/dev/null | awk -F'\t' '$2 ~ /_adb-tls-connect/ {print $3; exit}' || true)
     [ -n "$serial" ] && break
     sleep 2
   done
@@ -28,7 +30,7 @@ if [ -z "$serial" ]; then
   keep=$(printf '%s\n' $bases | sed 's/\./\\./g' | paste -sd'|' -)
   hosts=$(ip neigh | awk '/REACHABLE|STALE/ {print $1}' | grep -E "^($keep)\." | sort -u)
   for h in $hosts; do
-    port=$(timeout 90 nmap -Pn -p 30000-49999 --open -T4 "$h" 2>/dev/null | awk -F/ '/^[0-9]+\/tcp/ {print $1}' | head -4)
+    port=$(timeout 90 nmap -Pn -p 30000-49999 --open -T4 "$h" 2>/dev/null | awk -F/ '/^[0-9]+\/tcp/ {print $1}' | head -4 || true)
     for p in $port; do
       if adb connect "$h:$p" 2>&1 | grep -q "^connected"; then
         model=$(adb -s "$h:$p" shell getprop ro.product.model 2>/dev/null | tr -d '\r')

@@ -129,7 +129,7 @@ class TextEntryActivity : Activity() {
         // The text itself is read a moment later: the keyboard commits it after its action.
         field.postDelayed({
             if (done) return@postDelayed
-            if (keyboardJustClosed && (if (raw) field.text.isNotEmpty() else field.text.isNotBlank())) finishWithText() else { done = true; setResult(RESULT_CANCELED); finish() }
+            if (keyboardJustClosed) finishWithText() else { done = true; setResult(RESULT_CANCELED); finish() }
         }, 150)
     }
 
@@ -157,7 +157,10 @@ class TextEntryActivity : Activity() {
         if (done) return
         done = true
         val text = if (raw) field.text.toString() else field.text.toString().trim()
-        setResult(if (text.isEmpty()) RESULT_CANCELED else RESULT_OK, Intent().putExtra(EXTRA_TEXT, text))
+        // Confirmed is confirmed, empty or not: emptying the box and pressing 完成 means "leave it empty", and the
+        // caller decides whether an empty answer is one it can use (2026-12-04, the user). Only a real back-out
+        // (onBack below, with no keyboard closing) reports RESULT_CANCELED and changes nothing.
+        setResult(RESULT_OK, Intent().putExtra(EXTRA_TEXT, text))
         finish()
     }
 
