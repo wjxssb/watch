@@ -211,6 +211,17 @@ class TranscriptRowsTest {
         assertNull(liveNextStep(t))
     }
 
+    @Test fun aNoteAfterTheCardIsNotAnAnswer() {
+        val t = Transcript("ses_1")
+        val card = tool(NEXT_STEP, "prt_card")
+        val msg = assistant("msg_1", card)
+        t.items.add(msg)
+        // The run ending, the model changing: the turn is over, the card still waits.
+        t.items.add(Msg("msg_i", jsonOf("id" to "msg_i", "type" to "idle", "outcome" to "succeeded")))
+        assertEquals(msg.id, liveNextStep(t)?.first?.id)
+        assertTrue(nextStepOpen(t, msg, card))
+    }
+
     @Test fun aCardStillBeingWrittenOffersNothingYet() {
         val t = Transcript("ses_1")
         val card = tool(NEXT_STEP, "prt_card").apply { status = "running" }

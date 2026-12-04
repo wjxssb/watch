@@ -82,9 +82,9 @@ fun fileKindOf(uri: String, mime: String = ""): FileKind = when {
     }
 }
 
-/** A length as a watch shows it: 0:42, 7:05, 1:02:30. */
-fun clockOf(seconds: Double): String {
-    if (seconds <= 0) return ""
+/** A length as a watch shows it: 0:42, 7:05, 1:02:30. Nothing for a length that is not known ([zero] shows 0:00). */
+fun clockOf(seconds: Double, zero: Boolean = false): String {
+    if (seconds <= 0) return if (zero) "0:00" else ""
     val total = seconds.toLong()
     val s = total % 60
     val m = (total / 60) % 60
@@ -215,7 +215,7 @@ fun MediaScreen(args: MediaArgs) {
         error.isNotEmpty() -> Centered(Ic.Warn, name, error, action = "在电脑屏幕上打开", onAction = { openOnPc(app, args.path) })
         refused.isNotEmpty() -> Centered(
             Ic.Play, name,
-            "这段录像有 " + clockOf(info?.seconds ?: 0.0) + "，太长了，手表上不放",
+            listOf(clockOf(info?.seconds ?: 0.0), "太长了，手表上放不下").filter { it.isNotEmpty() }.joinToString(" · "),
             action = "在电脑屏幕上打开", onAction = { openOnPc(app, args.path); nav.back() },
         )
         file == null -> PreparingMedia(args, info, progress)
@@ -255,7 +255,9 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
     var surface by remember(file) { mutableStateOf<android.view.Surface?>(null) }
     var keysAt by remember(file) { mutableLongStateOf(android.os.SystemClock.uptimeMillis()) }
     val video = info?.video != false
-    val keys = !playing || android.os.SystemClock.uptimeMillis() - keysAt < 3200
+    // The keys go out of the way of a film that is running; a recording of sound has nothing to look at, so
+    // they stay.
+    val keys = !video || !playing || android.os.SystemClock.uptimeMillis() - keysAt < 3200
 
     DisposableEffect(file) {
         player.setAudioAttributes(
@@ -303,6 +305,25 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
         position = (position + ms).coerceIn(0, duration)
     }
 
+    val controls: @Composable (Boolean) -> Unit = { over ->
+        val quiet = if (over) Color(0x99101014) else T.c.surfaceHi
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                RoundAction(Ic.Undo, size = 38.dp, description = "后退 10 秒", container = quiet) { seekBy(-10_000) }
+                RoundAction(
+                    if (playing) Ic.Pause else Ic.Play, size = 58.dp,
+                    description = if (playing) "暂停" else "播放", container = T.c.accent, tint = T.c.onAccent,
+                ) { toggle() }
+                RoundAction(Ic.Redo, size = 38.dp, description = "前进 10 秒", container = quiet) { seekBy(10_000) }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                clockOf(position / 1000.0, zero = true) + " / " + clockOf(duration / 1000.0, zero = true),
+                style = T.t.tiny, color = T.c.text,
+                modifier = if (over) Modifier.clip(CircleShape).background(Color(0x99101014)).padding(horizontal = 8.dp, vertical = 2.dp) else Modifier,
+            )
+        }
+    }
     Box(
         Modifier.fillMaxSize().background(T.c.bg)
             .clickable(remember { MutableInteractionSource() }, null) { keysAt = android.os.SystemClock.uptimeMillis() },
@@ -322,40 +343,29 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
                 },
                 modifier = if (ratio >= 1f) Modifier.fillMaxWidth().aspectRatio(ratio) else Modifier.fillMaxHeight().aspectRatio(ratio),
             )
+            // The keys over the picture, out of the way while it runs.
+            androidx.compose.animation.AnimatedVisibility(
+                keys, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(),
+                modifier = Modifier.align(Alignment.Center),
+            ) { controls(true) }
         } else {
-            // A voice note has nothing to look at: its own wave stands for it, filling as it is heard.
-            Column(Modifier.fillMaxWidth().padding(horizontal = 30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            // A recording of sound has nothing to look at: its name, its own wave, and the keys, one under the other.
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(name, style = T.t.body, color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(9.dp))
                 RemoteImage(
-                    mediaPoster(args.path, 480), Modifier.fillMaxWidth().height(58.dp), size = 480,
+                    mediaPoster(args.path, 480), Modifier.fillMaxWidth().height(34.dp), size = 480,
                     scale = androidx.compose.ui.layout.ContentScale.FillBounds, interactive = false,
                 )
+                Spacer(Modifier.height(11.dp))
+                controls(false)
             }
         }
         // Where it has got to, on the rim: nothing of the picture is given up for a bar.
         Bezel(progress = if (duration > 0) position.toFloat() / duration else 0f, busy = !ready, track = true)
-        androidx.compose.animation.AnimatedVisibility(
-            keys, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(),
-            modifier = Modifier.align(Alignment.Center),
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    RoundAction(Ic.Undo, size = 38.dp, description = "后退 10 秒", container = Color(0x99101014)) { seekBy(-10_000) }
-                    RoundAction(
-                        if (playing) Ic.Pause else Ic.Play, size = 58.dp,
-                        description = if (playing) "暂停" else "播放", container = T.c.accent, tint = T.c.onAccent,
-                    ) { toggle() }
-                    RoundAction(Ic.Redo, size = 38.dp, description = "前进 10 秒", container = Color(0x99101014)) { seekBy(10_000) }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    clockOf(position / 1000.0) + " / " + clockOf(duration / 1000.0),
-                    style = T.t.tiny, color = T.c.text,
-                    modifier = Modifier.clip(CircleShape).background(Color(0x99101014)).padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-            }
-        }
     }
 }
 

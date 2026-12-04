@@ -25,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -570,14 +571,14 @@ private fun attachmentTint(a: Attachment): androidx.compose.ui.graphics.Color = 
     else -> Color(0xFF5C9CF5)
 }
 
-/** How long a recording runs, asked of the PC once and kept: shown on its still. */
+/** What the PC says about a recording (how long it runs, how it is shaped), asked once and kept. */
 @Composable
-private fun rememberLength(a: Attachment): String {
+private fun rememberMedia(a: Attachment): MediaInfo? {
     val app = LocalApp.current
-    val seconds by produceState(0.0, a.path, a.kind) {
-        if (a.media && a.path != null) value = mediaInfo(app, a.path)?.seconds ?: 0.0
+    val info by produceState<MediaInfo?>(null, a.path, a.kind) {
+        if (a.media && a.path != null) value = mediaInfo(app, a.path)
     }
-    return clockOf(seconds)
+    return info
 }
 
 /**
@@ -597,29 +598,35 @@ fun AttachmentView(a: Attachment, modifier: Modifier = Modifier, large: Boolean 
             a.thumb, modifier.fillMaxWidth().heightIn(max = if (large) 220.dp else 120.dp).clip(RoundedCornerShape(10.dp)),
             size = if (large) 900 else 420, zoomUri = a.zoom, origin = a.path,
         )
-        a.kind == FileKind.Video -> Box(
-            modifier.fillMaxWidth().heightIn(min = 66.dp, max = if (large) 180.dp else 124.dp)
-                .clip(RoundedCornerShape(12.dp)).background(T.c.surfaceHi)
-                .combinedClickable(onClick = open, onLongClick = quote),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (a.thumb != null) RemoteImage(a.thumb, Modifier.fillMaxSize(), size = if (large) 900 else 480, scale = ContentScale.Crop, interactive = false)
-            Box(Modifier.size(38.dp).clip(CircleShape).background(Color(0xB3101014)), contentAlignment = Alignment.Center) {
-                Icon(Ic.Play, "播放", Modifier.size(18.dp).offset(x = 1.dp), tint = Color.White)
+        a.kind == FileKind.Video -> {
+            val info = rememberMedia(a)
+            // As wide as the row and as tall as the film itself, within reason: a card on the dial, not a wall.
+            val ratio = if (info != null && info.width > 0 && info.height > 0) (info.width.toFloat() / info.height).coerceIn(0.8f, 2.0f) else 16f / 9f
+            Box(
+                // A tall card on a round dial needs a little room at the sides, or its corners meet the curve.
+                modifier.fillMaxWidth().padding(horizontal = if (large) 5.dp else 0.dp).aspectRatio(ratio)
+                    .clip(RoundedCornerShape(12.dp)).background(T.c.surfaceHi)
+                    .combinedClickable(onClick = open, onLongClick = quote),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (a.thumb != null) RemoteImage(a.thumb, Modifier.fillMaxSize(), size = if (large) 720 else 480, scale = ContentScale.Crop, interactive = false)
+                Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xB3101014)), contentAlignment = Alignment.Center) {
+                    Icon(Ic.Play, "播放", Modifier.size(18.dp).offset(x = 1.dp), tint = Color.White)
+                }
+                val length = clockOf(info?.seconds ?: 0.0)
+                if (length.isNotEmpty()) Text(
+                    length, style = T.t.tiny, color = Color.White,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xB3101014)).padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+                if (a.thumb == null) Text(
+                    a.name, style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 8.dp, vertical = 6.dp),
+                )
             }
-            val length = rememberLength(a)
-            if (length.isNotEmpty()) Text(
-                length, style = T.t.tiny, color = Color.White,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xB3101014)).padding(horizontal = 5.dp, vertical = 1.dp),
-            )
-            if (a.thumb == null) Text(
-                a.name, style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 8.dp, vertical = 5.dp),
-            )
         }
         a.kind == FileKind.Audio -> Row(
-            modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(T.c.surfaceHi)
+            modifier.fillMaxWidth().padding(horizontal = if (large) 5.dp else 0.dp).clip(RoundedCornerShape(12.dp)).background(T.c.surfaceHi)
                 .combinedClickable(onClick = open, onLongClick = quote).padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -631,7 +638,7 @@ fun AttachmentView(a: Attachment, modifier: Modifier = Modifier, large: Boolean 
                 Text(a.name, style = T.t.small, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (a.thumb != null) RemoteImage(a.thumb, Modifier.fillMaxWidth().height(16.dp).padding(top = 2.dp), size = 360, scale = ContentScale.FillBounds, interactive = false)
             }
-            val length = rememberLength(a)
+            val length = clockOf(rememberMedia(a)?.seconds ?: 0.0)
             if (length.isNotEmpty()) {
                 Spacer(Modifier.width(6.dp))
                 Text(length, style = T.t.tiny, color = T.c.muted, maxLines = 1)
@@ -789,7 +796,7 @@ private fun ToolGroup(row: TRow.Tools, open: Boolean, onToggle: () -> Unit, onOp
 }
 
 @Composable
-private fun ToolLine(p: Part, onClick: () -> Unit) {
+internal fun ToolLine(p: Part, onClick: () -> Unit) {
     val nav = LocalNav.current
     val look = toolLook(p)
     val color = when (p.status) { "error" -> T.c.red; "completed" -> T.c.muted; else -> T.c.accent }

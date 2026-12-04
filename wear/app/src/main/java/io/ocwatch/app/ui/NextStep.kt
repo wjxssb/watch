@@ -219,7 +219,8 @@ fun NextStepSheet(sessionId: String, t: Transcript, msg: Msg, part: Part, onDism
  * has answered it. Null once anything came after it — a settled card never acts again.
  */
 fun liveNextStep(t: Transcript): Pair<Msg, Part>? {
-    val last = t.items.lastOrNull() ?: return null
+    // Notes between the turns (a run ending, a model change) are not the conversation moving on; a message is.
+    val last = t.items.lastOrNull { it.type == "assistant" || it.type == "user" } ?: return null
     if (last.type != "assistant") return null
     val part = last.parts.lastOrNull { it.kind == "tool" && it.name == NEXT_STEP } ?: return null
     return if (nextStepOpen(t, last, part)) last to part else null

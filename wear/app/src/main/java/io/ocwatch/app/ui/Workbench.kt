@@ -715,15 +715,25 @@ fun WorkbenchScreen(sessionId: String?) {
     }
     val openPtys = ptys?.filter { it["id"].text !in ptyClosing }
         ?.sortedWith(compareBy({ it["status"].text != "running" }, { !it["busy"].bool }, { it["idleSeconds"].long }))
-    ListScreen { ctx ->
-        item {
+    // What is open on the PC arrives a moment after the screen does, and a list that grows under the first row
+    // carries it off the top of the dial. Once both lists are in, the screen starts where it should: at the top.
+    val listState = androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState()
+    var placed by remember { mutableStateOf(false) }
+    LaunchedEffect(cards != null, ptys != null) {
+        if (!placed && cards != null && ptys != null) {
+            placed = true
+            runCatching { listState.scrollToItem(0) }
+        }
+    }
+    ListScreen(state = listState) { ctx ->
+        item(key = "head") {
             val counts = listOfNotNull(
                 (cards?.count { it["id"].text !in closing && it["id"].text !in hidden } ?: 0).takeIf { it > 0 }?.let { "$it 个窗口" },
                 (openPtys?.size ?: 0).takeIf { it > 0 }?.let { "$it 个终端" },
             ).joinToString(" · ")
             Heading("工作台", sub = counts.ifEmpty { shortPath(dir).ifEmpty { "~" } }, modifier = morph(ctx.spec))
         }
-        item {
+        item(key = "acts") {
             // Everything that opens something new is here, at the top; everything already open is the list below.
             Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 RoundAction(Ic.Folder, size = 40.dp, label = "文件", container = T.c.blue.copy(alpha = 0.22f), tint = T.c.blue) { nav.go("wbFiles", dir) }
@@ -737,10 +747,10 @@ fun WorkbenchScreen(sessionId: String?) {
         val hiddenHere = (all?.size ?: 0) - (list?.size ?: 0)
         // Nothing open at all: a faint mark in its place (rows close by swiping left, as everywhere on the watch).
         if (list != null && list.isEmpty() && openPtys?.isEmpty() != false && pcGame.isEmpty()) {
-            item { Icon(Ic.Windows, "电脑上没有打开的东西", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
+            item(key = "none") { Icon(Ic.Windows, "电脑上没有打开的东西", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
         }
-        if (list == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
-        if (feedError.isNotEmpty()) item { Text(feedError, style = T.t.tiny, color = T.c.yellow, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 12.dp)) }
+        if (list == null) item(key = "wait") { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
+        if (feedError.isNotEmpty()) item(key = "feed-error") { Text(feedError, style = T.t.tiny, color = T.c.yellow, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 12.dp)) }
         if (pcSilent) item(key = "pc-silent") {
             Row(morph(ctx.spec).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Ic.Warn, null, Modifier.size(14.dp), tint = T.c.yellow)
@@ -837,9 +847,13 @@ fun WorkbenchScreen(sessionId: String?) {
                             Box(Modifier.size(5.dp).clip(CircleShape).background(if (web) T.c.green else T.c.purple))
                             Spacer(Modifier.width(4.dp))
                             // Every row says what it is: a page, a program, a terminal — as the side panel does.
+                            // The program's name only where the window's own title does not already say it.
+                            val program = c.path("program", "name").text
+                            val title = c["title"].text
                             Text(
                                 (if (web) "网页 · " + c["url"].text.removePrefix("https://").removePrefix("http://").substringBefore('/').ifEmpty { "浏览器" }
-                                else "程序 · " + c.path("program", "name").text.ifEmpty { "窗口" }) + if (mine) "" else " · 代理的",
+                                else if (program.isEmpty() || title.contains(program, true)) "程序"
+                                else "程序 · $program") + if (mine) "" else " · 代理的",
                                 style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -894,12 +908,12 @@ fun WorkbenchScreen(sessionId: String?) {
                 },
             ) { TerminalRow(p) { nav.go("terminal", TermArgs(id, shortPath(p["cwd"].text).ifEmpty { "终端" }, directory = p["directory"].text.ifEmpty { null })) } }
         }
-        if (hiddenHere > 0) item {
+        if (hiddenHere > 0) item(key = "hidden") {
             Item("$hiddenHere 个隐藏的窗口", icon = Ic.Eye, tint = T.c.muted, modifier = morph(ctx.spec)) {
                 app.prefs.hiddenCards = emptySet(); hidden = emptySet()
             }
         }
-        if (!openPtys.isNullOrEmpty() && idleMinutes > 0) item {
+        if (!openPtys.isNullOrEmpty() && idleMinutes > 0) item(key = "pty-note") {
             Text(
                 "手表用过的终端，空闲超过 $idleMinutes 分钟会自动关闭", style = T.t.tiny, color = T.c.faint,
                 textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 18.dp, vertical = 2.dp),
