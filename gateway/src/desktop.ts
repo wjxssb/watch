@@ -18,21 +18,24 @@ async function run(args: string[], timeoutMs: number): Promise<{ code: number; o
   }
 }
 
-/** One listing at a time, shared by every caller that asks while it runs, and kept for a second. */
-let listing: { at: number; body: Promise<unknown> } | null = null
+/** One listing at a time: every caller while it runs shares it, and its answer is kept for a second after it came. */
+let inflight: Promise<unknown> | null = null
+let kept: { at: number; body: unknown } | null = null
 
 export async function desktopWindows(): Promise<unknown> {
-  const now = Date.now()
-  if (listing && now - listing.at < 1000) return listing.body
-  const body = run([], 5000).then(({ code, out }) => {
+  if (kept && Date.now() - kept.at < 1000) return kept.body
+  if (inflight) return inflight
+  inflight = run([], 5000).then(({ code, out }) => {
     try {
       const r = JSON.parse(out)
       if (code === 0 && r && Array.isArray(r.windows)) return r
     } catch {}
     return { known: false, windows: [] }
-  })
-  listing = { at: now, body }
-  return body
+  }).then((body) => {
+    kept = { at: Date.now(), body }
+    return body
+  }).finally(() => { inflight = null })
+  return inflight
 }
 
 export async function desktopRoute(path: string, req: Request): Promise<Response | null> {
@@ -42,7 +45,7 @@ export async function desktopRoute(path: string, req: Request): Promise<Response
     try { window = String(((await req.json()) as any)?.window ?? "") } catch {}
     if (!/^0x[0-9a-f]{1,8}$/i.test(window)) return json({ ok: false, error: "bad_window" }, 400)
     const { code } = await run(["activate", window], 3000)
-    listing = null                                   // the order changed: the next listing is a fresh one
+    kept = null                                      // the order changed: the next listing is a fresh one
     return json({ ok: code === 0 }, code === 0 ? 200 : 409)
   }
   return null
