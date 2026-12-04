@@ -155,6 +155,18 @@ export function playCommand(file: string, out: string, edge: number, video: bool
 /** Transcodes under way, by their cache name: a second watch (or a second tap) waits for the first one's work. */
 const making = new Map<string, Promise<string | undefined>>()
 
+/**
+ * One transcode at a time. ffmpeg runs in this service's own cgroup, and scaling a 4K recording down to the dial
+ * peaks at about half a gigabyte of it (measured 2026-12-03: 531 MB for 4K, 214 MB for 1080p). Two at once would
+ * double that and could have the kernel kill the gateway itself, so a second recording waits for the first.
+ */
+let queue: Promise<unknown> = Promise.resolve()
+function queued<T>(work: () => Promise<T>): Promise<T> {
+  const next = queue.then(work, work)
+  queue = next.then(() => undefined, () => undefined)
+  return next
+}
+
 /** The playable copy of [info], made if it is not in the cache yet; undefined when ffmpeg could not make one. */
 export async function playable(info: MediaInfo, size: number): Promise<string | undefined> {
   const st = statSync(info.path)
@@ -165,14 +177,14 @@ export async function playable(info: MediaInfo, size: number): Promise<string | 
   const already = making.get(name)
   if (already) return already
   // A whole minute of film takes a few seconds to encode; the watch waits with its download ring showing.
-  const work = (async () => {
+  const work = queued(async () => {
     mkdirSync(MEDIA_DIR, { recursive: true, mode: 0o700 })
     const temp = `${out}.${process.pid}.part`
     const ok = await run(playCommand(info.path, temp, edge, info.video), 10 * 60_000)
     if (!ok || !existsSync(temp)) return undefined
     renameSync(temp, out)
     return out
-  })().finally(() => making.delete(name))
+  }).finally(() => making.delete(name))
   making.set(name, work)
   return work
 }
