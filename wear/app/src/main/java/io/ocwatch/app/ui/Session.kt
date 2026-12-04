@@ -424,7 +424,8 @@ fun SessionScreen(sessionId: String) {
         // "New" = the end of the conversation changed since the wearer stopped following: earlier messages loaded
         // above are not new, and words streaming into a paragraph already there are (Codex on #7).
         var tailWhenLeft by remember { mutableStateOf<Any?>(null) }
-        LaunchedEffect(follow) { tailWhenLeft = if (follow) null else tailMark(t) }
+        // Taken once the conversation is loaded and back at its place: a transcript still empty is no baseline.
+        LaunchedEffect(follow, restored, t.loaded) { tailWhenLeft = if (follow || !restored || !t.loaded) null else tailMark(t) }
         val changedBelow by remember(t) { derivedStateOf { tailWhenLeft.let { it != null && tailMark(t) != it } } }
         val newBelow = card != null || changedBelow
         val jumpPress = rememberPress(0.9f)
@@ -498,7 +499,8 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
 
 /** The end of the conversation as it stands: changes when anything arrives or grows there, not when older pages load. */
 internal fun tailMark(t: Transcript): Any = t.items.lastOrNull()?.let { m ->
-    listOf(m.id, m.json, m.parts.size, m.parts.lastOrNull()?.let { listOf(it.text.length, it.inputText.length, it.status, it.done) })
+    // Every part of the newest message: calls run side by side, and an earlier one can finish after a later one starts.
+    listOf(m.id, m.json, m.parts.map { listOf(it.text.length, it.inputText.length, it.status, it.done, it.error.length, it.content.size) })
 } ?: ""
 
 /** What a turn is doing at this moment, in a word and a mark. */

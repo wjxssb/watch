@@ -45,4 +45,12 @@ class ConversationMotionTest {
         p.text += "lo"
         org.junit.Assert.assertNotEquals(before, tailMark(tr))
     }
+
+    @Test fun anEarlierCallFinishingIsNewBelowToo() {
+        val first = tool("read", false)
+        val tr = t(user(), assistant(first, tool("grep", false)))
+        val before = tailMark(tr)
+        first.status = "completed"; first.done = true
+        org.junit.Assert.assertNotEquals(before, tailMark(tr))
+    }
 }
