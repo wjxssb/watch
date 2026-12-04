@@ -48,8 +48,16 @@ const LEVELS = [
 ]
 
 const byDevice = new Map<string, Set<Live>>()
-/** The longest pause kept between two inputs that arrived together (a double-click's clicks are closer than this). */
+/** The longest pause kept between two button presses/releases that arrived together (a double-click's are closer). */
 const INPUT_GAP_MS = 600
+
+/**
+ * How long a button press/release made at [made] (the watch's clock) waits before going on, the last one having been
+ * made at [lastMade] and done at [lastDone] (here, at [now]): as far after it as it was made, up to INPUT_GAP_MS.
+ */
+export function buttonWait(made: number, lastMade: number, lastDone: number, now: number): number {
+  return Math.max(0, lastDone + Math.min(INPUT_GAP_MS, Math.max(0, made - lastMade)) - now)
+}
 
 // ---------------------------------------------------------------- where the screen and the sound are
 
@@ -267,10 +275,10 @@ export class Live {
   private gen = 0
   private level = 0
   private dropping = false
-  /** Window input from the watch, put on in order (see message), and when the last one was made and sent on. */
+  /** Window input from the watch, put on in order (see message); when its last button press/release was made and done. */
   private inputs: Promise<void> = Promise.resolve()
-  private lastMade?: number
-  private lastSent = 0
+  private lastButtonMade?: number
+  private lastButtonDone = 0
   private calmSince = Date.now()
   private restartAt = 0
   private heard = Date.now()
@@ -335,25 +343,27 @@ export class Live {
     // answered, on this watch's lasting connection for the window (hands.ts: a held button stays held between
     // messages). So the PC gets the clicks as far apart as the hand made them, only later: a double-click stays one
     // however slow the link. Only a refusal is told back.
-    // Inputs that arrive bunched (a link that stalled and caught up) go on as far apart as they were made, up to
-    // INPUT_GAP_MS each, so a double-click stays one; arriving later than that, they go at once. Each is answered.
+    // One at a time, each once the one before is done, in order, each answered. A button's press or release (what
+    // makes a double-click) goes on as far after the last one as it was made, up to INPUT_GAP_MS, counted from when
+    // that one was done (the feed may take a while over a press, staging its window: the clicks after it are not
+    // squeezed together). Moves, keys and text go on as they come (a drag never falls behind).
     if (m.input && typeof m.input === "object" && HANDS_OPS.has(String(m.input.op))) {
       const { n, t, ...body } = m.input
       const made = Number(t)
+      const button = body.op === "pointer" && (body.action === "down" || body.action === "up" || body.action === "click")
       this.inputs = this.inputs.then(async () => {
-        if (Number.isFinite(made) && this.lastMade !== undefined) {
-          const due = this.lastSent + Math.min(INPUT_GAP_MS, Math.max(0, made - this.lastMade))
-          const wait = due - Date.now()
+        if (button && Number.isFinite(made) && this.lastButtonMade !== undefined) {
+          const wait = buttonWait(made, this.lastButtonMade, this.lastButtonDone, Date.now())
           if (wait > 0) await Bun.sleep(wait)
         }
-        if (Number.isFinite(made)) this.lastMade = made
-        this.lastSent = Date.now()
         if (this.ended) return
-        // Written now (in order); its answer comes when the feed has done it, without holding up the next one.
-        handsCall(this.device, { ...body, card: this.cardId }, 20_000, feedSocket()).then(
-          (reply) => this.text(reply?.ok === false ? { type: "input", n, error: String(reply.error ?? "refused"), code: reply.code } : { type: "input", n }),
-          (err) => this.text({ type: "input", n, error: String((err as Error)?.message ?? err) }),
-        )
+        try {
+          const reply = await handsCall(this.device, { ...body, card: this.cardId }, 20_000, feedSocket())
+          this.text(reply?.ok === false ? { type: "input", n, error: String(reply.error ?? "refused"), code: reply.code } : { type: "input", n })
+        } catch (err) {
+          this.text({ type: "input", n, error: String((err as Error)?.message ?? err) })
+        }
+        if (button && Number.isFinite(made)) { this.lastButtonMade = made; this.lastButtonDone = Date.now() }
       })
     }
     if ("audio" in m) {

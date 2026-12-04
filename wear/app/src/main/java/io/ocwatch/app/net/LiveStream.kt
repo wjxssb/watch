@@ -82,10 +82,11 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     }
 
     /**
-     * Waits (up to [timeoutMs]) until every input sent over the socket has been answered, or the socket went: what
-     * goes another way afterwards (a page's back, reload) never overtakes a click still being done.
+     * Waits until every input sent over the socket has been answered, or the socket went: what goes another way
+     * afterwards (a page's back, reload) never overtakes a click still being done. The gateway answers each input
+     * within 20 s (or ends its connection, which answers all with an error), so [timeoutMs] is only a last guard.
      */
-    suspend fun inputSettled(timeoutMs: Long = 4000) {
+    suspend fun inputSettled(timeoutMs: Long = 30_000) {
         val until = SystemClock.uptimeMillis() + timeoutMs
         while (inputDone < inputN && connected && !closed && SystemClock.uptimeMillis() < until) kotlinx.coroutines.delay(10)
     }
@@ -311,6 +312,8 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                 if (closed || !alive) return@post
                 // The count of failures goes back to zero only once a picture came through again (below): a connection
                 // that opens and fails again and again still ends in still pictures.
+                // Inputs are numbered and answered per connection: a new one starts with nothing outstanding.
+                inputN = 0L; inputDone = 0L
                 connected = true; everOpen = true
                 if (!dark && hasSurface) videoRequest?.let { webSocket.send(it) }
                 if (audioOn) webSocket.send("""{"audio":true}""")
@@ -364,7 +367,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = main.post {
             if (!alive) return@post
             alive = false
-            current = null; ws = null; connected = false; described = false; window = 0L
+            current = null; ws = null; connected = false; inputDone = inputN   // its unanswered inputs are never awaited; described = false; window = 0L
             // Ended on purpose by the PC (the window closed, another screen took over, the watch was unpaired): not
             // again. Anything else, a plain close included, is an interruption (the watch's own closes never get here:
             // their listener is no longer alive).
@@ -375,7 +378,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = main.post {
             if (!alive) return@post
             alive = false
-            current = null; ws = null; connected = false; described = false; window = 0L
+            current = null; ws = null; connected = false; inputDone = inputN   // its unanswered inputs are never awaited; described = false; window = 0L
             // An old gateway has no live windows: still pictures, as before.
             if (response?.code == 404 || response?.code == 400) { videoError = "The PC cannot send a live picture"; return@post }
             scheduleReconnect()
