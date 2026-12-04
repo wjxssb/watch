@@ -105,7 +105,7 @@ private fun rowVersion(r: TRow, open: Boolean, t: Transcript): Any = when (r) {
     is TRow.User -> listOf(r.msg.json, r.msg.parts.map { it.text })
     is TRow.Block -> r.block
     is TRow.Say -> r.part.text
-    is TRow.Think -> listOf(open, r.part.text, r.part.done)
+    is TRow.Think -> "think"      // one height, live or done: it never opens in place
     is TRow.Tools -> listOf(open, r.parts.map { listOf(it.name, it.status, it.inputText, it.input, it.content, it.error, it.metadata) })
     is TRow.Files -> r.parts.map { it.input }
     // The card changes when it is answered, which is a message of its own arriving after it.
@@ -138,7 +138,11 @@ private fun blocksOf(p: Part): List<MdBlock> {
     return markdownBlocks(text).also { blockCache[p] = text to it }
 }
 
-internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean): List<TRow> {
+/**
+ * [seen]: the thoughts this screen has shown while they were being written. Such a thought keeps its row once it
+ * is done even when the thinking is not shown, so no row ever vanishes from under the wearer's eyes.
+ */
+internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean, seen: MutableSet<String>? = null): List<TRow> {
     val rows = ArrayList<TRow>()
     for (m in t.items) {
         when (m.type) {
@@ -150,7 +154,11 @@ internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean): 
                     val p = parts[i]
                     when (p.kind) {
                         "text" -> if (p.text.isBlank()) { if (!p.done) rows.add(TRow.Say(m, p, i)) } else blocksOf(p).forEachIndexed { n, b -> rows.add(TRow.Block(m, b, i, n)) }
-                        "reasoning" -> if (showThinking || !p.done) rows.add(TRow.Think(m, p, i))
+                        "reasoning" -> {
+                            val row = TRow.Think(m, p, i)
+                            if (!p.done) seen?.add(row.key)
+                            if (!p.done || seen?.contains(row.key) == true || (showThinking && p.text.isNotBlank())) rows.add(row)
+                        }
                         // Files the answer carries (a picture it made, a recording it took) belong in the
                         // transcript where they were put, not behind a tool line.
                         "file" -> {
@@ -198,6 +206,8 @@ data class SessionView(
     val offset: Int = 0,
     val verbose: Boolean = false,
     val expanded: androidx.compose.runtime.snapshots.SnapshotStateList<String> = mutableStateListOf(),
+    /** Thoughts shown here while they were written (buildRows' `seen`); outlives going to another page and back. */
+    val seenThoughts: MutableSet<String> = HashSet(),
 )
 
 object SessionViews {
@@ -253,7 +263,10 @@ fun SessionScreen(sessionId: String) {
 
     LaunchedEffect(sessionId) { store.lastSessionId = sessionId; store.loadTranscript(t) }
 
-    val rows by remember(t) { derivedStateOf { buildRows(t, app.ui.showThinking, verbose) } }
+    // A plain set, not state: it only remembers, it never makes the rows be worked out again. Kept with the
+    // reading position, so a thought opened on its own page and finished there is still a row on coming back.
+    val seenThoughts = view.seenThoughts
+    val rows by remember(t) { derivedStateOf { buildRows(t, app.ui.showThinking, verbose, seenThoughts) } }
 
     // Follow the newest content only while the wearer is at the end of the transcript.
     var follow by remember { mutableStateOf(view.follow) }
@@ -360,7 +373,7 @@ fun SessionScreen(sessionId: String) {
                         is TRow.User -> UserBubble(r.msg) { nav.go("message", MessageArgs(sessionId, r.msg)) }
                         is TRow.Block -> MarkdownBlock(r.block, Modifier.padding(horizontal = 4.dp))
                         is TRow.Say -> AssistantText(r.part)
-                        is TRow.Think -> ThinkRow(r.part, expanded.contains(r.key)) { if (!expanded.remove(r.key)) expanded.add(r.key) }
+                        is TRow.Think -> ThinkRow(r.part) { nav.go("thought", ThoughtArgs(t, r.msg.id, r.msg.parts.indexOf(r.part).coerceAtLeast(0), r.part)) }
                         is TRow.Tools -> ToolGroup(r, expanded.contains(r.key), onToggle = { if (!expanded.remove(r.key)) expanded.add(r.key) }) { p -> nav.go("tool", p) }
                         is TRow.Files -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (p in r.parts) AttachmentView(remember(p.input) { messageFile(p) }, large = true)
@@ -732,30 +745,6 @@ private fun AssistantText(part: Part) {
 
 /** How often the view follows a stream at most: four times a second is enough to keep the end in sight. */
 private const val STREAM_SCROLL_MS = 250L
-
-/** How much of a thought still being written is shown: enough to read, little enough to stand still. */
-private const val THINKING_TAIL = 220
-
-@Composable
-private fun ThinkRow(part: Part, open: Boolean, onToggle: () -> Unit) {
-    val secs = if (part.ended > part.started && part.started > 0) (part.ended - part.started) / 1000 else 0
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onToggle).padding(vertical = 2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Ic.Thought, null, Modifier.size(13.dp), tint = T.c.purple)
-            Spacer(Modifier.width(5.dp))
-            Text(if (!part.done) "Thinking" else if (secs > 0) "Thought for ${secs} s" else "Thinking", style = T.t.tiny, color = T.c.purple)
-            if (!part.done) { Spacer(Modifier.width(6.dp)); Dots(T.c.purple) }
-        }
-        if (open || !part.done) {
-            // While it is still thinking, the newest lines only, open or not: the whole of a thought that grows
-            // word by word made the row grow without end, which pulled the conversation down on every word and
-            // could not be read (2026-12-04, the user). All of it is there once the thought is done.
-            val tail = part.text.takeLast(THINKING_TAIL).let { if (part.text.length > THINKING_TAIL) "…$it" else it }
-            val text = if (open && part.done) part.text else tail
-            if (text.isNotBlank()) Text(text.trim(), style = T.t.small.copy(fontStyle = FontStyle.Italic), color = T.c.muted, modifier = Modifier.padding(start = 18.dp, top = 2.dp))
-        }
-    }
-}
 
 /** The file or page a tool call worked on, if it names one. */
 fun toolTarget(p: Part): String? {

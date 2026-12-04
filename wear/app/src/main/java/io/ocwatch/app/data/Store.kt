@@ -663,7 +663,11 @@ class Store(val api: Api, val link: Link) {
                 val kind = if (type.startsWith("session.text.")) "text" else "reasoning"
                 val p = nth(m, kind, d["ordinal"].long.toInt())
                 when (type.substringAfterLast('.')) {
-                    "delta" -> p.text += d["delta"].text
+                    "delta" -> {
+                        // A live thought knows when it began, so its row can say how long it has been thinking.
+                        if (p.started == 0L) p.started = System.currentTimeMillis()
+                        p.text += d["delta"].text
+                    }
                     "ended" -> {
                         p.text = d["text"].text.ifEmpty { p.text }
                         p.done = true

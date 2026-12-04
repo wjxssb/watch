@@ -19,6 +19,7 @@ import io.ocwatch.app.data.Msg
 import io.ocwatch.app.data.Part
 import io.ocwatch.app.data.Transcript
 import io.ocwatch.app.net.jsonOf
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -36,6 +37,7 @@ fun DemoScreen(arg: String) {
         "media" -> DemoFiles(dir, media = true)
         "tool" -> DemoTool(dir)
         "card", "cardrow" -> DemoCard()
+        "think" -> DemoThink()
     }
 }
 
@@ -143,6 +145,35 @@ private fun DemoCard() {
             }
             Column(morph(ctx.spec)) { NextStepRow(answered, msg, part) }
         }
+    }
+}
+
+/** A thought streaming word by word, then the answer below it: the row must not move or grow. */
+@Composable
+private fun DemoThink() {
+    val nav = LocalNav.current
+    val t = remember { Transcript("ses_think") }
+    val thought = remember { Part("reasoning").apply { started = System.currentTimeMillis() } }
+    val answer = remember { Part("text") }
+    val msg = remember { Msg("msg_think", jsonOf("id" to "msg_think", "type" to "assistant")).also { it.parts.add(thought); it.parts.add(answer); t.items.add(it) } }
+    // Streams on outside the screen, so the thought goes on while its own page is open.
+    remember { kotlinx.coroutines.MainScope().launch {
+        val words = ("**Reading the list code** The transcript follows the stream while the wearer is at the end. " +
+            "A row that grows on every word pulls the view down. **Checking the thought row** It showed the newest 220 " +
+            "characters while live, then folded away when done, so everything below jumped. A fixed height fixes that.")
+            .split(' ')
+        for (w in words) {
+            kotlinx.coroutines.delay(120)
+            thought.text += (if (thought.text.isEmpty()) "" else if (w.startsWith("**") && !thought.text.endsWith("**")) "\n\n" else " ") + w +
+                (if (w.endsWith("**")) "\n\n" else "")
+        }
+        thought.ended = System.currentTimeMillis(); thought.done = true
+        answer.text = "The thought is now one quiet row."; answer.done = true
+    } }
+    ListScreen { ctx ->
+        item(key = "u") { Markdown("Why does the view jump?", reading(ctx).padding(horizontal = 4.dp)) }
+        item(key = "think") { Column(morph(ctx.spec)) { ThinkRow(thought) { nav.go("thought", ThoughtArgs(t, msg.id, 0, thought)) } } }
+        item(key = "a") { Column(morph(ctx.spec)) { if (answer.done) Markdown(answer.text) else Dots() } }
     }
 }
 
