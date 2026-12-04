@@ -501,7 +501,7 @@ fun AppsScreen(sessionId: String) {
 private fun allKeys(all: List<Triple<JsonObject, ImageBitmap?, Boolean>>): List<Pair<String, String>> =
     GameHub.games.map { gameKey(it) to it.appName } + all.map { appKey(it.first) to it.first["name"].text }
 
-private suspend fun desktopApps(app: App) =
+internal suspend fun desktopApps(app: App) =
     app.store.api.rpc(WB, "applications", jsonOf()).arr.mapNotNull { it.obj }
         .map { a -> Triple(a, decodeIcon(a["icon"].obj), a["running"].bool) }
 

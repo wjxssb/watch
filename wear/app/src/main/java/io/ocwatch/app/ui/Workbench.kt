@@ -59,6 +59,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -713,6 +716,25 @@ fun WorkbenchScreen(sessionId: String?) {
         if (pcQuitFailed == name) store.toast("$name was not confirmed closed: have a look on the PC")
         else if (pcGame == name) store.toast("$name is still running: it did not close; you can try again")
     }
+    // Everything open on the PC's own desktop, newest used first (scripts/desktop-windows.py): listed as it is, not only
+    // what was opened from here (2026-12-04, the user: 「直接显示当前电脑上所有打开的窗口和应用」). Asked again every few seconds
+    // while this screen is in front; an older PC that does not know the question answers nothing and nothing changes.
+    var pcWindows by remember { mutableStateOf<List<JsonObject>?>(null) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            // Debug builds: a listing handed in by the demo stands in for the PC's (Demo.kt, "wb:").
+            DemoDesktop.windows?.takeIf { io.ocwatch.app.BuildConfig.DEBUG }?.let { pcWindows = it; delay(4000); continue }
+            runCatching { app.api.get("/watch/desktop/windows") }.onSuccess { r ->
+                pcWindows = if (r["known"].bool) r["windows"].arr.mapNotNull { it.obj } else emptyList()
+            }.onFailure { if (pcWindows == null) pcWindows = emptyList() }
+            delay(4000)
+        }
+    }
+    // The programs' own icons (the list 应用 shows), by desktop id.
+    val appIcons by produceState<Map<String, ImageBitmap?>>(emptyMap()) {
+        value = runCatching { desktopApps(app).associate { (a, icon, _) -> a["id"].text to icon } }.getOrDefault(emptyMap())
+    }
+    var showAll by rememberSaveable { mutableStateOf(false) }
     val openPtys = ptys?.filter { it["id"].text !in ptyClosing }
         ?.sortedWith(compareBy({ it["status"].text != "running" }, { !it["busy"].bool }, { it["idleSeconds"].long }))
     // What is open on the PC arrives a moment after the screen does, and a list that grows under the first row
@@ -728,7 +750,8 @@ fun WorkbenchScreen(sessionId: String?) {
     ListScreen(state = listState) { ctx ->
         item(key = "head") {
             val counts = listOfNotNull(
-                (cards?.count { it["id"].text !in closing && it["id"].text !in hidden } ?: 0).takeIf { it > 0 }?.let { many(it, "window") },
+                ((cards?.count { it["id"].text !in closing && it["id"].text !in hidden } ?: 0) +
+                    (pcWindows?.count { it["card"].text.isEmpty() } ?: 0)).takeIf { it > 0 }?.let { many(it, "window") },
                 (openPtys?.size ?: 0).takeIf { it > 0 }?.let { many(it, "terminal") },
             ).joinToString(" · ")
             Heading("Workbench", sub = counts.ifEmpty { shortPath(dir).ifEmpty { "~" } }, modifier = morph(ctx.spec))
@@ -746,7 +769,7 @@ fun WorkbenchScreen(sessionId: String?) {
         val list = all?.filter { it["id"].text !in hidden }
         val hiddenHere = (all?.size ?: 0) - (list?.size ?: 0)
         // Nothing open at all: a faint mark in its place (rows close by swiping left, as everywhere on the watch).
-        if (list != null && list.isEmpty() && openPtys?.isEmpty() != false && pcGame.isEmpty()) {
+        if (list != null && list.isEmpty() && pcWindows.isNullOrEmpty() && openPtys?.isEmpty() != false && pcGame.isEmpty()) {
             item(key = "none") { Icon(Ic.Windows, "Nothing is open on the PC", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
         }
         if (list == null) item(key = "wait") { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
@@ -827,8 +850,40 @@ fun WorkbenchScreen(sessionId: String?) {
         }
         // Nothing of a game on the PC now: nothing is said about it (the user, 2026-11-30: a closed game is closed; a
         // line saying so stayed for minutes, also after the screen was built anew, and only got in the way).
-        items(list?.size ?: 0, key = { list!![it]["id"].text }) { i ->
-            val c = list!![i]
+        // One list of what is open: windows of the side panel first (pages, the agent's), then every window on the PC's
+        // desktop, the one used last first, a window the panel shows already as that card. Three at a glance; the rest
+        // fold into one row, as tool calls do in a conversation.
+        val cardIds = list?.map { it["id"].text }?.toSet() ?: emptySet()
+        val shownOnDesktop = pcWindows?.mapNotNull { it["card"].text.ifEmpty { null } }?.toSet() ?: emptySet()
+        val entries: List<Pair<String, JsonObject>> = buildList {
+            list?.filter { it["id"].text !in shownOnDesktop }?.forEach { add("card" to it) }
+            pcWindows?.forEach { w ->
+                val card = list?.firstOrNull { it["id"].text == w["card"].text }
+                when {
+                    card != null -> add("card" to card)
+                    // A window shown by a card hidden from the watch, or one being closed: not listed again.
+                    w["card"].text.isNotEmpty() && (w["card"].text in hidden || w["card"].text in closing) -> {}
+                    else -> add("win" to w)
+                }
+            }
+        }
+        val folded = entries.size > WB_AT_A_GLANCE && !showAll
+        val visible = if (folded) entries.take(WB_AT_A_GLANCE) else entries
+        items(visible.size, key = { visible[it].let { (k, j) -> if (k == "card") j["id"].text else "w" + j["window"].text } }) { i ->
+            val (kind, c) = visible[i]
+            Box(Modifier.animateItem(fadeInSpec = androidx.compose.animation.core.tween(240), placementSpec = null, fadeOutSpec = null)) {
+            if (kind == "win") {
+                val sameApp = pcWindows?.count { it["app"].text == c["app"].text && c["app"].text.isNotEmpty() } ?: 0
+                DesktopWindowRow(c, appIcons[c["app"].text], morph(ctx.spec)) {
+                    val appId = c["app"].text
+                    if (!c["openable"].bool || appId.isEmpty()) { store.toast(if (appId.isEmpty()) "This window opens only on the PC" else "This one runs OpenCode itself: open it on the PC"); return@DesktopWindowRow }
+                    // Several windows of one program: this one is made the active one first, so the panel takes it.
+                    if (sameApp > 1) store.act("Open the window") {
+                        runCatching { app.api.post("/watch/desktop/activate", jsonOf("window" to c["window"].text)) }
+                        openDesktopApp(app, nav, jsonOf("id" to appId, "name" to c["appName"].text.ifEmpty { c["title"].text }), sessionId ?: "")
+                    } else openDesktopApp(app, nav, jsonOf("id" to appId, "name" to c["appName"].text.ifEmpty { c["title"].text }), sessionId ?: "")
+                }
+            } else {
             val id = c["id"].text
             val web = c["kind"].text == "web"
             val ctx2 = LocalContext.current
@@ -885,6 +940,17 @@ fun WorkbenchScreen(sessionId: String?) {
                     })
                 },
             ) { row() }
+            }
+            }
+        }
+        if (entries.size > WB_AT_A_GLANCE) item(key = "fold") {
+            val rest = entries.drop(WB_AT_A_GLANCE)
+            FoldRow(
+                open = showAll, count = rest.size,
+                icons = rest.take(4).map { (k, j) -> if (k == "win") appIcons[j["app"].text] else null },
+                names = rest.take(3).map { (k, j) -> if (k == "win") j["appName"].text.ifEmpty { j["title"].text } else cardName(j) },
+                modifier = morph(ctx.spec),
+            ) { showAll = !showAll }
         }
         // The PC's terminals, in the same list and with the same swipe: every one its OpenCode knows, whoever
         // opened it. Ones the watch used close by themselves once they have been idle long enough.
@@ -919,6 +985,73 @@ fun WorkbenchScreen(sessionId: String?) {
                 textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 18.dp, vertical = 2.dp),
             )
         }
+    }
+}
+
+/** Rows shown before the rest of what is open folds away. */
+private const val WB_AT_A_GLANCE = 3
+
+/**
+ * A window open on the PC's desktop that is not on the watch yet: the program's icon, the window's title, which program
+ * it is and whether it is the one in front. A tap opens that very window in the side panel (never a second copy).
+ */
+@Composable
+private fun DesktopWindowRow(w: JsonObject, icon: ImageBitmap?, modifier: Modifier, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val press = rememberPress()
+    val openable = w["openable"].bool
+    val name = w["appName"].text.ifEmpty { w["wmClass"].text }
+    Row(
+        modifier.fillMaxWidth().pressScale(press).clip(RoundedCornerShape(20.dp)).background(T.c.surface)
+            .pressClick(press) { Haptics.tick(ctx); onClick() }.padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(66.dp, 46.dp).clip(RoundedCornerShape(8.dp)).background(T.c.surfaceHi), contentAlignment = Alignment.Center) {
+            if (icon != null) androidx.compose.foundation.Image(icon, null, Modifier.size(30.dp))
+            else Text(name.take(1).uppercase().ifEmpty { "·" }, style = T.t.title, color = T.c.accent)
+        }
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
+            Text(w["title"].text.ifEmpty { name }, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = if (openable) T.c.text else T.c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Ic.Computer, null, Modifier.size(10.dp), tint = if (w["active"].bool) T.c.green else T.c.faint)
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    listOfNotNull(name.ifEmpty { null }, if (w["active"].bool) "in front" else null, if (!openable) "PC only" else null).joinToString(" · ").ifEmpty { "On the PC" },
+                    style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** What folded away, in one row: how many, their icons and first names; a tap unfolds it (and folds it again). */
+@Composable
+private fun FoldRow(open: Boolean, count: Int, icons: List<ImageBitmap?>, names: List<String>, modifier: Modifier, onToggle: () -> Unit) {
+    val ctx = LocalContext.current
+    val press = rememberPress()
+    val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 180f else 0f, androidx.compose.animation.core.tween(220), label = "fold")
+    Row(
+        modifier.fillMaxWidth().pressScale(press).clip(RoundedCornerShape(20.dp)).background(T.c.surface)
+            .pressClick(press) { Haptics.tick(ctx); onToggle() }.padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!open) {
+            // The folded programs' icons, overlapping a little, like a stack.
+            Box(Modifier.width((16 + 10 * (icons.size - 1).coerceAtLeast(0)).dp).height(16.dp)) {
+                icons.forEachIndexed { i, ic ->
+                    Box(Modifier.padding(start = (10 * i).dp).size(16.dp).clip(CircleShape).background(T.c.surfaceHi).border(1.dp, T.c.surface, CircleShape), contentAlignment = Alignment.Center) {
+                        if (ic != null) androidx.compose.foundation.Image(ic, null, Modifier.size(12.dp)) else Box(Modifier.size(5.dp).clip(CircleShape).background(T.c.faint))
+                    }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(if (open) "Fold" else "$count more", style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1)
+            if (!open && names.isNotEmpty()) Text(names.joinToString(" · "), style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Ic.Down, null, Modifier.size(14.dp).graphicsLayer { rotationZ = turn }, tint = T.c.faint)
     }
 }
 
@@ -1584,6 +1717,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             act(jsonOf("op" to "pointer", "card" to cardId, "action" to action, "x" to f.x, "y" to f.y, "unit" to "fraction", *extra.toList().toTypedArray()))
         // A precise press-and-drag in progress (long-press, then move): drawn on the dial, sent when the finger lifts.
         var dragPath by remember { mutableStateOf<List<Offset>>(emptyList()) }
+        // The live picture's view, and a count of the parts it has put in place (for the backdrop behind it).
+        var surfaceView by remember(cardId) { mutableStateOf<LiveSurface?>(null) }
+        var placedTick by remember(cardId) { mutableIntStateOf(0) }
         Box(
             Modifier.fillMaxSize()
                 .edgeBackOnly() // a drag across the window is the program's (or the view's), not "go back"
@@ -1799,40 +1935,61 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     },
             ) else if (!liveOk) Dots(modifier = Modifier.align(Alignment.Center))
             if (live.videoError == null && bw > 0 && bh > 0) {
-                // The live picture: the part of the window the PC sends, laid where that part is and moved with the
-                // view by the GPU (pinching stays smooth; the sharp part for the new view follows a moment later).
-                val region = live.shown ?: live.requestedRegion()?.takeIf { it.w > 0 } ?: io.ocwatch.app.net.LiveStream.Region(-1, 0, 0, bw, bh, 2, 2, bw, bh)
-                val s1 = imgW(1f) / bw
+                // The live picture: the view stands for the whole window, placed and moved exactly like the still above
+                // (by the GPU: pinching stays smooth); each frame is laid where its part of the window is by the view
+                // itself, in the draw that shows it (LiveSurface), so a new part never appears where the old one was.
                 androidx.compose.ui.viewinterop.AndroidView(
-                    factory = { c -> LiveSurface(c, live) },
+                    factory = { c -> LiveSurface(c, live).also { surfaceView = it; it.onPlaced = { placedTick++ } } },
                     modifier = Modifier.wrapContentSize(Alignment.TopStart, unbounded = true)
-                        .requiredSize(with(density) { (region.w * s1).coerceAtLeast(1f).toDp() }, with(density) { (region.h * s1).coerceAtLeast(1f).toDp() })
+                        .requiredSize(with(density) { imgW(1f).toDp() }, with(density) { imgH(1f).toDp() })
                         .graphicsLayer {
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
                             scaleX = zoom; scaleY = zoom
-                            translationX = posX() + region.x * s1 * zoom; translationY = posY() + region.y * s1 * zoom
+                            translationX = posX(); translationY = posY()
                             // Kept (its surface is how the live picture comes back) but hidden while still pictures stand in.
                             alpha = if (liveOk) 1f else 0f
                         },
                 )
+                // Behind it, the newest pixels of every part seen so far: refreshed when a new part has come in and now
+                // and then while the picture plays, so moving past the part being sent shows the window as it is.
+                LaunchedEffect(live, liveOk, bw, bh) {
+                    if (!liveOk) return@LaunchedEffect
+                    val bdW = kotlin.math.min(bw, 960).coerceAtLeast(16)
+                    val bdH = (bdW.toLong() * bh / bw).toInt().coerceAtLeast(16)
+                    val bd = Backdrop(bdW, bdH)
+                    frame = bd.seed(frame?.asAndroidBitmap())
+                    var seenTick = -1
+                    while (isActive) {
+                        val sv = surfaceView
+                        if (sv != null && placedTick != seenTick) delay(250)     // a few frames of the new part first
+                        if (sv != null) runCatching { bd.take(sv) }.getOrNull()?.let { frame = it; seenTick = placedTick }
+                        // Every 2 s while it plays; at once when another part has come in.
+                        val until = android.os.SystemClock.uptimeMillis() + 2000
+                        while (isActive && placedTick == seenTick && android.os.SystemClock.uptimeMillis() < until) delay(100)
+                    }
+                }
                 // Which part to send, at what size: settled a moment after the view stops moving. Whole (zoom 1): all
-                // of it at the dial's size. Zoomed: what is in view and a margin around it, at the dial's sharpness.
-                LaunchedEffect(live, zoom, pan, w, h, bw, bh, live.connected) {
-                    if (live.shown != null) delay(220)
+                // of it at the dial's size. Zoomed: what is in view and a wide margin around it (so most moves stay
+                // inside it and nothing has to change), at the dial's sharpness. Read through a flow, not as keys: a
+                // key changing on every move of the finger made the whole screen compose again at every move.
+                LaunchedEffect(live, w, h, bw, bh) {
+                  snapshotFlow { Triple(zoom, pan, live.connected) }.collectLatest {
+                    if (live.shown != null) delay(150)
                     fun even(v: Float) = (kotlin.math.round(v / 2f) * 2).toInt().coerceAtLeast(16)
-                    if (zoom <= 1.01f) { live.requestVideo(null, even(imgW(1f)), even(imgH(1f))); return@LaunchedEffect }
+                    if (zoom <= 1.01f) { live.requestVideo(null, even(imgW(1f)), even(imgH(1f))); return@collectLatest }
                     val per = imgW() / bw // dial pixels per window pixel now
                     val vx0 = ((0f - posX()) / per).coerceIn(0f, bw.toFloat()); val vx1 = ((w - posX()) / per).coerceIn(0f, bw.toFloat())
                     val vy0 = ((0f - posY()) / per).coerceIn(0f, bh.toFloat()); val vy1 = ((h - posY()) / per).coerceIn(0f, bh.toFloat())
-                    if (vx1 - vx0 < 4f || vy1 - vy0 < 4f) return@LaunchedEffect
+                    if (vx1 - vx0 < 4f || vy1 - vy0 < 4f) return@collectLatest
                     val sharpness = kotlin.math.min(1f, per)
                     val cur = live.requestedRegion()
                     if (cur != null && cur.w > 0 && cur.x <= vx0 && cur.y <= vy0 && cur.x + cur.w >= vx1 && cur.y + cur.h >= vy1 &&
-                        kotlin.math.abs(cur.outW.toFloat() / cur.w - sharpness) / sharpness < 0.2f) return@LaunchedEffect
-                    val mx = (vx1 - vx0) * 0.25f; val my = (vy1 - vy0) * 0.25f
+                        kotlin.math.abs(cur.outW.toFloat() / cur.w - sharpness) / sharpness < 0.2f) return@collectLatest
+                    val mx = (vx1 - vx0) * 0.4f; val my = (vy1 - vy0) * 0.4f
                     val x0 = (vx0 - mx).coerceAtLeast(0f).toInt(); val x1 = (vx1 + mx).coerceAtMost(bw.toFloat()).toInt()
                     val y0 = (vy0 - my).coerceAtLeast(0f).toInt(); val y1 = (vy1 + my).coerceAtMost(bh.toFloat()).toInt()
                     live.requestVideo(intArrayOf(x0, y0, x1 - x0, y1 - y0), even((x1 - x0) * sharpness), even((y1 - y0) * sharpness))
+                  }
                 }
             }
             lastTap?.let { p ->
@@ -1948,6 +2105,28 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
 /** The live window's picture: a TextureView whose surface the stream decodes into (moved and scaled with the view). */
 private class LiveSurface(context: android.content.Context, private val live: io.ocwatch.app.net.LiveStream) : android.view.TextureView(context) {
     private var surface: android.view.Surface? = null
+    /** The part of the window the frame on the surface shows; the view itself stands for the whole window. */
+    var placed: io.ocwatch.app.net.LiveStream.Region? = null; private set
+    /** Told (on the main thread) when a frame of another part has just been put in its place. */
+    var onPlaced: (() -> Unit)? = null
+
+    /**
+     * Lays the frame's part where it is in the window: the view covers the whole window, so its size and place never
+     * change with the part being sent, and only this transform does, in the same draw as the frame it is for.
+     */
+    private fun place() {
+        val r = placed ?: return
+        if (width <= 0 || height <= 0 || r.winW <= 0 || r.winH <= 0) return
+        val m = android.graphics.Matrix()
+        m.setScale(r.w.toFloat() / r.winW, r.h.toFloat() / r.winH)
+        m.postTranslate(r.x.toFloat() / r.winW * width, r.y.toFloat() / r.winH * height)
+        setTransform(m)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        place()
+    }
 
     init {
         isClickable = false
@@ -1963,8 +2142,59 @@ private class LiveSurface(context: android.content.Context, private val live: io
                 surface?.release(); surface = null
                 return true
             }
-            override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+            // Called as the newest frame is taken for the draw that shows it: its part is placed in that same draw.
+            override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {
+                val r = live.regionOfFrame(st.timestamp) ?: live.shown ?: return
+                if (r == placed) return
+                placed = r
+                place()
+                onPlaced?.invoke()
+            }
         }
+    }
+}
+
+/**
+ * What stands behind the live picture where it does not reach (the view moved past the part being sent): the newest
+ * pixels seen there, not the still from when the window was opened, which showed old content at every edge until the
+ * new part came (2026-12-04, the user: 残影). Two pictures, drawn one into the other, so the one on screen is never
+ * written while it is drawn.
+ */
+private class Backdrop(val w: Int, val h: Int) {
+    private var front = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    private var back = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    private val shot = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    private val all = android.graphics.Rect(0, 0, w, h)
+    private val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+
+    /** Starts from a picture of the whole window (a still), laid over all of it. */
+    fun seed(still: android.graphics.Bitmap?): androidx.compose.ui.graphics.ImageBitmap {
+        if (still != null) android.graphics.Canvas(front).drawBitmap(still, null, all, paint)
+        return front.asImageBitmap()
+    }
+
+    /** Lays what the live view shows now over what was seen before; null when it shows nothing yet. */
+    fun take(view: LiveSurface): androidx.compose.ui.graphics.ImageBitmap? {
+        val r = view.placed ?: return null
+        if (!view.isAvailable || r.winW <= 0 || r.winH <= 0) return null
+        shot.eraseColor(0)
+        view.getBitmap(shot)
+        val c = android.graphics.Canvas(back)
+        c.drawBitmap(front, 0f, 0f, null)
+        // The frame is drawn the way the view draws it (its part, in place) when the copy keeps the transform;
+        // else it fills the copy, and goes where its part is.
+        val dst = android.graphics.RectF(r.x.toFloat() / r.winW * w, r.y.toFloat() / r.winH * h, (r.x + r.w).toFloat() / r.winW * w, (r.y + r.h).toFloat() / r.winH * h)
+        if (keepsTransform(r)) c.drawBitmap(shot, 0f, 0f, null) else c.drawBitmap(shot, null, dst, paint)
+        val t = front; front = back; back = t
+        return front.asImageBitmap()
+    }
+
+    /** Whether the copy came with the part in its place (the corner outside it left clear) rather than stretched. */
+    private fun keepsTransform(r: io.ocwatch.app.net.LiveStream.Region): Boolean {
+        if (r.x == 0 && r.y == 0 && r.w >= r.winW && r.h >= r.winH) return true          // the whole window: alike either way
+        val px = if (r.x > 0) 0 else w - 1
+        val py = if (r.y > 0) 0 else h - 1
+        return android.graphics.Color.alpha(shot.getPixel(px, py)) == 0
     }
 }
 

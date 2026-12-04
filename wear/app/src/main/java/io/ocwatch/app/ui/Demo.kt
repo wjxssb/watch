@@ -20,6 +20,8 @@ import io.ocwatch.app.data.Msg
 import io.ocwatch.app.data.Part
 import io.ocwatch.app.data.Transcript
 import io.ocwatch.app.net.jsonOf
+import io.ocwatch.app.net.arr
+import io.ocwatch.app.net.obj
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
@@ -39,6 +41,7 @@ fun DemoScreen(arg: String) {
         "tool" -> DemoTool(dir)
         "card", "cardrow" -> DemoCard()
         "convo" -> DemoConvo(dir)
+        "wb" -> DemoWorkbench(dir)
         "think" -> DemoThink()
     }
 }
@@ -255,6 +258,23 @@ private fun DemoConvo(mode: String) {
         0
     }
     LaunchedEffect(Unit) { nav.go("session", id) }
+}
+
+/** A listing of the PC's windows for 工作台 to show in place of the PC's own (debug builds only). */
+object DemoDesktop { var windows: List<JsonObject>? = null }
+
+/** 工作台 with a listing of desktop windows handed in as base64 JSON (`ocw_arg wb:<base64>`): the real screen, made-up windows. */
+@Composable
+private fun DemoWorkbench(b64: String) {
+    val nav = LocalNav.current
+    remember(b64) {
+        DemoDesktop.windows = runCatching<List<JsonObject>> {
+            val text = String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT))
+            (io.ocwatch.app.net.LenientJson.parseToJsonElement(text) as JsonObject)["windows"].arr.mapNotNull { it.obj }
+        }.getOrNull()
+        0
+    }
+    LaunchedEffect(Unit) { nav.go("workbench", null as String?) }
 }
 
 @Suppress("unused")
