@@ -26,6 +26,28 @@ class FileKindTest {
         assertEquals(FileKind.Doc, fileKindOf("/a/v1.2/README"))
     }
 
+    @Test fun momentsAndTheirPictures() {
+        // The tenth is what tells one frame from the next.
+        assertEquals("0:00.0", stampOf(0.0))
+        assertEquals("0:12.4", stampOf(12.49))
+        assertEquals("1:05.0", stampOf(65.0))
+        assertEquals("0:00.0", stampOf(-3.0))
+        // The picture of a moment comes from the file itself, with the moment in the query and the path encoded.
+        val uri = mediaFrame("/home/x/a film.mp4", 12.45, 720)
+        assertTrue(uri.startsWith("gw:/watch/media?op=frame&"))
+        assertTrue(uri.contains("t=12.45"))
+        assertTrue(uri.contains("size=720"))
+        assertTrue(uri.contains("path=%2Fhome%2Fx%2Fa%20film.mp4"))
+    }
+
+    @Test fun aMarkSaysWhatItIsAPictureOf() {
+        assertEquals("demo.mp4 第 0:12.4\n/home/x/demo.mp4", markSubject("demo.mp4 第 0:12.4", "/home/x/demo.mp4"))
+        assertEquals("「微信」窗口", markSubject("「微信」窗口", null))
+        assertEquals("「微信」窗口", markSubject("「微信」窗口", ""))
+        // A subject that already names the file does not say it twice.
+        assertEquals("《/home/x/a.pdf》第 3 页", markSubject("《/home/x/a.pdf》第 3 页", "/home/x/a.pdf"))
+    }
+
     @Test fun lengths() {
         assertEquals("", clockOf(0.0))
         assertEquals("0:07", clockOf(7.4))
@@ -220,6 +242,19 @@ class TranscriptRowsTest {
         t.items.add(Msg("msg_i", jsonOf("id" to "msg_i", "type" to "idle", "outcome" to "succeeded")))
         assertEquals(msg.id, liveNextStep(t)?.first?.id)
         assertTrue(nextStepOpen(t, msg, card))
+    }
+
+    @Test fun theCardCanBeQuotedInsteadOfAnswered() {
+        val card = parseNextStep(
+            jsonOf(
+                "recap" to "网关的媒体接口加好了。",
+                "ask" to "现在要装到手表上吗？",
+                "options" to listOf(mapOf("label" to "装上去", "message" to "把这个版本装到手表上"), mapOf("label" to "先不装")),
+            ),
+        )
+        assertEquals("网关的媒体接口加好了。\n现在要装到手表上吗？\n· 装上去\n· 先不装", nextStepQuote(card))
+        // Nothing to quote from a card with no words at all.
+        assertEquals("", nextStepQuote(parseNextStep(jsonOf("options" to emptyList<Any>()))))
     }
 
     @Test fun aCardStillBeingWrittenOffersNothingYet() {

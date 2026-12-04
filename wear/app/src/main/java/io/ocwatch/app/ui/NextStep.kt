@@ -2,6 +2,7 @@ package io.ocwatch.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,6 +87,24 @@ private fun after(t: Transcript, msg: Msg): List<JsonObject> {
 fun nextStepOpen(t: Transcript, msg: Msg, part: Part): Boolean =
     part.status == "completed" && parseNextStep(part.input).options.isNotEmpty() && nextStepAnswer(after(t, msg), part.id) == null
 
+/**
+ * The card as a quote: what it recapped, what it asked, and the answers it offered. A wearer who wants to ask
+ * about the question instead of answering it holds the card, and these words go into their next message.
+ */
+fun nextStepQuote(card: NextStep): String = buildList {
+    if (card.recap.isNotEmpty()) add(card.recap)
+    if (card.ask.isNotEmpty()) add(card.ask)
+    for (o in card.options) add("· " + o.label)
+}.joinToString("\n")
+
+/** Long-press on the card: its words join the message being gathered, like a long-press anywhere else. */
+fun quoteNextStep(app: App, card: NextStep) {
+    val text = nextStepQuote(card)
+    if (text.isEmpty()) return
+    val draft = AskState.gather(app.store.lastSessionId, app.ui.directory)
+    app.store.toast(if (draft.draft.addQuote(Quote(text, "下一步"))) "已引用这张卡" else "已引用过")
+}
+
 /** Sends the answer the wearer tapped as their own next message, marked with the card and key it came from. */
 fun answerNextStep(app: App, sessionId: String, msg: Msg, part: Part, index: Int, option: StepOption) {
     app.store.act("回答") {
@@ -111,8 +131,11 @@ fun NextStepRow(t: Transcript, msg: Msg, part: Part) {
     Row(Modifier.fillMaxWidth()) {
         // The same mark the PC's card has: a bright edge while it waits, a quiet one once it is settled.
         Box(Modifier.width(3.dp).heightIn(min = 40.dp).clip(RoundedCornerShape(2.dp)).background(if (open) T.c.accent else T.c.line))
+        val ctx = androidx.compose.ui.platform.LocalContext.current
         Column(
             Modifier.weight(1f).clip(RoundedCornerShape(4.dp, 14.dp, 14.dp, 4.dp)).background(T.c.surface)
+                // Holding the card quotes it; a tap on it does nothing, so the keys below stay the only way to answer.
+                .pointerInput(part.id) { detectTapGestures(onLongPress = { Haptics.click(ctx); quoteNextStep(app, card) }) }
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -180,7 +203,13 @@ fun NextStepSheet(sessionId: String, t: Transcript, msg: Msg, part: Part, onDism
     androidx.activity.compose.BackHandler(enabled = true) { onDismiss() }
     ListScreen { ctx ->
         item {
-            Column(morph(ctx.spec).fillMaxWidth().padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            val held = androidx.compose.ui.platform.LocalContext.current
+            Column(
+                // The same hold as on the card in the conversation: the question itself goes into a message.
+                morph(ctx.spec).fillMaxWidth().padding(horizontal = 12.dp)
+                    .pointerInput(part.id) { detectTapGestures(onLongPress = { Haptics.click(held); quoteNextStep(app, card) }) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Ic.Forward, null, Modifier.size(13.dp), tint = T.c.accent)
                     Spacer(Modifier.width(4.dp))

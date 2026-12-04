@@ -5,6 +5,8 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
@@ -52,6 +55,7 @@ import io.ocwatch.app.net.text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 
@@ -91,6 +95,18 @@ fun clockOf(seconds: Double, zero: Boolean = false): String {
     val h = total / 3600
     return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%d:%02d", m, s)
 }
+
+/** A moment as a mark names it: 0:12.4 — the tenth is what tells one frame from the next. */
+fun stampOf(seconds: Double): String {
+    val safe = seconds.coerceAtLeast(0.0)
+    val whole = kotlin.math.floor(safe)
+    val tenth = kotlin.math.floor((safe - whole) * 10).toInt().coerceIn(0, 9)
+    return clockOf(whole, zero = true) + "." + tenth
+}
+
+/** The picture of one moment, from the file itself: a film's own frame, or the sound around it drawn as a wave. */
+fun mediaFrame(path: String, seconds: Double, size: Int = 640): String =
+    "gw:/watch/media?op=frame&t=" + String.format("%.2f", seconds.coerceAtLeast(0.0)) + "&size=$size&path=" + pctEncode(path)
 
 // ------------------------------------------------------------------ what the PC says about it
 
@@ -174,6 +190,9 @@ suspend fun mediaFile(app: App, path: String, onProgress: (Float) -> Unit): java
 
 // ------------------------------------------------------------------ the player
 
+/** The glass a key or a label sits on when it is over a picture: dark enough to read against any frame. */
+private val OVER_GLASS = Color(0xE0101014)
+
 /** A recording to play: the file on the PC, and what to call it on screen. */
 class MediaArgs(val path: String, val title: String = "", val kind: FileKind = FileKind.Video)
 
@@ -211,15 +230,23 @@ fun MediaScreen(args: MediaArgs) {
     }
 
     val name = args.title.ifEmpty { info?.name ?: displayName(args.path) }
+    val quote = { Haptics.click(ctx); quoteMedia(app, args.path, name) }
+    // Long-press holds everywhere this recording is: while it waits, while it plays, and on the note that it is
+    // too long to play here — a wearer who cannot watch it here can still ask about it.
+    val held = Modifier.fillMaxSize().pointerInput(args.path) { detectTapGestures(onLongPress = { quote() }) }
     when {
-        error.isNotEmpty() -> Centered(Ic.Warn, name, error, action = "在电脑屏幕上打开", onAction = { openOnPc(app, args.path) })
-        refused.isNotEmpty() -> Centered(
-            Ic.Play, name,
-            listOf(clockOf(info?.seconds ?: 0.0), "太长了，手表上放不下").filter { it.isNotEmpty() }.joinToString(" · "),
-            action = "在电脑屏幕上打开", onAction = { openOnPc(app, args.path); nav.back() },
-        )
-        file == null -> PreparingMedia(args, info, progress)
-        else -> Player(args, info, file!!, name, view, ctx)
+        error.isNotEmpty() -> Box(held) {
+            Centered(Ic.Warn, name, error, action = "在电脑屏幕上打开", onAction = { openOnPc(app, args.path) })
+        }
+        refused.isNotEmpty() -> Box(held) {
+            Centered(
+                Ic.Play, name,
+                listOf(clockOf(info?.seconds ?: 0.0), "太长了，手表上放不下").filter { it.isNotEmpty() }.joinToString(" · "),
+                action = "在电脑屏幕上打开", onAction = { openOnPc(app, args.path); nav.back() },
+            )
+        }
+        file == null -> Box(held) { PreparingMedia(args, info, progress) }
+        else -> Player(args, info, file!!, name, view, ctx, quote)
     }
 }
 
@@ -246,7 +273,7 @@ private fun PreparingMedia(args: MediaArgs, info: MediaInfo?, progress: Float) {
 }
 
 @Composable
-private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: String, view: android.view.View, ctx: android.content.Context) {
+private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: String, view: android.view.View, ctx: android.content.Context, quote: () -> Unit) {
     val player = remember(file) { MediaPlayer() }
     var ready by remember(file) { mutableStateOf(false) }
     var playing by remember(file) { mutableStateOf(false) }
@@ -297,6 +324,29 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
         Haptics.tick(ctx)
         if (player.isPlaying) { player.pause(); playing = false } else { player.start(); playing = true }
     }
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var marking by remember(file) { mutableStateOf(false) }
+    /**
+     * The moment it is stopped at, marked up for the agent: the frame comes from the file on the PC, not from the
+     * small copy being played, so what is circled is the sharpest the recording has. The mark screen then sends
+     * the picture with the recording's name and that moment in words, and the file's path under them.
+     */
+    fun markMoment() {
+        if (marking || !ready) return
+        marking = true
+        val at = position / 1000.0
+        scope.launch {
+            try {
+                val still = loadPicture(app, mediaFrame(args.path, at, 720), 720)?.still
+                if (still == null) app.store.toast("这一刻取不到画面")
+                else nav.go("mark", MarkArgs(still, "$name 第 ${stampOf(at)}", app.store.lastSessionId, source = args.path))
+            } finally {
+                marking = false
+            }
+        }
+    }
     fun seekBy(ms: Long) {
         keysAt = android.os.SystemClock.uptimeMillis()
         if (!ready) return
@@ -306,7 +356,9 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
     }
 
     val controls: @Composable (Boolean) -> Unit = { over ->
-        val quiet = if (over) Color(0x99101014) else T.c.surfaceHi
+        // Over a running film the keys sit on a picture that can be any colour at all: the glass under them is
+        // dark enough that the words stay readable on a white frame as well as a black one (looked at 2026-12-03).
+        val quiet = if (over) OVER_GLASS else T.c.surfaceHi
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 RoundAction(Ic.Undo, size = 38.dp, description = "后退 10 秒", container = quiet) { seekBy(-10_000) }
@@ -320,13 +372,31 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
             Text(
                 clockOf(position / 1000.0, zero = true) + " / " + clockOf(duration / 1000.0, zero = true),
                 style = T.t.tiny, color = T.c.text,
-                modifier = if (over) Modifier.clip(CircleShape).background(Color(0x99101014)).padding(horizontal = 8.dp, vertical = 2.dp) else Modifier,
+                modifier = if (over) Modifier.clip(CircleShape).background(OVER_GLASS).padding(horizontal = 8.dp, vertical = 2.dp) else Modifier,
             )
+            // Stopped: the moment can be marked up and asked about. A film that is running has nothing to point at yet.
+            if (ready && !playing) {
+                Spacer(Modifier.height(7.dp))
+                Row(
+                    Modifier.clip(CircleShape).background(if (over) OVER_GLASS else T.c.surfaceHi)
+                        .clickable { Haptics.click(ctx); markMoment() }
+                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Ic.Pencil, null, Modifier.size(12.dp), tint = T.c.accent)
+                    Spacer(Modifier.width(5.dp))
+                    Text(if (marking) "取画面…" else "标记这一刻", style = T.t.tiny, color = T.c.text, maxLines = 1)
+                }
+            }
         }
     }
     Box(
         Modifier.fillMaxSize().background(T.c.bg)
-            .clickable(remember { MutableInteractionSource() }, null) { keysAt = android.os.SystemClock.uptimeMillis() },
+            // a tap brings the keys back; holding it quotes the recording into the next message
+            .combinedClickable(
+                remember { MutableInteractionSource() }, null,
+                onLongClick = quote,
+            ) { keysAt = android.os.SystemClock.uptimeMillis() },
         contentAlignment = Alignment.Center,
     ) {
         if (video) {
@@ -370,6 +440,16 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
 }
 
 /** Opens the file on the PC's own screen, in the program that belongs to it. */
+/**
+ * Long-press on a recording — its card in the conversation, the player, or the note that it is too long to play
+ * here: the file itself joins the message being gathered, so the next question can be about it. The same gesture
+ * and the same words as a long-press on any other file.
+ */
+fun quoteMedia(app: App, path: String, name: String = "") {
+    val draft = AskState.gather(app.store.lastSessionId, app.ui.directory)
+    app.store.toast(if (draft.draft.addFile(path)) "已引用 " + name.ifEmpty { displayName(path) } else "已引用过")
+}
+
 fun openOnPc(app: App, path: String) {
     app.store.act("在电脑上打开") {
         app.api.post("/watch/open", io.ocwatch.app.net.jsonOf("target" to path))

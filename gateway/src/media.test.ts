@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { cacheName, mediaKindOf, mediaRoute, playCommand, poster, probe, readProbe, run, MAX_SECONDS } from "./media"
+import { cacheName, frame, mediaKindOf, mediaRoute, playCommand, poster, probe, readProbe, run, MAX_SECONDS } from "./media"
 
 function dir(): string {
   return mkdtempSync(join(tmpdir(), "media-test-"))
@@ -129,6 +129,39 @@ test("a film gives a still, a sound file gives its wave", async () => {
     rmSync(d, { recursive: true, force: true })
   }
 }, 120_000)
+
+test("the moment the wearer stopped at comes from the file itself, at the size asked for", async () => {
+  const d = dir()
+  try {
+    // A film whose halves differ: the frame at 3 s must not be the frame at 0 s.
+    const film = join(d, "halves.mp4")
+    expect(await run([
+      "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:r=10:d=2",
+      "-f", "lavfi", "-i", "color=c=white:s=320x240:r=10:d=2", "-filter_complex", "[0:v][1:v]concat=n=2:v=1",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", film,
+    ], 120_000)).toBeDefined()
+    const info = (await probe(film))!
+    const dark = await frame(info, 0.5, 240)
+    const light = await frame(info, 3.0, 240)
+    expect(dark.headers.get("content-type")).toBe("image/jpeg")
+    const a = await dark.bytes(); const b = await light.bytes()
+    expect(a.byteLength).toBeGreaterThan(300)
+    expect(Buffer.from(a).equals(Buffer.from(b))).toBe(false)
+    // past the end it still answers (the last moment), and a sound file draws the seconds around the moment
+    expect((await frame(info, 99, 240)).status).toBe(200)
+    const sound = (await probe(await makeSound(join(d, "voice.wav"), 12)))!
+    const wave = await frame(sound, 8, 240)
+    expect(wave.headers.get("content-type")).toBe("image/png")
+    expect((await wave.bytes()).byteLength).toBeGreaterThan(200)
+    // and through the route, with the moment as a query
+    const res = (await mediaRoute(new URL(`http://x/watch/media?op=frame&t=1.5&size=200&path=${encodeURIComponent(film)}`)))!
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toBe("image/jpeg")
+    expect((await mediaRoute(new URL(`http://x/watch/media?op=frame&path=${encodeURIComponent(film)}`)))!.status).toBe(400)
+  } finally {
+    rmSync(d, { recursive: true, force: true })
+  }
+}, 180_000)
 
 test("one name per file in one shape: other bytes, another size, another name", () => {
   const st = { ino: 7, size: 1000, mtimeMs: 42 }

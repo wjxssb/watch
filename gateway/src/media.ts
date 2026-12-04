@@ -8,6 +8,8 @@
 //
 //   GET /watch/media?path=<file>&op=info            what it is: picture or sound only, how long, how large
 //   GET /watch/media?path=<file>&op=poster&size=N   a still from the film, or the sound drawn as a wave
+//   GET /watch/media?path=<file>&op=frame&t=S&size=N  the one moment at S seconds: a film's own frame, or the
+//                                                     sound of the ten seconds around it, drawn
 //   GET /watch/media?path=<file>&op=play&size=N     the playable copy (video/mp4 or audio/mp4)
 //
 // Anything longer than [MAX_SECONDS] is refused with `too_long`: the watch then offers to open it on the PC
@@ -189,6 +191,37 @@ export async function playable(info: MediaInfo, size: number): Promise<string | 
   return work
 }
 
+/**
+ * One moment of a recording, from the file itself and not from the small copy: the film's own frame at [at]
+ * seconds, or the sound of the ten seconds around it drawn as a wave. This is what the wearer marks up for the
+ * agent, so it must be the sharpest the source has — and it must be the moment they stopped at, to the tenth.
+ */
+export async function frame(info: MediaInfo, at: number, size: number): Promise<Response> {
+  const edge = Math.min(1600, Math.max(120, size))
+  const when = Math.max(0, Math.min(at, Math.max(0, info.seconds - 0.05)))
+  if (!info.video) {
+    const from = Math.max(0, when - 5)
+    const width = edge
+    const height = Math.max(60, Math.round(edge * 0.45))
+    const wave = await run([
+      "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", from.toFixed(2), "-t", "10", "-i", info.path,
+      "-filter_complex", `showwavespic=s=${width}x${height}:colors=0xFAB283:split_channels=0`,
+      "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1",
+    ], 45_000)
+    if (!wave) return json({ error: "frame_failed" }, 422)
+    return new Response(wave, { headers: { "content-type": "image/png", "cache-control": "private, max-age=600" } })
+  }
+  // -ss before -i seeks to the nearest keyframe at or before the moment and decodes from there, so the frame is
+  // the one the wearer is looking at; the scale keeps the source's own pixels up to the asked-for edge.
+  const still = await run([
+    "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", when.toFixed(2), "-i", info.path,
+    "-frames:v", "1", "-vf", `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease`,
+    "-q:v", "2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1",
+  ], 60_000)
+  if (!still) return json({ error: "frame_failed" }, 422)
+  return new Response(still, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=600" } })
+}
+
 /** A still from the middle of the opening of a film, or the sound drawn as one wave: what the row shows. */
 export async function poster(info: MediaInfo, size: number): Promise<Response> {
   const edge = Math.min(1024, Math.max(96, size))
@@ -226,6 +259,14 @@ export async function mediaRoute(url: URL): Promise<Response | undefined> {
   if (!info) return json({ error: "unsupported" }, 400)
   if (op === "info") return json(info)
   if (op === "poster") return poster(info, size)
+  if (op === "frame") {
+    // The moment is the whole of the request: without it there is no frame to take, and "the first one" would be
+    // a picture of something the wearer never stopped at.
+    const asked = url.searchParams.get("t")
+    const at = Number(asked)
+    if (asked === null || asked.trim() === "" || !Number.isFinite(at) || at < 0) return json({ error: "invalid_request" }, 400)
+    return frame(info, at, size)
+  }
   if (op !== "play") return json({ error: "invalid_request" }, 400)
   if (info.refused) return json({ error: info.refused, seconds: info.seconds }, 413)
   const out = await playable(info, size)

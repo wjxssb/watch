@@ -369,7 +369,11 @@ fun ExplainerScreen(path: String) {
                         )
                     }
                     Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = bmp != null) {
-                        bmp?.let { b -> nav.go("mark", MarkArgs(b, "《${d.title.ifEmpty { "讲解" }}》第 ${step + 1} 步", app.store.lastSessionId)) }
+                        bmp?.let { b ->
+                            // The frame of this step is a file on the PC: the agent can look at it whole.
+                            val from = place.variant(d).steps.getOrNull(step)?.frame
+                            nav.go("mark", MarkArgs(b, "《${d.title.ifEmpty { "讲解" }}》第 ${step + 1} 步", app.store.lastSessionId, source = from))
+                        }
                     }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "标记这一步", Modifier.size(11.dp), tint = T.c.text) }
                 }
             }
