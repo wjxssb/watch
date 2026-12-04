@@ -878,13 +878,14 @@ fun WorkbenchScreen(sessionId: String?) {
                     val appId = c["app"].text
                     if (!c["openable"].bool || appId.isEmpty()) { store.toast(if (appId.isEmpty()) "This window opens only on the PC" else "This one runs OpenCode itself: open it on the PC"); return@DesktopWindowRow }
                     val named = jsonOf("id" to appId, "name" to c["appName"].text.ifEmpty { c["title"].text })
-                    // Several windows of one program: this one is made the active one first, so the panel takes this one
-                    // (it takes the program's active window). If it cannot be, nothing else is opened in its place.
-                    if (sameApp > 1) store.act("Open the window") {
+                    // The window is made the active one first: the panel takes the program's active window, so it takes
+                    // this one, and a window that has closed since the list was read is said to be gone (activating it
+                    // fails) instead of the program being started anew in its place. (Opening brings it forward anyway.)
+                    store.act("Open the window") {
                         val ok = runCatching { app.api.post("/watch/desktop/activate", jsonOf("window" to c["window"].text)) }.isSuccess
-                        if (!ok) { store.toast("That window did not come forward on the PC: it may have closed"); return@act }
+                        if (!ok) { store.toast(if (sameApp > 1) "That window did not come forward on the PC: it may have closed" else "That window is no longer open on the PC"); return@act }
                         openDesktopApp(app, nav, named, sessionId ?: "", window = c["window"].text)
-                    } else openDesktopApp(app, nav, named, sessionId ?: "", window = c["window"].text)
+                    }
                 }
             } else {
             val id = c["id"].text
@@ -1957,8 +1958,10 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 )
                 // Behind it, the newest pixels of every part seen so far: refreshed when a new part has come in and now
                 // and then while the picture plays, so moving past the part being sent shows the window as it is.
-                LaunchedEffect(live, liveOk, bw, bh) {
-                    if (!liveOk) return@LaunchedEffect
+                // Only while the picture is looked at (lit screen, in front, no menu over it): nothing is read back for a
+                // dark or hidden screen.
+                LaunchedEffect(live, liveOk, looking, bw, bh) {
+                    if (!liveOk || !looking) return@LaunchedEffect
                     val bdW = kotlin.math.min(bw, 960).coerceAtLeast(16)
                     val bdH = (bdW.toLong() * bh / bw).toInt().coerceAtLeast(16)
                     val bd = Backdrop(bdW, bdH)
