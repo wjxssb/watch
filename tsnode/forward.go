@@ -178,8 +178,20 @@ func (t *tcpRelay) run() {
 			}
 			defer t.untrack(up)
 			done := make(chan struct{}, 2)
-			go func() { defer func() { done <- struct{}{} }(); defer guard("tcp copy"); io.Copy(up, c); closeWrite(up) }()
-			go func() { defer func() { done <- struct{}{} }(); defer guard("tcp copy"); io.Copy(c, up); closeWrite(c) }()
+			// A copy that panics closes both ends, so the other one ends too and the flow is let go.
+			both := func() { up.Close(); c.Close() }
+			go func() {
+				defer func() { done <- struct{}{} }()
+				defer guardThen("tcp copy", both)
+				io.Copy(up, c)
+				closeWrite(up)
+			}()
+			go func() {
+				defer func() { done <- struct{}{} }()
+				defer guardThen("tcp copy", both)
+				io.Copy(c, up)
+				closeWrite(c)
+			}()
 			<-done
 			<-done
 		}()
@@ -243,18 +255,22 @@ func (r *udpRelay) run() {
 			up = c
 			// Replies to this client port, until the flow is closed (relay stopped) or the PC stops answering.
 			go func(up net.Conn, back net.Addr, key string) {
+				// However this ends (the PC stops answering, the relay stops, a panic), the flow goes with it, so the
+				// next packet from this client port opens a new one instead of feeding a flow nobody reads.
+				defer func() {
+					r.mu.Lock()
+					if r.flows[key] == up {
+						delete(r.flows, key)
+					}
+					r.mu.Unlock()
+					up.Close()
+				}()
 				defer guard("udp replies")
 				b := make([]byte, 65536)
 				for {
 					up.SetReadDeadline(time.Now().Add(2 * time.Minute))
 					m, err := up.Read(b)
 					if err != nil {
-						r.mu.Lock()
-						if r.flows[key] == up {
-							delete(r.flows, key)
-						}
-						r.mu.Unlock()
-						up.Close()
 						return
 					}
 					r.pc.WriteTo(b[:m], back)

@@ -29,6 +29,14 @@ func TestMain(m *testing.M) {
 		}()
 		<-done
 		os.Exit(0)
+	case "notes-then-crash":
+		CaptureCrashes(os.Getenv("OCW_DIR"))
+		for i := 0; i < 300; i++ { // far past what the next start reads back of a report
+			func() { defer guard("noisy"); panic("noise") }()
+		}
+		go func() { panic("the crash that matters") }()
+		time.Sleep(5 * time.Second)
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
@@ -69,9 +77,52 @@ func TestAGuardedPanicIsWrittenDownAndTheAppGoesOn(t *testing.T) {
 	if err := child(t, "guard", dir); err != nil {
 		t.Fatalf("the app died: %v", err)
 	}
-	b, _ := os.ReadFile(filepath.Join(dir, "crash.txt"))
+	b, _ := os.ReadFile(filepath.Join(dir, "recovered.txt"))
 	if !strings.Contains(string(b), "recovered (the app went on)") || !strings.Contains(string(b), "test goroutine") {
 		t.Fatalf("no note: %q", b)
+	}
+	if c, _ := os.ReadFile(filepath.Join(dir, "crash.txt")); len(c) != 0 {
+		t.Fatalf("a recovered panic is not a crash: %q", c)
+	}
+}
+
+func TestNotesNeverPushTheCrashReportOutOfReach(t *testing.T) {
+	dir := t.TempDir()
+	if err := child(t, "notes-then-crash", dir); err == nil {
+		t.Fatal("the child was meant to crash")
+	}
+	got := captureFresh(dir)
+	if !strings.HasPrefix(strings.TrimSpace(got), "panic: the crash that matters") {
+		t.Fatalf("the report handed back does not start with the crash: %.200q", got)
+	}
+}
+
+// captureFresh is CaptureCrashes as a new process would call it (this one already captures).
+func captureFresh(dir string) string {
+	crash.mu.Lock()
+	f, nf := crash.file, crash.notes
+	crash.file, crash.notes = nil, nil
+	crash.mu.Unlock()
+	got := CaptureCrashes(dir)
+	crash.mu.Lock()
+	crash.file, crash.notes = f, nf
+	crash.mu.Unlock()
+	return got
+}
+
+func TestGuardThenCleansUpAfterAPanic(t *testing.T) {
+	cleaned := false
+	func() {
+		defer guardThen("test", func() { cleaned = true })
+		panic("boom")
+	}()
+	if !cleaned {
+		t.Fatal("no cleanup after the panic")
+	}
+	ran := false
+	func() { defer guardThen("test", func() { ran = true }) }()
+	if ran {
+		t.Fatal("cleanup ran without a panic")
 	}
 }
 

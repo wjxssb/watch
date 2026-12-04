@@ -72,7 +72,7 @@ cd ~/opencode-watch/tsnode && gomobile bind -target=android/arm,android/arm64,an
 cd ~/opencode-watch/tsnode && GOOS=android GOARCH=amd64 CGO_ENABLED=1 CC=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang go test -c -o /tmp/tsnode.test . && adb -s emulator-5554 push /tmp/tsnode.test /data/local/tmp/ && adb -s emulator-5554 shell "cd /data/local/tmp && mkdir -p ocwt && TMPDIR=/data/local/tmp/ocwt ./tsnode.test -test.v"
 ```
 
-Go 库（Tailscale 节点）崩溃时，报告写在手表的 `/sdcard/Android/data/io.ocwatch.app/files/crash/crash.txt`；下次启动时移到 `crash-previous.txt` 并以 `ocw-crash` 标签写进 logcat。release 版也能用 adb 读：
+Go 库（Tailscale 节点）崩溃时，报告写在手表的 `/sdcard/Android/data/io.ocwatch.app/files/crash/crash.txt`；下次启动时移到 `crash-previous.txt` 并以 `ocw-crash` 标签写进 logcat。接住没崩的 panic 另记在 `recovered.txt`（下次启动成 `recovered-previous.txt`，内容进 GoLog）。release 版也能用 adb 读：
 
 ```bash
 adb shell cat /sdcard/Android/data/io.ocwatch.app/files/crash/crash-previous.txt
