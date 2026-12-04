@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +38,7 @@ fun DemoScreen(arg: String) {
         "media" -> DemoFiles(dir, media = true)
         "tool" -> DemoTool(dir)
         "card", "cardrow" -> DemoCard()
+        "convo" -> DemoConvo(dir)
         "think" -> DemoThink()
     }
 }
@@ -175,6 +177,84 @@ private fun DemoThink() {
         item(key = "think") { Column(morph(ctx.spec)) { ThinkRow(thought) { nav.go("thought", ThoughtArgs(t, msg.id, 0, thought)) } } }
         item(key = "a") { Column(morph(ctx.spec)) { if (answer.done) Markdown(answer.text) else Dots() } }
     }
+}
+
+/**
+ * The real conversation screen over a made-up conversation: an earlier turn with every kind of row, then a turn
+ * played live (thinking, tools running and failing, an answer streaming, the card at the end). `ocw_arg convo:` plays
+ * it once; `convo:still` shows it finished.
+ */
+@Composable
+private fun DemoConvo(mode: String) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val id = "ses_demo_convo"
+    remember {
+        val store = app.store
+        val t = store.transcript(id)
+        t.items.clear()
+        if (store.sessions.none { it.id == id }) store.sessions.add(0, io.ocwatch.app.data.SessionInfo(jsonOf(
+            "id" to id, "title" to "Smooth the conversation", "agent" to "build",
+            "model" to mapOf("id" to "qwen4-35b", "variant" to "xhigh"), "location" to mapOf("directory" to "/home/frank/opencode-watch"),
+        )))
+        val now = System.currentTimeMillis()
+        fun user(mid: String, text: String, at: Long) = Msg(mid, jsonOf("id" to mid, "type" to "user", "text" to text, "time" to mapOf("created" to at)))
+        fun assistant(mid: String) = Msg(mid, jsonOf("id" to mid, "type" to "assistant"))
+        fun tool(pid: String, name: String, input: Map<String, Any?>, status: String = "completed", error: String = "") = Part("tool", pid).apply {
+            this.name = name; this.status = status; this.input = jsonOf(*input.entries.map { it.key to it.value }.toTypedArray())
+            this.error = error; done = status == "completed" || status == "error"
+        }
+        t.items.add(user("msg_u1", "Why does the list jump when the answer streams?", now - 600_000))
+        t.items.add(assistant("msg_a1").also { m ->
+            m.parts.add(Part("reasoning").apply { text = "**Reading the list code**\n\nThe view follows the stream."; started = now - 590_000; ended = now - 583_000; done = true })
+            m.parts.add(tool("prt_1", "read", mapOf("filePath" to "/home/frank/opencode-watch/wear/app/src/main/java/io/ocwatch/app/ui/Session.kt")))
+            m.parts.add(tool("prt_2", "grep", mapOf("pattern" to "scrollToItem")))
+            m.parts.add(tool("prt_3", "grep", mapOf("pattern" to "reasoning_effort"), "error", "Search path does not exist: /tmp/x"))
+            m.parts.add(Part("text").apply { text = "## What happens\n\nThe thought row showed **the newest 220 characters**, so it grew on every word.\n\n- It folded when done\n- Everything below jumped\n\nThe fix keeps the row at `one height`."; done = true })
+        })
+        t.items.add(Msg("msg_s1", jsonOf("id" to "msg_s1", "type" to "shell", "command" to "git status --short", "status" to "completed", "exit" to 0,
+            "output" to mapOf("output" to " M wear/app/src/main/java/io/ocwatch/app/ui/Session.kt\n?? wear/app/src/main/java/io/ocwatch/app/ui/Thought.kt"))))
+        t.items.add(user("msg_u2", "Make the whole conversation feel smooth", now - 5_000))
+        t.loaded = true
+        if (mode == "still") {
+            t.items.add(assistant("msg_a2").also { m ->
+                m.parts.add(Part("reasoning").apply { text = "**Planning the motion**\n\nFade rows in."; started = now - 4_000; ended = now - 1_000; done = true })
+                m.parts.add(tool("prt_4", "edit", mapOf("filePath" to "wear/app/src/main/java/io/ocwatch/app/ui/Session.kt")))
+                m.parts.add(Part("text").apply { text = "Rows now fade in, tools share one card, and the footer says what is happening."; done = true })
+                m.parts.add(tool("prt_card", NEXT_STEP, mapOf("recap" to "Motion and grouping are in; checked on the emulator.", "ask" to "Install it on the watch?",
+                    "options" to listOf(mapOf("label" to "Install it"), mapOf("label" to "Not now")))))
+            })
+        } else kotlinx.coroutines.MainScope().launch {
+            kotlinx.coroutines.delay(1500)
+            store.busy[id] = "busy"
+            val keep = launch { while (true) { store.busy[id] = "busy"; kotlinx.coroutines.delay(300) } }
+            val m = assistant("msg_a2").also { it.live = true }
+            t.items.add(m)
+            val r = Part("reasoning").apply { started = System.currentTimeMillis() }
+            m.parts.add(r)
+            for (w in "**Planning the motion** Rows should fade in where they land. Tools belong in one card. The footer can say what runs.".split(' ')) {
+                kotlinx.coroutines.delay(110); r.text += (if (r.text.isEmpty()) "" else " ") + w
+            }
+            r.ended = System.currentTimeMillis(); r.done = true
+            val a = tool("prt_4", "read", mapOf("filePath" to "wear/app/src/main/java/io/ocwatch/app/ui/Components.kt"), "running")
+            m.parts.add(a); kotlinx.coroutines.delay(1600); a.status = "completed"; a.done = true
+            val b = tool("prt_5", "edit", mapOf("filePath" to "wear/app/src/main/java/io/ocwatch/app/ui/Session.kt"), "running")
+            m.parts.add(b); kotlinx.coroutines.delay(1400); b.status = "completed"; b.done = true
+            val c = tool("prt_6", "bash", mapOf("command" to "./gradlew :app:testDebugUnitTest"), "running")
+            m.parts.add(c); kotlinx.coroutines.delay(1800); c.status = "error"; c.error = "1 test failed"; c.done = true
+            val x = Part("text"); m.parts.add(x)
+            for (w in "Rows now fade in where they land, the calls of a step share one card, and the footer says what is happening right now and for how long.\n\nPressing a card makes it sink a little.".split(' ')) {
+                kotlinx.coroutines.delay(90); x.text += (if (x.text.isEmpty()) "" else " ") + w
+            }
+            x.done = true
+            m.parts.add(tool("prt_card", NEXT_STEP, mapOf("recap" to "Motion and grouping are in; checked on the emulator.", "ask" to "Install it on the watch?",
+                "options" to listOf(mapOf("label" to "Install it"), mapOf("label" to "Not now")))))
+            m.live = false
+            keep.cancel(); store.busy.remove(id)
+        }
+        0
+    }
+    LaunchedEffect(Unit) { nav.go("session", id) }
 }
 
 @Suppress("unused")

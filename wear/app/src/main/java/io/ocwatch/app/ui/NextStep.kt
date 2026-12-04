@@ -1,5 +1,6 @@
 package io.ocwatch.app.ui
 
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -182,12 +183,16 @@ fun NextStepRow(t: Transcript, msg: Msg, part: Part) {
 @Composable
 private fun StepKey(option: StepOption, first: Boolean, compact: Boolean, waiting: Boolean = false, onClick: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    val press = rememberPress(0.95f)
+    // Sending dims the key gently instead of at once.
+    val dim by androidx.compose.animation.core.animateFloatAsState(if (waiting) 0.55f else 1f, androidx.compose.animation.core.tween(200), label = "dim")
     Column(
         Modifier.fillMaxWidth().heightIn(min = if (compact) 38.dp else 46.dp)
+            .pressScale(press)
             .clip(RoundedCornerShape(if (compact) 14.dp else 20.dp))
             .background(if (first) T.c.accent else T.c.surfaceHi)
-            .alpha(if (waiting) 0.55f else 1f)
-            .clickable(enabled = !waiting) { Haptics.click(ctx); onClick() }
+            .alpha(dim)
+            .pressClick(press, enabled = !waiting) { Haptics.click(ctx); onClick() }
             .padding(horizontal = 12.dp, vertical = if (compact) 7.dp else 9.dp),
         verticalArrangement = Arrangement.Center,
     ) {
