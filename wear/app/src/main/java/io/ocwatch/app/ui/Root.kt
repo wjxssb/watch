@@ -322,6 +322,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "file" to { k -> FileScreen(LocalNav.current.arg<String>(k) ?: "") },
     "search" to { _ -> SearchScreen() },
     "tool" to { k -> LocalNav.current.arg<io.ocwatch.app.data.Part>(k)?.let { ToolScreen(it) } },
+    "thought" to { k -> LocalNav.current.arg<ThoughtArgs>(k)?.let { ThoughtScreen(it) } },
     "note" to { k -> LocalNav.current.arg<io.ocwatch.app.data.Msg>(k)?.let { NoteScreen(it) } },
     "message" to { k -> LocalNav.current.arg<MessageArgs>(k)?.let { MessageScreen(it) } },
     "image" to { k -> ImageScreen(LocalNav.current.arg<String>(k) ?: "") },
