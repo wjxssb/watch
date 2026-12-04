@@ -187,8 +187,27 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
     fun start() {
         if (started) return
         started = true
+        captureCrashes()
         watchNetworks()
         startNode()
+    }
+
+    /**
+     * A crash inside the Tailscale library (Go) ends the app with nothing but "Fatal signal 6" in the system log: what
+     * went wrong was written to a stderr Android throws away. From now on it is written to crash.txt in the app's
+     * external files (readable with adb even on a release build), and the report the last run left is put in the log
+     * here, under the tag ocw-crash, so the next look at the watch finds it.
+     */
+    private fun captureCrashes() {
+        runCatching {
+            val dir = context.getExternalFilesDir("crash") ?: File(context.filesDir, "crash")
+            val last = tsnode.Tsnode.captureCrashes(dir.absolutePath)
+            if (last.isNotBlank()) {
+                Log.e("ocw-crash", "the last run of the Tailscale library left a report (${dir.absolutePath}/crash-previous.txt):")
+                // One log line holds about 4 KB: the report goes in pieces, in order.
+                last.chunked(3000).forEach { Log.e("ocw-crash", it) }
+            }
+        }.onFailure { Log.w("ocw", "crash capture not set up", it) }
     }
 
     private fun startNode() {
