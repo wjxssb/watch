@@ -10,7 +10,7 @@ import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 import { connect, isIP } from "node:net"
-import { handsCall, holdsHands } from "./hands"
+import { HANDS_OPS, handsCall, hasHands, holdsHands } from "./hands"
 import { lookup } from "node:dns/promises"
 import { checkServerIdentity } from "node:tls"
 
@@ -363,7 +363,9 @@ export async function handleDocs(req: Request, url: URL, upstream: () => Upstrea
     try {
       // A mouse button held from one request to the next (down, its moves, up): on this watch's own lasting
       // connection for the window, which keeps it held between them (hands.ts).
-      if (device && holdsHands(body)) return json(await handsCall(device, body, 20_000, feedSocket()))
+      // Keys, text and other pointer actions of the same watch and window follow on it while it is open (in order with
+      // the mouse; the feed refuses another connection's input while a button is held).
+      if (device && (holdsHands(body) || (HANDS_OPS.has(op) && hasHands(device, body.card)))) return json(await handsCall(device, body, 20_000, feedSocket()))
       const wait = Math.min(25, Math.max(0, Number(body.wait ?? 0) || 0))
       const { reply, bytes } = await feedCall({ ...body, ...(body.wait !== undefined ? { wait } : {}) }, (wait + 20) * 1000)
       if (bytes.byteLength > 0) {

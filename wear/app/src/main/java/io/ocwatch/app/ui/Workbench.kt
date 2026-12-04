@@ -1823,6 +1823,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                     mouseDown.value = true
                                     var last = ch.position
                                     var at = f
+                                    // However this ends (let go, or the handler stopped: the window resized, the menu
+                                    // opened over it), the button comes up on the PC, never left held.
+                                    try {
                                     while (true) {
                                         // Held still for a while: the PC is told again where (the gateway lets go of a
                                         // button whose watch fell silent for 15 s; a held one never does).
@@ -1840,9 +1843,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                         // injected input report no button state while held).
                                         if (e2.changes.none { it.pressed }) break
                                     }
-                                    mouseDown.value = false
-                                    at?.let { g -> pointer("up", g, held) }
-                                    mouseHeld[0] = null
+                                    } finally {
+                                        mouseDown.value = false
+                                        at?.let { g -> pointer("up", g, held) }
+                                        mouseHeld[0] = null
+                                    }
                                 }
                                 else -> {}
                             }

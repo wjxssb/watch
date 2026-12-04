@@ -3,7 +3,7 @@ import { createServer, type Socket } from "node:net"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { dropHands, handsCall, handsTuning, holdsHands } from "./hands"
+import { HANDS_OPS, dropHands, handsCall, handsTuning, hasHands, holdsHands } from "./hands"
 
 // A stand-in for the agent-screens feed: one JSON line per request, answered in order; what a connection holds is let
 // go of when it closes (as screen_feed.py does).
@@ -78,4 +78,18 @@ test("a watch gone mid-drag: the idle connection closes and lets go of the butto
   await Bun.sleep(50)
   expect(held.has("c4:1")).toBe(false)
   handsTuning.idleMs = 15_000
+})
+
+test("while a watch holds a window's connection, its keys follow on it (in order with the mouse)", async () => {
+  expect(hasHands("w4", "c5")).toBe(false)
+  const a = await handsCall("w4", p("down", "c5"), 2000, path)
+  expect(hasHands("w4", "c5")).toBe(true)
+  expect(hasHands("w4", "c6")).toBe(false)
+  expect(HANDS_OPS.has("key") && HANDS_OPS.has("text") && !HANDS_OPS.has("card")).toBe(true)
+  const k = await handsCall("w4", { op: "key", card: "c5", key: "Escape" }, 2000, path)
+  expect(k.conn).toBe(a.conn)
+  await handsCall("w4", p("up", "c5"), 2000, path)
+  dropHands("w4")
+  await Bun.sleep(50)
+  expect(hasHands("w4", "c5")).toBe(false)
 })

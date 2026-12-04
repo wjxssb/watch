@@ -95,9 +95,10 @@ fun rememberSteadyLevel(raw: Int, settleMs: Long = 3000): Int {
 }
 
 /**
- * Where a paired mouse points: one small ring of the same size whatever the zoom (the PC's own arrow shrinks with the
- * picture until it is lost). White with a soft dark rim, so it is seen on light and dark alike; hollow, so the very
- * point under it stays visible; a held button draws it a little smaller and filled, like a press.
+ * Where a paired mouse points: a tiny ring of the same size whatever the zoom (the PC's own arrow shrinks with the
+ * picture until it is lost), about a letter's size (the user, 2026-12-04: the dial has little room; the first one,
+ * 14 dp with a thick rim, was too big). A hairline of white over a hairline of dark, so it is seen on light and dark
+ * alike; hollow, so the very point under it stays visible; a held button fills it, a little smaller, like a press.
  * [at] and [pressed] are read while drawing only: a moving mouse redraws the ring, never the screen around it.
  */
 @Composable
@@ -105,10 +106,10 @@ fun PointerRing(at: () -> Offset?, pressed: () -> Boolean = { false }, modifier:
     Canvas(modifier.fillMaxSize()) {
         val p = at() ?: return@Canvas
         val down = pressed()
-        val r = (if (down) 5.5f else 7f).dp.toPx()
-        drawCircle(Color.Black.copy(alpha = 0.45f), r, p, style = Stroke(3.2.dp.toPx()))
-        if (down) drawCircle(Color.White.copy(alpha = 0.28f), r, p)
-        drawCircle(Color.White.copy(alpha = 0.95f), r, p, style = Stroke(1.6.dp.toPx()))
+        val r = (if (down) 3.2f else 4f).dp.toPx()
+        drawCircle(Color.Black.copy(alpha = 0.5f), r, p, style = Stroke(1.8.dp.toPx()))
+        if (down) drawCircle(Color.White.copy(alpha = 0.45f), r, p)
+        drawCircle(Color.White, r, p, style = Stroke(0.9.dp.toPx()))
     }
 }
 

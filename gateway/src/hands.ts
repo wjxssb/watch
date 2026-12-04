@@ -55,6 +55,19 @@ function open(key: string, socketPath: string): Hands {
   return h
 }
 
+/**
+ * Whether [device] has a held connection for [card] now: its keys, text and other pointer actions then go on it too,
+ * in order with the mouse (the feed refuses input from another connection while this one holds a button, so Escape
+ * could not cancel a drag).
+ */
+export function hasHands(device: string, card: unknown): boolean {
+  const h = byKey.get(`${device}\u0000${String(card ?? "")}`)
+  return !!h && !h.closed
+}
+
+/** The ops that may go on a held connection (one JSON line back, no bytes after it). */
+export const HANDS_OPS = new Set(["pointer", "key", "text"])
+
 /** Sends [request] on the held connection of [device] for its window (opened when there is none), and its answer. */
 export function handsCall(device: string, request: Record<string, unknown>, timeoutMs: number, socketPath: string): Promise<any> {
   const key = `${device}\u0000${String(request.card ?? "")}`
