@@ -245,22 +245,36 @@ func Start(dir string, hostname string, model string, osVersion string, host Hos
 		Stop()
 		return err
 	}
-	go n.watch(ctx)
-	go n.poll(ctx)
+	// Each loop gets the client it was started with: Stop clears n.lc while they may still be running, and a call
+	// on a nil *local.Client is a nil-pointer panic, which in this library aborts the whole app (the watch's SIGABRTs
+	// of 12-01 and 12-03 had that signature).
+	go n.watch(ctx, lc)
+	go n.poll(ctx, lc)
 	return nil
 }
 
-func (x *node) watch(ctx context.Context) {
+func (x *node) watch(ctx context.Context, lc *local.Client) {
 	for ctx.Err() == nil {
-		w, err := x.lc.WatchIPNBus(ctx, ipn.NotifyInitialState)
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Second):
-			}
-			continue
+		// A panic in one round is written down and the watch goes on: the app must not die for a state update.
+		func() {
+			defer guard("watch")
+			x.watchOnce(ctx, lc)
+		}()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
 		}
+	}
+}
+
+func (x *node) watchOnce(ctx context.Context, lc *local.Client) {
+	{
+		w, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState)
+		if err != nil {
+			return
+		}
+		defer w.Close()
 		for {
 			msg, err := w.Next()
 			if err != nil {
@@ -282,13 +296,13 @@ func (x *node) watch(ctx context.Context) {
 					hasURL := x.state.AuthURL != ""
 					x.mu.Unlock()
 					if !hasURL {
-						go func() { _ = x.lc.StartLoginInteractive(ctx) }()
+						go func() { defer guard("login"); _ = lc.StartLoginInteractive(ctx) }()
 					}
 				case ipn.NeedsMachineAuth:
 					x.set(func(s *State) { s.Phase = "needs_approval"; s.AuthURL = "" })
 				case ipn.Running:
 					x.set(func(s *State) { s.Phase = "running"; s.AuthURL = ""; s.Error = "" })
-					x.refresh(ctx)
+					x.refresh(ctx, lc)
 				case ipn.Starting:
 					x.set(func(s *State) {
 						if s.Phase != "needs_login" {
@@ -296,17 +310,20 @@ func (x *node) watch(ctx context.Context) {
 						}
 					})
 				case ipn.Stopped:
-					go func() {
-						_, _ = x.lc.EditPrefs(ctx, &ipn.MaskedPrefs{Prefs: ipn.Prefs{WantRunning: true}, WantRunningSet: true})
-					}()
+					// Not while stopping: the node is going away on purpose (Stop cancels ctx before it closes).
+					if ctx.Err() == nil {
+						go func() {
+							defer guard("want-running")
+							_, _ = lc.EditPrefs(ctx, &ipn.MaskedPrefs{Prefs: ipn.Prefs{WantRunning: true}, WantRunningSet: true})
+						}()
+					}
 				}
 			}
 		}
-		w.Close()
 	}
 }
 
-func (x *node) poll(ctx context.Context) {
+func (x *node) poll(ctx context.Context, lc *local.Client) {
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
 	for {
@@ -318,16 +335,22 @@ func (x *node) poll(ctx context.Context) {
 			running := x.state.Phase == "running"
 			x.mu.Unlock()
 			if running {
-				x.refresh(ctx)
+				func() {
+					defer guard("poll")
+					x.refresh(ctx, lc)
+				}()
 			}
 		}
 	}
 }
 
-func (x *node) refresh(ctx context.Context) {
+func (x *node) refresh(ctx context.Context, lc *local.Client) {
+	if ctx.Err() != nil {
+		return // stopped: what it would publish now is a node that is gone
+	}
 	c, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	st, err := x.lc.Status(c)
+	st, err := lc.Status(c)
 	if err != nil || st == nil {
 		return
 	}
@@ -487,7 +510,7 @@ func Login() {
 	n.state.AuthURL = ""
 	n.mu.Unlock()
 	if lc != nil {
-		go func() { _ = lc.StartLoginInteractive(context.Background()) }()
+		go func() { defer guard("login"); _ = lc.StartLoginInteractive(context.Background()) }()
 	}
 }
 
@@ -526,6 +549,7 @@ func Stop() {
 	srv, cancel, ln := n.srv, n.cancel, n.proxyLn
 	n.srv, n.lc, n.cancel, n.proxyLn, n.proxyPort = nil, nil, nil, nil, 0
 	n.mu.Unlock()
+	// The loops hold their own client; cancelling first means none of them acts on the node while it closes.
 	if cancel != nil {
 		cancel()
 	}

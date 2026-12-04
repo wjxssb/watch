@@ -158,6 +158,7 @@ func (t *tcpRelay) Close() error {
 }
 
 func (t *tcpRelay) run() {
+	defer guard("tcp relay")
 	for {
 		c, err := t.ln.Accept()
 		if err != nil {
@@ -167,6 +168,7 @@ func (t *tcpRelay) run() {
 			return
 		}
 		go func() {
+			defer guard("tcp flow")
 			defer t.untrack(c)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			up, err := dialPeer(ctx, "tcp", t.to)
@@ -176,8 +178,20 @@ func (t *tcpRelay) run() {
 			}
 			defer t.untrack(up)
 			done := make(chan struct{}, 2)
-			go func() { io.Copy(up, c); closeWrite(up); done <- struct{}{} }()
-			go func() { io.Copy(c, up); closeWrite(c); done <- struct{}{} }()
+			// A copy that panics closes both ends, so the other one ends too and the flow is let go.
+			both := func() { up.Close(); c.Close() }
+			go func() {
+				defer func() { done <- struct{}{} }()
+				defer guardThen("tcp copy", both)
+				io.Copy(up, c)
+				closeWrite(up)
+			}()
+			go func() {
+				defer func() { done <- struct{}{} }()
+				defer guardThen("tcp copy", both)
+				io.Copy(c, up)
+				closeWrite(c)
+			}()
 			<-done
 			<-done
 		}()
@@ -212,6 +226,7 @@ func (r *udpRelay) Close() error {
 }
 
 func (r *udpRelay) run() {
+	defer guard("udp relay")
 	buf := make([]byte, 65536)
 	for {
 		nb, from, err := r.pc.ReadFrom(buf)
@@ -240,17 +255,22 @@ func (r *udpRelay) run() {
 			up = c
 			// Replies to this client port, until the flow is closed (relay stopped) or the PC stops answering.
 			go func(up net.Conn, back net.Addr, key string) {
+				// However this ends (the PC stops answering, the relay stops, a panic), the flow goes with it, so the
+				// next packet from this client port opens a new one instead of feeding a flow nobody reads.
+				defer func() {
+					r.mu.Lock()
+					if r.flows[key] == up {
+						delete(r.flows, key)
+					}
+					r.mu.Unlock()
+					up.Close()
+				}()
+				defer guard("udp replies")
 				b := make([]byte, 65536)
 				for {
 					up.SetReadDeadline(time.Now().Add(2 * time.Minute))
 					m, err := up.Read(b)
 					if err != nil {
-						r.mu.Lock()
-						if r.flows[key] == up {
-							delete(r.flows, key)
-						}
-						r.mu.Unlock()
-						up.Close()
 						return
 					}
 					r.pc.WriteTo(b[:m], back)
