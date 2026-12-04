@@ -60,6 +60,8 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     var audioError by mutableStateOf<String?>(null); private set
     var gone by mutableStateOf(false); private set
     var connected by mutableStateOf(false); private set
+    /** The PC's quality step for this link (0: full; higher: it had to send less to keep up), from the picture's description. */
+    var step by mutableStateOf(0); private set
     /** When sound last played (uptime ms): something is playing, keep the screen on. */
     @Volatile var lastSound = 0L; private set
 
@@ -296,6 +298,8 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                     val r = Region(m["gen"].long.toInt(), crop.getOrNull(0).long.toInt(), crop.getOrNull(1).long.toInt(), crop.getOrNull(2).long.toInt(), crop.getOrNull(3).long.toInt(),
                         out.getOrNull(0).long.toInt(), out.getOrNull(1).long.toInt(), size.getOrNull(0).long.toInt(), size.getOrNull(1).long.toInt())
                     synchronized(metas) { metas[r.gen] = r }
+                    val st = m["step"].long.toInt()
+                    main.post { if (!closed && alive) step = st }
                 }
                 "audio" -> {
                     val head = runCatching { Base64.decode(m["head"].text, Base64.DEFAULT) }.getOrNull() ?: return

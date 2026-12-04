@@ -107,6 +107,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     /** The stream's numbers, about once a second (Moonlight's own measurement). */
     private class Perf(val fps: Float, val rx: Float, val drops: Float, val rtt: Int, val rttVar: Int, val host: Float, val decode: Float, val res: String)
     private var perf by mutableStateOf<Perf?>(null)
+    /** Moonlight says the link is poor now (frames lost on the way): shown by the signal dots, never as words. */
+    private var poor by mutableStateOf(false)
     /** The numbers shown at the top while the tools are out (unlocked); picked in ⋯. */
     private var shown by mutableStateOf(setOf("fps", "rtt", "drop"))
     /** ⋯ (the numbers, the view), the way out, and the starting screen over the stream. */
@@ -435,9 +437,23 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             // The whole screen takes the touches (also outside the picture): the PC's mouse, two fingers zoom and move.
             AndroidView({ c -> View(c).apply { setOnTouchListener { v, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN) chrome.poke(); dk.touch(v, e) } } }, Modifier.fillMaxSize())
 
-            // Unlocked: the chosen numbers, one thin green line at the top (out of the picture's way).
-            AnimatedVisibility(chrome.shown && shown.isNotEmpty() && !starting, Modifier.align(Alignment.TopCenter).padding(top = 16.dp), enter = fadeIn(), exit = fadeOut()) {
-                StatsLine()
+            // A keyboard or a mouse with the watch: the pointer's place, one small ring of the same size at any zoom
+            // (the PC's own arrow shrinks with the picture). Locked or not: it is the pointer, not a tool.
+            val deskInput by io.ocwatch.app.ui.rememberDeskInput()
+            if (deskInput && !starting) io.ocwatch.app.ui.PointerRing({ dk.moves.intValue; dk.pointerOnScreen() }, { dk.moves.intValue; dk.held })
+            // Unlocked: the chosen numbers, one thin green line at the top (out of the picture's way), and under it what
+            // the PC or the stream has to say, small. Locked: none of it, the picture is all picture.
+            AnimatedVisibility(chrome.shown && !starting, Modifier.align(Alignment.TopCenter).padding(top = 16.dp), enter = fadeIn(), exit = fadeOut()) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (shown.isNotEmpty()) StatsLine()
+                    val note = when {
+                        status.isNotEmpty() -> status
+                        pcUnsure -> "PC not answering · game state unknown"
+                        else -> ""
+                    }
+                    if (note.isNotEmpty()) Text(note, color = Color(0xFFE8E2DA), fontSize = 10.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 3.dp, start = 44.dp, end = 44.dp).clip(CircleShape).background(Color(0xD9151518)).padding(horizontal = 8.dp, vertical = 2.dp))
+                }
             }
             // Locked: only the lock, for a moment after a touch.
             AnimatedVisibility(!chrome.shown && chrome.peek && !starting, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
@@ -449,6 +465,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             AnimatedVisibility(chrome.shown && !starting, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
                 Row(Modifier.padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    // How well the stream comes through: four dots (tap: the numbers behind them, in ⋯).
+                    Box(Modifier.size(width = 26.dp, height = 26.dp).clip(CircleShape).clickable(onClickLabel = "Stream numbers") { io.ocwatch.app.ui.Haptics.tick(this@GameActivity); menuOpen = true },
+                        contentAlignment = Alignment.Center) { io.ocwatch.app.ui.SignalDots(io.ocwatch.app.ui.rememberSteadyLevel(linkLevel(perf, poor))) }
                     Tool(Ic.Unlock, "Lock") { chrome.toggle() }
                     Tool(Ic.More, "More") { menuOpen = true }
                     Tool(Ic.Keyboard, "Keyboard") { typing = true }
@@ -458,13 +477,24 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             }
             // Typing into the PC: a field on the stream itself (the system keyboard opens over it). Done sends the text.
             if (typing) TypeField(onDone = { t -> typing = false; if (t.isNotEmpty()) conn.sendUtf8Text(t); takeInput() })
-            // The PC's game record not answering: said on the picture (its state there cannot be told), gone on its next answer.
-            if (pcUnsure && !starting && status.isEmpty()) Text("No answer from the PC · the game's state is unknown", color = Color(0xFFE8E2DA), fontSize = 12.sp, textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 34.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xCC151518)).padding(horizontal = 10.dp, vertical = 4.dp))
-            if (status.isNotEmpty() && !starting) Text(status, color = Color(0xFFE8E2DA), fontSize = 13.sp, textAlign = TextAlign.Center,
-                modifier = Modifier.padding(30.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xCC151518)).padding(horizontal = 12.dp, vertical = 6.dp))
             androidx.compose.animation.AnimatedVisibility(starting, enter = fadeIn(), exit = fadeOut(tween(450))) { Starting() }
             if (menuOpen) Menu()
+        }
+    }
+
+    /**
+     * The stream's link as signal dots (see Signal.kt), from Moonlight's own numbers about once a second: frames lost
+     * on the way and the round trip. Moonlight calling the link poor is the lowest level at once. Not the frame rate:
+     * a still desktop sends few frames on a perfect link.
+     */
+    private fun linkLevel(p: Perf?, poor: Boolean): Int {
+        if (poor) return 1
+        if (p == null) return 0
+        return when {
+            p.drops >= 10f || p.rtt >= 150 -> 1
+            p.drops >= 4f || p.rtt >= 80 -> 2
+            p.drops >= 1f || p.rtt >= 40 || p.rttVar >= 25 -> 3
+            else -> 4
         }
     }
 
@@ -703,7 +733,9 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         }
     }
     override fun connectionStatusUpdate(connectionStatus: Int) {
-        runOnUiThread { status = if (connectionStatus == MoonBridge.CONN_STATUS_POOR) "Shaky network" else "" }
+        // Never words over the picture (2026-12-04, the user: a big "network" box in the middle hid the game): the
+        // signal dots in the unlocked tools say it.
+        runOnUiThread { poor = connectionStatus == MoonBridge.CONN_STATUS_POOR }
     }
     override fun displayMessage(message: String) { runOnUiThread { status = message } }
     override fun displayTransientMessage(message: String) {}

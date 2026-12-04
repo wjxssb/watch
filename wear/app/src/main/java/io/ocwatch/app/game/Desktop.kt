@@ -24,6 +24,15 @@ class Desktop(private val conn: NvConnection, private val streamW: Int, private 
     var u = 0.5f; private set
     var v = 0.5f; private set
     var onChange: () -> Unit = {}
+    /** Counts every move of the pointer or the view (and every button change): what draws the pointer ring reads it,
+     *  so the ring follows without the screen around it being composed again. */
+    val moves = androidx.compose.runtime.mutableIntStateOf(0)
+    /** A mouse button (or a finger's press) is held on the PC now. */
+    val held: Boolean get() = mouseButtons != 0 || pressed
+    /** Where the pointer is on the dial now (screen pixels). */
+    fun pointerOnScreen(): androidx.compose.ui.geometry.Offset = androidx.compose.ui.geometry.Offset(screenX(u), screenY(v))
+
+    private fun changed() { moves.intValue++; onChange() }
 
     fun applyTo(view: View) {
         view.pivotX = view.width / 2f; view.pivotY = view.height / 2f
@@ -42,14 +51,14 @@ class Desktop(private val conn: NvConnection, private val streamW: Int, private 
         zoom = (zoom * factor).coerceIn(1f, 8f)
         tx = px - cx - (pu - 0.5f) * baseW * zoom
         ty = py - cy - (pv - 0.5f) * baseH * zoom
-        clamp(); onChange()
+        clamp(); changed()
     }
 
     fun zoomAtPointer(factor: Float) = zoomAt(factor, screenX(u), screenY(v))
 
-    fun pan(dx: Float, dy: Float) { tx += dx; ty += dy; clamp(); onChange() }
+    fun pan(dx: Float, dy: Float) { tx += dx; ty += dy; clamp(); changed() }
 
-    fun reset() { zoom = 1f; tx = 0f; ty = 0f; onChange() }
+    fun reset() { zoom = 1f; tx = 0f; ty = 0f; changed() }
 
     /** Never moved so far that the picture leaves the dial: an edge may come to the centre, no further. */
     private fun clamp() {
@@ -58,6 +67,7 @@ class Desktop(private val conn: NvConnection, private val streamW: Int, private 
     }
 
     private fun sendPointer() {
+        moves.intValue++
         conn.sendMousePosition((u * streamW).toInt().toShort(), (v * streamH).toInt().toShort(), streamW.toShort(), streamH.toShort())
     }
 
@@ -172,6 +182,7 @@ class Desktop(private val conn: NvConnection, private val streamW: Int, private 
             val now = b and bit != 0; val was = mouseButtons and bit != 0
             if (now != was) { if (!synced) sync(); button(button, now) }
         }
+        if (mouseButtons != b) moves.intValue++
         mouseButtons = b
     }
 
@@ -184,6 +195,7 @@ class Desktop(private val conn: NvConnection, private val streamW: Int, private 
         for ((bit, button) in MOUSE) if (mouseButtons and bit != 0) button(button, false)
         mouseButtons = 0
         if (pressed) { button(MouseButtonPacket.BUTTON_LEFT, false); pressed = false }
+        moves.intValue++
     }
 
     companion object {
