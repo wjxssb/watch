@@ -173,6 +173,51 @@ class Api(private val link: Link) {
         }
     }
 
+    /**
+     * Saves a response straight to a file, telling how far it has come (bytes done, bytes expected or -1).
+     * Used for a recording the watch plays from its own storage: megabytes must not go through memory, and
+     * the wearer watches the ring fill while they travel.
+     */
+    suspend fun download(
+        path: String,
+        query: Map<String, String?> = emptyMap(),
+        into: java.io.File,
+        timeoutSeconds: Long = 600,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+    ): java.io.File = withContext(Dispatchers.IO) {
+        val u = url(path, query) ?: throw ApiException(0, "not_connected", "未连接")
+        // A transcode on the PC runs before the first byte arrives: this read waits for it.
+        val client = streamHttp.newBuilder().readTimeout(timeoutSeconds, TimeUnit.SECONDS).build()
+        val part = java.io.File(into.parentFile, into.name + ".part")
+        execute(authorized(Request.Builder().url(u)).build(), client).use { res ->
+            if (!res.isSuccessful) {
+                val text = runCatching { res.body.string() }.getOrDefault("")
+                val o = runCatching { LenientJson.parseToJsonElement(text) }.getOrNull()
+                throw ApiException(res.code, o["error"].text, o["error"].text.ifEmpty { "HTTP ${res.code}" })
+            }
+            val total = res.body.contentLength()
+            part.parentFile?.mkdirs()
+            part.outputStream().use { out ->
+                res.body.byteStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    var done = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        onProgress(done, total)
+                    }
+                }
+            }
+        }
+        if (!part.renameTo(into)) {
+            part.delete()
+            throw ApiException(0, "", "保存失败")
+        }
+        into
+    }
+
     suspend fun postBytes(path: String, payload: ByteArray, query: Map<String, String?> = emptyMap()): ByteArray = withContext(Dispatchers.IO) {
         val u = url(path, query) ?: throw ApiException(0, "not_connected", "未连接")
         val req = authorized(Request.Builder().url(u)).post(payload.toRequestBody("application/octet-stream".toMediaType())).build()

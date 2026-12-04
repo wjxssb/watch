@@ -127,6 +127,7 @@ internal object NavCodec {
         is DiffArgs -> "d" + io.ocwatch.app.net.jsonOf("s" to arg.sessionId, "r" to arg.directory, "m" to arg.mode)
         is BrowseArgs -> if (arg.onPick == null) "b" + io.ocwatch.app.net.jsonOf("p" to arg.path, "k" to arg.pickDirectory) else null
         is TextArgs -> if (arg.text.length <= 16_000) "x" + io.ocwatch.app.net.jsonOf("n" to arg.title, "t" to arg.text, "m" to arg.mono) else null
+        is MediaArgs -> "M" + io.ocwatch.app.net.jsonOf("p" to arg.path, "n" to arg.title, "k" to arg.kind.name)
         else -> null
     }
 
@@ -153,6 +154,7 @@ internal object NavCodec {
                 str("b"),
             )
             'x' -> TextArgs(str("n") ?: "", str("t") ?: "", str("m") == "true")
+            'M' -> MediaArgs(str("p") ?: return null, str("n") ?: "", runCatching { FileKind.valueOf(str("k") ?: "Video") }.getOrDefault(FileKind.Video))
             else -> null
         }
     }
@@ -323,6 +325,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "note" to { k -> LocalNav.current.arg<io.ocwatch.app.data.Msg>(k)?.let { NoteScreen(it) } },
     "message" to { k -> LocalNav.current.arg<MessageArgs>(k)?.let { MessageScreen(it) } },
     "image" to { k -> ImageScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "media" to { k -> LocalNav.current.arg<MediaArgs>(k)?.let { MediaScreen(it) } },
     "pages" to { k -> LocalNav.current.arg<PagesArgs>(k)?.let { PagesScreen(it) } },
     "mark" to { k -> LocalNav.current.arg<MarkArgs>(k)?.let { MarkScreen(it) } },
     "workbench" to { k -> WorkbenchScreen(LocalNav.current.arg<String>(k)) },
@@ -368,11 +371,11 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "running" to { k -> RunningScreen(LocalNav.current.arg<String>(k) ?: "") },
     "shell" to { k -> LocalNav.current.arg<kotlinx.serialization.json.JsonObject>(k)?.let { ShellScreen(it) } },
     "goal" to { k -> GoalScreen(LocalNav.current.arg<String>(k) ?: "") },
-    "terminals" to { k -> TerminalsScreen(LocalNav.current.arg<String>(k)) },
     "terminal" to { k ->
         val nav = LocalNav.current
         (nav.arg<TermArgs>(k) ?: nav.arg<String>(k)?.let { TermArgs(it, "终端") })?.let { TerminalScreen(it) }
     },
+    "terminals" to { k -> TerminalsScreen(LocalNav.current.arg<String>(k)) },
     "computer" to { _ -> ComputerScreen() },
     "hub" to { _ -> HubScreen() },
     "mcp" to { _ -> McpScreen() },

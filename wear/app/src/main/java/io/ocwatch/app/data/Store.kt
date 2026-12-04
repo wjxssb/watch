@@ -567,6 +567,9 @@ class Store(val api: Api, val link: Link) {
                     ended = c.path("time", "completed").long
                     done = status == "completed" || status == "error"
                 }
+                // A file the answer itself carries (a picture, a recording, a document), beside the ones a tool
+                // returns: kept whole, so the transcript can show it where it belongs.
+                "file" -> Part("file").apply { input = c; text = c["name"].text; done = true }
                 "reasoning" -> Part("reasoning").apply {
                     text = c["text"].text
                     started = c.path("time", "created").long
@@ -799,7 +802,15 @@ class Store(val api: Api, val link: Link) {
         return j["id"].text
     }
 
-    suspend fun prompt(sessionId: String, text: String, delivery: String? = null, files: List<JsonObject> = emptyList(), agents: List<String> = emptyList()) {
+    suspend fun prompt(
+        sessionId: String,
+        text: String,
+        delivery: String? = null,
+        files: List<JsonObject> = emptyList(),
+        agents: List<String> = emptyList(),
+        /** Extra marks on the message: which card a tapped answer came from, and so on. */
+        metadata: Map<String, Any?> = emptyMap(),
+    ) {
         api.post(
             "/api/session/$sessionId/prompt",
             jsonOf(
@@ -807,7 +818,7 @@ class Store(val api: Api, val link: Link) {
                 "delivery" to delivery,
                 "files" to files.ifEmpty { null },
                 "agents" to agents.map { mapOf("name" to it) }.ifEmpty { null },
-                "metadata" to mapOf("opencode.interactive" to mapOf("client" to "watch", "sessionID" to sessionId)),
+                "metadata" to (mapOf<String, Any?>("opencode.interactive" to mapOf("client" to "watch", "sessionID" to sessionId)) + metadata),
             ),
         )
         busy[sessionId] = busy[sessionId] ?: "busy"
