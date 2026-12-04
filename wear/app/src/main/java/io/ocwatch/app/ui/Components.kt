@@ -629,12 +629,20 @@ fun textEntered(confirmed: Boolean, text: String?, raw: Boolean, empty: Boolean)
  * `empty = true` for a box whose empty value is an answer of its own — a draft the writer cleared, a filter they
  * emptied: it gets "" and acts on it. Left false for a box that starts something (a page to jump to, a search to
  * run, text to send), where nothing typed means nothing done. A back-out never calls back either way.
+ *
+ * `live = true` for a box whose answer only sets a value, so hearing it twice changes nothing (the message being
+ * written, a filter): it takes the words the moment the keyboard starts to close (TextEntryLive), and the answer
+ * after it says the same or brings the late word. Never for a box that starts something: that would start it twice.
  */
 @Composable
-fun rememberTextInput(raw: Boolean = false, empty: Boolean = false, onText: (String) -> Unit): (label: String, initial: String?) -> Unit {
+fun rememberTextInput(raw: Boolean = false, empty: Boolean = false, live: Boolean = false, onText: (String) -> Unit): (label: String, initial: String?) -> Unit {
     var pending by remember { mutableStateOf(onText) }
     pending = onText
+    // The opening now in progress, for the words handed over early (0: none).
+    val liveId = remember { longArrayOf(0L) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { io.ocwatch.app.TextEntryLive.forget(liveId[0]) } }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        io.ocwatch.app.TextEntryLive.forget(liveId[0]); liveId[0] = 0L
         textEntered(result.resultCode == android.app.Activity.RESULT_OK,
             result.data?.getStringExtra(io.ocwatch.app.TextEntryActivity.EXTRA_TEXT), raw, empty)?.let { pending(it) }
     }
@@ -647,7 +655,12 @@ fun rememberTextInput(raw: Boolean = false, empty: Boolean = false, onText: (Str
             .putExtra(io.ocwatch.app.TextEntryActivity.EXTRA_INITIAL, initial ?: "")
             .putExtra(io.ocwatch.app.TextEntryActivity.EXTRA_ACCENT, accent)
             .putExtra(io.ocwatch.app.TextEntryActivity.EXTRA_RAW, raw)
-        runCatching { launcher.launch(intent) }
+        io.ocwatch.app.TextEntryLive.forget(liveId[0]); liveId[0] = 0L
+        if (live) {
+            liveId[0] = io.ocwatch.app.TextEntryLive.expect { text -> textEntered(true, text, raw, empty)?.let { pending(it) } }
+            intent.putExtra(io.ocwatch.app.TextEntryActivity.EXTRA_LIVE, liveId[0])
+        }
+        runCatching { launcher.launch(intent) }.onFailure { io.ocwatch.app.TextEntryLive.forget(liveId[0]); liveId[0] = 0L }
     }
 }
 
