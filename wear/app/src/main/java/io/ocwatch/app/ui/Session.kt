@@ -235,10 +235,12 @@ fun SessionScreen(sessionId: String) {
     val busy = store.busy.containsKey(sessionId)
     val permission = store.permissions.firstOrNull { it["sessionID"].text == sessionId }
     val form = store.forms.firstOrNull { it["sessionID"].text == sessionId }
-    // The card the agent left at the end of its newest answer, while nothing has answered it yet.
+    // The card the agent left at the end of its newest answer, while nothing has answered it yet. It is a row of
+    // the conversation like any other, never a sheet over it: a wearer who opens the conversation to read it was
+    // pushed into a full-screen question and lost the place they were reading (2026-12-04, the user). Only a
+    // permission or a form, which hold the agent up until they are answered, take the dial.
     val card = if (busy) null else liveNextStep(t)
-    var cardAway by remember(card?.second?.id) { mutableStateOf(false) }
-    val sheet = permission != null || form != null || (card != null && !cardAway)
+    val sheet = permission != null || form != null
     val state = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
     // Where the wearer was reading, kept per conversation: coming back from a link, a file or the terminal,
@@ -389,10 +391,15 @@ fun SessionScreen(sessionId: String) {
             Modifier.align(Alignment.BottomCenter).offset(x = 56.dp).padding(bottom = 26.dp).size(30.dp).clip(CircleShape).background(T.c.surfaceHi)
                 .clickable { Haptics.tick(ctx); follow = true; scope.launch { runCatching { state.animateScrollToItem(rows.size + 1) } } },
             contentAlignment = Alignment.Center,
-        ) { Icon(Ic.ArrowDown, "回到最新", Modifier.size(16.dp), tint = T.c.accent) }
+        ) {
+            Icon(Ic.ArrowDown, if (card != null) "下面有一个问题" else "回到最新", Modifier.size(16.dp), tint = T.c.accent)
+            // A question waiting at the end is worth a mark on the way down to it.
+            if (card != null) Box(
+                Modifier.align(Alignment.TopEnd).padding(2.dp).size(7.dp).clip(CircleShape).background(T.c.accent),
+            )
+        }
         if (permission != null) PermissionSheet(permission)
         else if (form != null) FormSheet(form)
-        else if (card != null && !cardAway) NextStepSheet(sessionId, t, card.first, card.second) { cardAway = true }
     }
     }
 }

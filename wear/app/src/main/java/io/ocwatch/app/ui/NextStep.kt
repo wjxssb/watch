@@ -25,7 +25,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Icon
@@ -205,77 +204,12 @@ private fun StepKey(option: StepOption, first: Boolean, compact: Boolean, waitin
     }
 }
 
-// ------------------------------------------------------------------- over the conversation
+// ------------------------------------------------------------------- the live one
 
-/**
- * The card the newest answer ended on, over the conversation, the way a permission is: the question, its answers
- * as keys big enough for a finger, each with the words it will send, and the way to say something else. It is
- * only ever the live one: once the session has moved on, the card is settled and acts no more.
- */
-@Composable
-fun NextStepSheet(sessionId: String, t: Transcript, msg: Msg, part: Part, onDismiss: () -> Unit) {
-    val app = LocalApp.current
-    val nav = LocalNav.current
-    val card = remember(part.input) { parseNextStep(part.input) }
-    // Back puts the card away and leaves the conversation where it was, instead of leaving the session.
-    androidx.activity.compose.BackHandler(enabled = true) { onDismiss() }
-    ListScreen { ctx ->
-        item {
-            val held = androidx.compose.ui.platform.LocalContext.current
-            Column(
-                // The same hold as on the card in the conversation: the question itself goes into a message.
-                morph(ctx.spec).fillMaxWidth().padding(horizontal = 12.dp)
-                    .pointerInput(part.id) { detectTapGestures(onLongPress = { Haptics.click(held); quoteNextStep(app, card) }) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Ic.Forward, null, Modifier.size(13.dp), tint = T.c.accent)
-                    Spacer(Modifier.width(4.dp))
-                    Text("下一步", style = T.t.tiny, color = T.c.accent)
-                }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    card.ask.ifEmpty { card.recap }, style = T.t.title, color = T.c.text,
-                    textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (card.ask.isNotEmpty() && card.recap.isNotEmpty()) item {
-            Text(
-                card.recap, style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center,
-                modifier = reading(ctx).padding(horizontal = 12.dp),
-            )
-        }
-        items(card.options.size, key = { "o$it" }) { i ->
-            val sending = answeringNextStep(part)
-            StepKey(card.options[i], first = i == 0, compact = false, modifierOf = morph(ctx.spec), waiting = sending) {
-                answerNextStep(app, sessionId, msg, part, i, card.options[i])
-            }
-        }
-        item {
-            Item("说点别的", icon = Ic.Keyboard, tint = T.c.muted, modifier = morph(ctx.spec)) {
-                nav.go("compose", Drafts.forSession(sessionId))
-            }
-        }
-        // The card stays in the transcript either way: this only puts it away to read what led to it.
-        item { Item("先看对话", icon = Ic.Up, tint = T.c.muted, modifier = morph(ctx.spec), onClick = onDismiss) }
-    }
-}
-
-/**
- * The card the conversation is waiting on now: the newest message is an answer that ended on one, and nothing
- * has answered it. Null once anything came after it — a settled card never acts again.
- */
 fun liveNextStep(t: Transcript): Pair<Msg, Part>? {
     // Notes between the turns (a run ending, a model change) are not the conversation moving on; a message is.
     val last = t.items.lastOrNull { it.type == "assistant" || it.type == "user" } ?: return null
     if (last.type != "assistant") return null
     val part = last.parts.lastOrNull { it.kind == "tool" && it.name == NEXT_STEP } ?: return null
     return if (nextStepOpen(t, last, part)) last to part else null
-}
-
-/** [StepKey] where the row brings its own modifier (the curved list gives each row one). */
-@Composable
-private fun StepKey(option: StepOption, first: Boolean, compact: Boolean, modifierOf: Modifier, waiting: Boolean = false, onClick: () -> Unit) {
-    Box(modifierOf) { StepKey(option, first, compact, waiting, onClick) }
 }

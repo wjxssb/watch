@@ -35,8 +35,7 @@ fun DemoScreen(arg: String) {
         "files" -> DemoFiles(dir, media = false)
         "media" -> DemoFiles(dir, media = true)
         "tool" -> DemoTool(dir)
-        "card" -> DemoCard(sheet = true)
-        "cardrow" -> DemoCard(sheet = false)
+        "card", "cardrow" -> DemoCard()
     }
 }
 
@@ -107,7 +106,7 @@ private fun DemoTool(dir: String) {
 
 /** The card an agent leaves at the end of a turn, over the conversation and inside it. */
 @Composable
-private fun DemoCard(sheet: Boolean) {
+private fun DemoCard() {
     val t = remember { Transcript("ses_demo") }
     val part = remember {
         Part("tool", "prt_demo").apply {
@@ -132,7 +131,7 @@ private fun DemoCard(sheet: Boolean) {
         }
     }
     remember { t.items.add(msg); 0 }
-    if (sheet) NextStepSheet("ses_demo", t, msg, part) {} else ListScreen { ctx ->
+    ListScreen { ctx ->
         item(key = "say") { Markdown("网关的媒体接口加好了。", reading(ctx).padding(horizontal = 4.dp)) }
         item(key = "card") { Column(morph(ctx.spec)) { NextStepRow(t, msg, part) } }
         item(key = "answered") {
