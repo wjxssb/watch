@@ -610,17 +610,30 @@ fun ToastHost(message: String?, onDone: () -> Unit) {
 // ---------------------------------------------------------------- text input
 
 /**
- * Opens the watch's own input sheet (dictation or keyboard)
- * and returns the text. A watch has no room for an inline keyboard.
+ * What a text box's answer means for the caller: the text to hand it, or null when nothing changes (a back-out,
+ * or nothing typed in a box that cannot use "nothing"). `raw` keeps the spaces and line breaks as entered.
+ */
+fun textEntered(confirmed: Boolean, text: String?, raw: Boolean, empty: Boolean): String? {
+    if (!confirmed || text == null) return null
+    val value = if (raw) text else text.trim()
+    return if (empty || value.isNotEmpty()) value else null
+}
+
+/**
+ * Opens the watch's own input sheet (dictation or keyboard) and returns the text. A watch has no room for an
+ * inline keyboard.
+ *
+ * `empty = true` for a box whose empty value is an answer of its own — a draft the writer cleared, a filter they
+ * emptied: it gets "" and acts on it. Left false for a box that starts something (a page to jump to, a search to
+ * run, text to send), where nothing typed means nothing done. A back-out never calls back either way.
  */
 @Composable
-fun rememberTextInput(raw: Boolean = false, onText: (String) -> Unit): (label: String, initial: String?) -> Unit {
+fun rememberTextInput(raw: Boolean = false, empty: Boolean = false, onText: (String) -> Unit): (label: String, initial: String?) -> Unit {
     var pending by remember { mutableStateOf(onText) }
     pending = onText
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val text = result.data?.getStringExtra(io.ocwatch.app.TextEntryActivity.EXTRA_TEXT)
-        // Raw: exactly what was entered (spaces and line breaks too); otherwise trimmed, and blank is nothing.
-        if (raw) { if (!text.isNullOrEmpty()) pending(text) } else if (!text.isNullOrBlank()) pending(text.trim())
+        textEntered(result.resultCode == android.app.Activity.RESULT_OK,
+            result.data?.getStringExtra(io.ocwatch.app.TextEntryActivity.EXTRA_TEXT), raw, empty)?.let { pending(it) }
     }
     val context = LocalContext.current
     val accent = T.c.accent.toArgb()
