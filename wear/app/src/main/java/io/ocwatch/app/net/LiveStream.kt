@@ -60,6 +60,22 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     var audioError by mutableStateOf<String?>(null); private set
     var gone by mutableStateOf(false); private set
     var connected by mutableStateOf(false); private set
+    /** The newest input the window refused over this socket ("" none yet) and a count that changes with each. */
+    var inputRefused by mutableStateOf(""); private set
+    var inputRefusals by mutableStateOf(0); private set
+    @Volatile private var inputN = 0L
+
+    /**
+     * Input to the window (a pointer action, a key, text) over this socket: in order, at once, never waiting for an
+     * answer (the PC then gets clicks as far apart as they were made). False when the socket is not up: then the
+     * caller sends it the other way (a request of its own).
+     */
+    fun input(body: JsonObject): Boolean {
+        val w = ws ?: return false
+        if (!connected || closed) return false
+        return w.send(JsonObject(mapOf("input" to JsonObject(body + ("n" to kotlinx.serialization.json.JsonPrimitive(++inputN))))).toString())
+    }
+
     /** The PC's quality step for this link (0: full; higher: it had to send less to keep up), from the picture's description. */
     var step by mutableStateOf(0); private set
     /** When sound last played (uptime ms): something is playing, keep the screen on. */
@@ -361,6 +377,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             }
             "error" -> if (m["what"].text == "audio") audioError = m["error"].text.ifEmpty { "No sound" } else videoTrouble(m["error"].text.ifEmpty { "The live picture failed" })
             "gone" -> { gone = true; close() }
+            "input" -> { inputRefused = m["error"].text.ifEmpty { "The window did not take it" }; inputRefusals++ }
         }
     }
 

@@ -1545,6 +1545,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                         val r = ch.tryReceive().getOrNull() ?: break
                         if (r["op"].text == "pointer" && r["action"].text == "move") body = r else { next = r; break }
                     }
+                    // Pointer, keys and text over the live picture's socket while it is up: in order, never waiting for
+                    // each answer (a double-click keeps its timing on a slow link). Otherwise a request each.
+                    if (body["op"].text in LIVE_INPUT && live.input(body)) continue
                     runCatching { app.api.feed(body) }
                         .onSuccess { linkDown = false }
                         .onFailure { if (store.isLinkTrouble(it)) linkDown = true else status = store.describe(it) }
@@ -1553,6 +1556,8 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         }
     }
     fun act(body: JsonObject) { ops.trySend(body) }
+    // What the window refused of the input sent over the live socket: said like any refusal.
+    LaunchedEffect(live) { snapshotFlow { live.inputRefusals }.collect { if (it > 0) status = live.inputRefused } }
     /** A mouse button held on the window now: the "up" that lets it go (kept at the newest place), sent if the screen goes. */
     val mouseHeld = remember(cardId) { arrayOfNulls<JsonObject>(1) }
     // Leaving: a held mouse button is let go of, a tap still waiting goes out, then the line closes (and drains).
@@ -1815,9 +1820,12 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                     hostView.parent?.requestDisallowInterceptTouchEvent(true)
                                     // Pressed outside the window (the dial's empty edge): nothing goes to the PC.
                                     val f = fractionAt(ch.position)
-                                    val held = mapOf("button" to button, "modifiers" to mods(ev))
+                                    // Ctrl / Shift / Alt / Super as they are now (taken again from every event of the press).
+                                    var curMods = mods(ev)
+                                    fun held() = mapOf("button" to button, "modifiers" to curMods)
+                                    var lastSent = android.os.SystemClock.uptimeMillis()
                                     if (f != null) {
-                                        pointer("down", f, held + ("take" to true))
+                                        pointer("down", f, held() + ("take" to true))
                                         mouseHeld[0] = jsonOf("op" to "pointer", "card" to cardId, "action" to "up", "x" to f.x, "y" to f.y, "unit" to "fraction", "button" to button)
                                     }
                                     mouseDown.value = true
@@ -1827,17 +1835,22 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                     // opened over it), the button comes up on the PC, never left held.
                                     try {
                                     while (true) {
-                                        // Held still for a while: the PC is told again where (the gateway lets go of a
-                                        // button whose watch fell silent for 15 s; a held one never does).
-                                        val e2 = withTimeoutOrNull(5_000) { awaitPointerEvent(P) }
-                                        if (e2 == null) { at?.let { g -> pointer("move", g, held) }; continue }
+                                        // Nothing sent for 5 s while held (still, or moving less than the step): the PC is
+                                        // told again where (the gateway lets go of a button whose watch fell silent for
+                                        // 15 s; a held one never does). Timed from what was sent, not from events.
+                                        val quiet = android.os.SystemClock.uptimeMillis() - lastSent
+                                        val e2 = withTimeoutOrNull((5_000 - quiet).coerceAtLeast(1)) { awaitPointerEvent(P) }
+                                        if (e2 == null) { at?.let { g -> pointer("move", g, held()) }; lastSent = android.os.SystemClock.uptimeMillis(); continue }
                                         val c2 = e2.changes.firstOrNull() ?: break
                                         e2.changes.forEach { it.consume() }
                                         mouseAt.value = c2.position
+                                        curMods = mods(e2)
                                         // Moving with the button held: the PC drags with it, live (carried past the edge: at the edge).
                                         if (f != null && (c2.position - last).getDistance() > 2f) {
                                             last = c2.position
-                                            fractionAt(onWindow(last))?.let { g -> at = g; pointer("move", g, held); mouseHeld[0] = mouseHeld[0]?.let { JsonObject(it + mapOf("x" to kotlinx.serialization.json.JsonPrimitive(g.x), "y" to kotlinx.serialization.json.JsonPrimitive(g.y))) } }
+                                            fractionAt(onWindow(last))?.let { g -> at = g; pointer("move", g, held()); lastSent = android.os.SystemClock.uptimeMillis(); mouseHeld[0] = mouseHeld[0]?.let { JsonObject(it + mapOf("x" to kotlinx.serialization.json.JsonPrimitive(g.x), "y" to kotlinx.serialization.json.JsonPrimitive(g.y))) } }
+                                        } else if (f != null && android.os.SystemClock.uptimeMillis() - lastSent >= 5_000) {
+                                            at?.let { g -> pointer("move", g, held()) }; lastSent = android.os.SystemClock.uptimeMillis()
                                         }
                                         // Let go when nothing is pressed any more (the pointer's own state: some mice and
                                         // injected input report no button state while held).
@@ -1845,7 +1858,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                     }
                                     } finally {
                                         mouseDown.value = false
-                                        at?.let { g -> pointer("up", g, held) }
+                                        at?.let { g -> pointer("up", g, held()) }
                                         mouseHeld[0] = null
                                     }
                                 }
@@ -2176,6 +2189,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         )
     }
 }
+
+/** The window input that may go over the live picture's socket (gateway live.ts / hands.ts HANDS_OPS). */
+private val LIVE_INPUT = setOf("pointer", "key", "text")
 
 /** The live window's picture: a TextureView whose surface the stream decodes into (moved and scaled with the view). */
 private class LiveSurface(context: android.content.Context, private val live: io.ocwatch.app.net.LiveStream) : android.view.TextureView(context) {

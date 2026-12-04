@@ -60,7 +60,7 @@ const FEED_OPS = new Set([
   "zoom", "clipboard", "pointer", "key", "text", "about", "take_over", "hand_over", "words", "elements", "at",
 ])
 
-function feedSocket() {
+export function feedSocket() {
   return process.env.OPENCODE_AGENT_FEED_SOCKET || join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`, "opencode-agent-screens", "feed.sock")
 }
 

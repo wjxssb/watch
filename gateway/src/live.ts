@@ -9,12 +9,15 @@
 //   {"video": null}                                                      stop the picture
 //   {"audio": true | false}                                              sound on or off
 //   {"ping": n}                                                          still here (every few seconds)
+//   {"input": {"op": "pointer" | "key" | "text", ..., "n"}}              input to the window, in order, never awaited
+//                                                                        (on the watch's held connection, hands.ts)
 // To the watch:
 //   text {"type": "card", "size": [w, h], "title", "url"?}              the window (again whenever it changes)
 //   text {"type": "video", "gen", "out": [w, h], "crop": [x, y, w, h], "size": [w, h], "step"}   a new picture stream
 //   text {"type": "audio", "head": base64 OpusHead, "rate", "channels"}  the sound's decoder setup
 //   text {"type": "error", "what": "video" | "audio", "error"}           a stream could not run
 //   text {"type": "gone"}                                                the window closed
+//   text {"type": "input", "n", "error", "code"?}                        an input the window refused (only those)
 //   binary [kind u8 (1 picture, 2 sound), flags u8 (1 key frame), gen u16, ms u32] + one access unit or packet
 //
 // The picture is read from the agent screen's X server the way its own feed reads it (that service's --display and
@@ -25,7 +28,8 @@
 import type { ServerWebSocket, Subprocess } from "bun"
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
-import { feedCall } from "./docs"
+import { feedCall, feedSocket } from "./docs"
+import { HANDS_OPS, handsCall } from "./hands"
 import { Tap, sourceOf } from "./sound"
 
 export type LiveData = { kind: "live"; device: string; card: string; live?: Live; untrack?: () => void; closed?: boolean }
@@ -319,6 +323,17 @@ export class Live {
         this.want = { crop, out: [even(out[0]), even(out[1])], fps: Math.min(30, Math.max(5, Math.round(Number(v.fps) || 30))) }
         this.startVideo()
       }
+    }
+    // Input to the window: sent on at once, in the order it came, each without waiting for the one before to be
+    // answered, on this watch's lasting connection for the window (hands.ts: a held button stays held between
+    // messages). So the PC gets the clicks as far apart as the hand made them, only later: a double-click stays one
+    // however slow the link. Only a refusal is told back.
+    if (m.input && typeof m.input === "object" && HANDS_OPS.has(String(m.input.op))) {
+      const { n, ...body } = m.input
+      handsCall(this.device, { ...body, card: this.cardId }, 20_000, feedSocket()).then(
+        (reply) => { if (reply?.ok === false) this.text({ type: "input", n, error: String(reply.error ?? "refused"), code: reply.code }) },
+        (err) => this.text({ type: "input", n, error: String((err as Error)?.message ?? err) }),
+      )
     }
     if ("audio" in m) {
       if (m.audio) this.startAudio()
