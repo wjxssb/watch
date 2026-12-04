@@ -64,16 +64,30 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     var inputRefused by mutableStateOf(""); private set
     var inputRefusals by mutableStateOf(0); private set
     @Volatile private var inputN = 0L
+    /** The newest input answered (they are answered in order). */
+    @Volatile private var inputDone = 0L
 
     /**
      * Input to the window (a pointer action, a key, text) over this socket: in order, at once, never waiting for an
      * answer (the PC then gets clicks as far apart as they were made). False when the socket is not up: then the
      * caller sends it the other way (a request of its own).
      */
-    fun input(body: JsonObject): Boolean {
+    fun input(body: JsonObject, madeAt: Long): Boolean {
         val w = ws ?: return false
         if (!connected || closed) return false
-        return w.send(JsonObject(mapOf("input" to JsonObject(body + ("n" to kotlinx.serialization.json.JsonPrimitive(++inputN))))).toString())
+        val n = inputN + 1
+        val sent = w.send(JsonObject(mapOf("input" to JsonObject(body + mapOf("n" to kotlinx.serialization.json.JsonPrimitive(n), "t" to kotlinx.serialization.json.JsonPrimitive(madeAt))))).toString())
+        if (sent) inputN = n
+        return sent
+    }
+
+    /**
+     * Waits (up to [timeoutMs]) until every input sent over the socket has been answered, or the socket went: what
+     * goes another way afterwards (a page's back, reload) never overtakes a click still being done.
+     */
+    suspend fun inputSettled(timeoutMs: Long = 4000) {
+        val until = SystemClock.uptimeMillis() + timeoutMs
+        while (inputDone < inputN && connected && !closed && SystemClock.uptimeMillis() < until) kotlinx.coroutines.delay(10)
     }
 
     /** The PC's quality step for this link (0: full; higher: it had to send less to keep up), from the picture's description. */
@@ -377,7 +391,10 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             }
             "error" -> if (m["what"].text == "audio") audioError = m["error"].text.ifEmpty { "No sound" } else videoTrouble(m["error"].text.ifEmpty { "The live picture failed" })
             "gone" -> { gone = true; close() }
-            "input" -> { inputRefused = m["error"].text.ifEmpty { "The window did not take it" }; inputRefusals++ }
+            "input" -> {
+                inputDone = maxOf(inputDone, m["n"].long)
+                if (m["error"] != null) { inputRefused = m["error"].text.ifEmpty { "The window did not take it" }; inputRefusals++ }
+            }
         }
     }
 

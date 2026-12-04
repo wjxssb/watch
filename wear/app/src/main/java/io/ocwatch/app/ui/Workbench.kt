@@ -1547,7 +1547,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     }
                     // Pointer, keys and text over the live picture's socket while it is up: in order, never waiting for
                     // each answer (a double-click keeps its timing on a slow link). Otherwise a request each.
-                    if (body["op"].text in LIVE_INPUT && live.input(body)) continue
+                    val madeAt = body["t"].long
+                    body = JsonObject(body - "t")
+                    if (body["op"].text in LIVE_INPUT && live.input(body, madeAt)) continue
+                    // Going the other way: after whatever went over the socket has been done (never overtaking it).
+                    live.inputSettled()
                     runCatching { app.api.feed(body) }
                         .onSuccess { linkDown = false }
                         .onFailure { if (store.isLinkTrouble(it)) linkDown = true else status = store.describe(it) }
@@ -1555,7 +1559,8 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             }
         }
     }
-    fun act(body: JsonObject) { ops.trySend(body) }
+    // Each carries when it was made ("t", taken off before it goes): the PC keeps the spacing of clicks that arrive bunched.
+    fun act(body: JsonObject) { ops.trySend(JsonObject(body + ("t" to kotlinx.serialization.json.JsonPrimitive(android.os.SystemClock.uptimeMillis())))) }
     // What the window refused of the input sent over the live socket: said like any refusal.
     LaunchedEffect(live) { snapshotFlow { live.inputRefusals }.collect { if (it > 0) status = live.inputRefused } }
     /** A mouse button held on the window now: the "up" that lets it go (kept at the newest place), sent if the screen goes. */
