@@ -212,9 +212,14 @@ def activate(d, root, atom, wid):
     return False
 
 
+ACTIVATE = len(sys.argv) >= 2 and sys.argv[1] == 'activate'
+
+
 def main():
     desk = desktop_display()
     if not desk:
+        if ACTIVATE:
+            sys.exit(1)                          # nothing was made active: never a success
         print(json.dumps({'known': False, 'windows': []}))
         return
     if desk.get('XAUTHORITY'):
@@ -223,11 +228,15 @@ def main():
         from Xlib import X, Xatom, display, error
         d = display.Display(desk['DISPLAY'])
     except Exception:
+        if ACTIVATE:
+            sys.exit(1)
         print(json.dumps({'known': False, 'windows': []}))
         return
     root = d.screen().root
     atom = d.intern_atom
-    if len(sys.argv) >= 3 and sys.argv[1] == 'activate':
+    if ACTIVATE:
+        if len(sys.argv) < 3:
+            sys.exit(2)
         try:
             wid = int(sys.argv[2], 0)
         except ValueError:
@@ -285,6 +294,10 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except SystemExit:
+        raise
     except Exception as e:                       # never a traceback for the gateway to parse
+        if ACTIVATE:
+            sys.exit(1)                          # an activation that broke off did not happen
         print(json.dumps({'known': False, 'windows': [], 'error': str(e)[:200]}))
         sys.exit(0)
