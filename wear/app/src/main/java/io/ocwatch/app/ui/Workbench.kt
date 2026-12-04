@@ -2055,12 +2055,25 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
         ChromeLock(chrome, whenShown = false) { shown -> app.prefs.cardLock = !shown; lockHint++ }
         // Locked: only what the wearer must know now (the window closed, an operation refused); how the link is doing
         // and hints wait for the tools.
-        if (hideTools && status.isNotEmpty()) Text(
+        // Locking says what it means, once, under the lock.
+        var lockNote by remember { mutableStateOf("") }
+        LaunchedEffect(lockHint) {
+            if (lockHint == 0) return@LaunchedEffect
+            lockNote = if (locked) "Locked · every touch goes to the app" else ""
+            delay(1600)
+            lockNote = ""
+        }
+        // One line under the lock at a time: the lock's own note while it shows (1.6 s), then the message (never the
+        // two drawn over each other).
+        if (hideTools && status.isNotEmpty() && lockNote.isEmpty()) Text(
             status, style = T.t.tiny, color = T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 36.dp, start = 40.dp, end = 40.dp).clip(CircleShape).background(Color(0xE6151518)).padding(horizontal = 8.dp, vertical = 2.dp),
         )
         // Unlocked: the lock, marking, and the window's name (or what just changed), in one dark capsule.
-        androidx.compose.animation.AnimatedVisibility(!hideTools, Modifier.align(Alignment.TopCenter), enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
+        // (It shares the top with the lone lock: the one coming waits for the one going, never both drawn at once.)
+        androidx.compose.animation.AnimatedVisibility(!hideTools, Modifier.align(Alignment.TopCenter),
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180, delayMillis = LOCK_SWAP_MS)),
+            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(LOCK_SWAP_MS))) {
         Row(
             Modifier.padding(top = 8.dp, start = 40.dp, end = 40.dp)
                 .clip(CircleShape).background(Color(0xE6151518)).padding(start = 2.dp, end = 9.dp, top = 2.dp, bottom = 2.dp),
@@ -2134,14 +2147,6 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 Icon(Ic.Back, "Back", Modifier.size(12.dp), tint = T.c.text)
             }
         }
-        }
-        // Locking says what it means, once, under the lock.
-        var lockNote by remember { mutableStateOf("") }
-        LaunchedEffect(lockHint) {
-            if (lockHint == 0) return@LaunchedEffect
-            lockNote = if (locked) "Locked · every touch goes to the app" else ""
-            delay(1600)
-            lockNote = ""
         }
         if (lockNote.isNotEmpty() && hideTools) Text(
             lockNote, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent,
