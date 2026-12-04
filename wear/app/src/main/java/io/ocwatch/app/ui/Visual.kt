@@ -141,7 +141,7 @@ fun ShareBar(parts: List<Triple<String, Long, Color>>, modifier: Modifier = Modi
 fun ChangeBar(additions: Long, deletions: Long, files: Int, modifier: Modifier = Modifier) {
     val total = (additions + deletions).coerceAtLeast(1L).toFloat()
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        if (files == 0) Text("干净", style = T.t.tiny, color = T.c.green)
+        if (files == 0) Text("Clean", style = T.t.tiny, color = T.c.green)
         else {
             Row(Modifier.width(44.dp).height(6.dp).clip(CircleShape).background(T.c.line)) {
                 if (additions > 0) Box(Modifier.weight(additions / total).fillMaxHeight().background(T.c.green))
@@ -169,7 +169,7 @@ fun WorktreesScreen() {
     val store = app.store
     val nav = LocalNav.current
     var picked by remember { mutableStateOf<Tree?>(null) }
-    Loaded("worktrees", "工作树", load = {
+    Loaded("worktrees", "Worktrees", load = {
         val projects = store.api.get("/api/project").arr.mapNotNull { it.obj }
             .filter { p -> val c = p["canonical"].text; !c.contains("/.local/") && !c.startsWith("/tmp") && c != "/" }
             .sortedByDescending { it.path("time", "active").long }.take(8)
@@ -199,24 +199,24 @@ fun WorktreesScreen() {
         if (p != null) {
             ListScreen { ctx ->
                 item { Heading(p.branch.ifEmpty { p.directory.substringAfterLast('/') }, sub = shortPath(p.directory), modifier = morph(ctx.spec)) }
-                item { Item("在这里开新会话", icon = Ic.Plus, modifier = morph(ctx.spec)) {
+                item { Item("New session here", icon = Ic.Plus, modifier = morph(ctx.spec)) {
                     // The new-conversation draft (kept like the others); its folder becomes this one only if it holds nothing yet.
                     val a = Drafts.forSession(null)
                     if (a.isEmpty()) { a.draft.directory = p.directory; a.draft.directoryChosen = true }
                     picked = null; nav.go("compose", a)
                 } }
-                item { Item("看改动", sub = if (p.files == 0) "没有改动" else "${p.files} 个文件", icon = Ic.Diff, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(directory = p.directory)) } }
-                item { Item("看文件", icon = Ic.Folder, modifier = morph(ctx.spec)) { nav.go("wbFiles", p.directory) } }
-                item { Item("工作台", icon = Ic.Windows, modifier = morph(ctx.spec)) { app.ui.directory = p.directory; nav.go("workbench") } }
-                item { Item("返回", icon = Ic.Back, tint = T.c.muted, modifier = morph(ctx.spec)) { picked = null } }
+                item { Item("See the changes", sub = if (p.files == 0) "Nothing changed" else many(p.files, "file"), icon = Ic.Diff, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(directory = p.directory)) } }
+                item { Item("See the files", icon = Ic.Folder, modifier = morph(ctx.spec)) { nav.go("wbFiles", p.directory) } }
+                item { Item("Workbench", icon = Ic.Windows, modifier = morph(ctx.spec)) { app.ui.directory = p.directory; nav.go("workbench") } }
+                item { Item("Back", icon = Ic.Back, tint = T.c.muted, modifier = morph(ctx.spec)) { picked = null } }
             }
             return@Loaded
         }
         ListScreen { ctx ->
-            item { Heading("工作树", sub = "${groups.sumOf { it.second.size }} 个检出 · ${groups.size} 个项目", modifier = morph(ctx.spec)) }
+            item { Heading("Worktrees", sub = "${many(groups.sumOf { it.second.size }, "checkout")} · ${many(groups.size, "project")}", modifier = morph(ctx.spec)) }
             item {
                 Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                    for ((label, color) in listOf("运行中" to T.c.accent, "有改动" to T.c.yellow, "干净" to T.c.green, "非 Git" to T.c.faint)) Row(verticalAlignment = Alignment.CenterVertically) {
+                    for ((label, color) in listOf("Running" to T.c.accent, "Changed" to T.c.yellow, "Clean" to T.c.green, "No Git" to T.c.faint)) Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(6.dp).clip(CircleShape).background(color))
                         Spacer(Modifier.width(3.dp))
                         Text(label, style = T.t.tiny, color = T.c.muted)
@@ -278,8 +278,8 @@ fun WorktreesScreen() {
                     }
                 }
             }
-            if (groups.isEmpty()) item { Text("没有项目", style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(10.dp)) }
-            item { Item("刷新", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec), onClick = reload) }
+            if (groups.isEmpty()) item { Text("No projects", style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(10.dp)) }
+            item { Item("Refresh", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec), onClick = reload) }
         }
     }
 }

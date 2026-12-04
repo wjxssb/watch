@@ -126,7 +126,7 @@ class Api(private val link: Link) {
         query: Map<String, String?> = emptyMap(),
         headers: Map<String, String> = emptyMap(),
     ): String = withContext(Dispatchers.IO) {
-        val u = url(path, query) ?: throw ApiException(0, "not_connected", "未连接")
+        val u = url(path, query) ?: throw ApiException(0, "not_connected", "Not connected")
         val rb = when {
             body != null -> body.toString().toRequestBody(jsonType)
             method == "POST" || method == "PUT" || method == "PATCH" -> "{}".toRequestBody(jsonType)
@@ -173,7 +173,7 @@ class Api(private val link: Link) {
         if (directory.isNullOrEmpty()) emptyMap() else mapOf("location[directory]" to directory)
 
     suspend fun bytes(path: String, query: Map<String, String?> = emptyMap()): ByteArray = withContext(Dispatchers.IO) {
-        val u = url(path, query) ?: throw ApiException(0, "not_connected", "未连接")
+        val u = url(path, query) ?: throw ApiException(0, "not_connected", "Not connected")
         execute(authorized(Request.Builder().url(u)).build()).use { res ->
             if (!res.isSuccessful) throw ApiException(res.code, "", "HTTP ${res.code}")
             res.body.bytes()
@@ -205,7 +205,7 @@ class Api(private val link: Link) {
         timeoutSeconds: Long,
         onProgress: (Long, Long) -> Unit,
     ): java.io.File = withContext(Dispatchers.IO) {
-        val u = url(path, query) ?: throw ApiException(0, "not_connected", "未连接")
+        val u = url(path, query) ?: throw ApiException(0, "not_connected", "Not connected")
         // A transcode on the PC runs before the first byte arrives: this read waits for it.
         val client = streamHttp.newBuilder().readTimeout(timeoutSeconds, TimeUnit.SECONDS).build()
         val part = java.io.File(into.parentFile, into.name + ".part")
@@ -236,13 +236,13 @@ class Api(private val link: Link) {
         }
         if (!part.renameTo(into)) {
             part.delete()
-            throw ApiException(0, "", "保存失败")
+            throw ApiException(0, "", "Not saved")
         }
         into
     }
 
     suspend fun postBytes(path: String, payload: ByteArray, query: Map<String, String?> = emptyMap()): ByteArray = withContext(Dispatchers.IO) {
-        val u = url(path, query) ?: throw ApiException(0, "not_connected", "未连接")
+        val u = url(path, query) ?: throw ApiException(0, "not_connected", "Not connected")
         val req = authorized(Request.Builder().url(u)).post(payload.toRequestBody("application/octet-stream".toMediaType())).build()
         execute(req).use { res ->
             if (!res.isSuccessful) throw ApiException(res.code, "", "HTTP ${res.code}")
@@ -259,7 +259,7 @@ class Api(private val link: Link) {
      * Returns the reply and, for picture requests, the image bytes.
      */
     suspend fun feed(body: JsonElement, timeoutSeconds: Long = 45): Pair<JsonObject, ByteArray?> = withContext(Dispatchers.IO) {
-        val u = url("/watch/feed") ?: throw ApiException(0, "not_connected", "未连接")
+        val u = url("/watch/feed") ?: throw ApiException(0, "not_connected", "Not connected")
         val req = authorized(Request.Builder().url(u)).post(body.toString().toRequestBody(jsonType)).build()
         val client = if (timeoutSeconds > 40) streamHttp.newBuilder().readTimeout(timeoutSeconds, TimeUnit.SECONDS).build() else http
         execute(req, client).use { res ->
@@ -271,9 +271,9 @@ class Api(private val link: Link) {
             val o = runCatching { LenientJson.parseToJsonElement(res.body.string()) }.getOrNull() as? JsonObject ?: JsonObject(emptyMap())
             if (o["ok"].bool == false || !res.isSuccessful) {
                 throw ApiException(res.code, o["code"].text, when (o["code"].text) {
-                    "NO_FEED" -> "电脑上的应用窗口服务没有运行"
-                    "RUNNING" -> "这个应用已经在运行"
-                    else -> o["error"].text.ifEmpty { "窗口操作失败" }
+                    "NO_FEED" -> "The window service is not running on the PC"
+                    "RUNNING" -> "That app is already running"
+                    else -> o["error"].text.ifEmpty { "The window did not take it" }
                 })
             }
             o to null
@@ -286,7 +286,7 @@ class Api(private val link: Link) {
      * reconnects.
      */
     fun events(): Flow<JsonObject> = callbackFlow {
-        val u = url("/api/event") ?: throw ApiException(0, "not_connected", "未连接")
+        val u = url("/api/event") ?: throw ApiException(0, "not_connected", "Not connected")
         val req = authorized(Request.Builder().url(u)).header("accept", "text/event-stream").build()
         val call = streamHttp.newBuilder().readTimeout(50, TimeUnit.SECONDS).build().newCall(req)
         val thread = Thread {

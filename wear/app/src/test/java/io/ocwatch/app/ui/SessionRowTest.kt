@@ -37,14 +37,14 @@ class SessionRowTest {
         val z = ZoneId.systemDefault()
         fun at(y: Int, mo: Int, d: Int, h: Int, mi: Int = 0) = LocalDateTime.of(y, mo, d, h, mi).atZone(z).toInstant().toEpochMilli()
         val now = at(2026, 3, 9, 12)
-        assertEquals("刚刚", shortAgo(now - 30_000, now))
-        assertEquals("5分", shortAgo(now - 5 * 60_000, now))
-        assertEquals("3时", shortAgo(at(2026, 3, 9, 9), now))
-        assertEquals("昨天", shortAgo(at(2026, 3, 8, 10), now))
-        assertEquals("4天", shortAgo(at(2026, 3, 5, 10), now))
+        assertEquals("just now", shortAgo(now - 30_000, now))
+        assertEquals("5m", shortAgo(now - 5 * 60_000, now))
+        assertEquals("3h", shortAgo(at(2026, 3, 9, 9), now))
+        assertEquals("yesterday", shortAgo(at(2026, 3, 8, 10), now))
+        assertEquals("4d", shortAgo(at(2026, 3, 5, 10), now))
         assertEquals("2/20", shortAgo(at(2026, 2, 20, 10), now))
         assertEquals("3/12", shortAgo(at(2026, 3, 12, 10), now))
-        assertEquals("刚刚", shortAgo(now + 60_000, now))          // a minute ahead: clock skew
+        assertEquals("just now", shortAgo(now + 60_000, now))          // a minute ahead: clock skew
         assertEquals("3/9", shortAgo(now + 10 * 60_000, now))     // well ahead: its date
     }
 }

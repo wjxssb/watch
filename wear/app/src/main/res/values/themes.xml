@@ -9,6 +9,19 @@
         <item name="android:windowIsTranslucent">false</item>
         <item name="android:colorBackground">@android:color/black</item>
     </style>
+    <!-- Writing is not a place of its own (2026-12-04, the writer: the window in between is one window too many).
+         The keyboard comes up over the screen that asked for it, which stays in sight; all this window adds is the
+         line being written, right above the keys. -->
+    <!-- Translucent.NoTitleBar, not DeviceDefault: on Wear the device theme keeps the window opaque however it is
+         asked, and then the screen behind goes black, which is the window all over again. -->
+    <style name="Theme.OCWatch.Typing" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowSwipeToDismiss">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
     <!-- The game stream: black, no swipe-to-close, no launch mark. -->
     <style name="Theme.OCWatch.Game" parent="@android:style/Theme.DeviceDefault">
         <item name="android:windowBackground">@android:color/black</item>

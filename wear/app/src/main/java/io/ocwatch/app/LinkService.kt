@@ -48,9 +48,9 @@ class LinkService : Service() {
 
     private fun status(active: Int, waiting: Int): Notification {
         val text = when {
-            waiting > 0 -> "$waiting 个请求在等你"
-            active > 0 -> "$active 个会话运行中"
-            else -> "已连接"
+            waiting > 0 -> "$waiting waiting for you"
+            active > 0 -> "$active running"
+            else -> "Connected"
         }
         return Notification.Builder(this, Notifier.STATUS)
             .setSmallIcon(R.drawable.ic_stat)
@@ -114,9 +114,9 @@ object Notifier {
 
     fun channels(context: Context) {
         val m = manager(context)
-        m.createNotificationChannel(NotificationChannel(STATUS, "连接状态", NotificationManager.IMPORTANCE_LOW))
+        m.createNotificationChannel(NotificationChannel(STATUS, "Connection", NotificationManager.IMPORTANCE_LOW))
         m.createNotificationChannel(
-            NotificationChannel(ALERTS, "需要你处理", NotificationManager.IMPORTANCE_HIGH).apply {
+            NotificationChannel(ALERTS, "Needs you", NotificationManager.IMPORTANCE_HIGH).apply {
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 70, 90, 70, 90, 120)
             },
@@ -136,10 +136,10 @@ object Notifier {
         val (sid, title, text) = when (alert) {
             is Store.Alert.Permission -> {
                 val req = store.permissions.lastOrNull { it["sessionID"].text == alert.sessionId }
-                Triple(alert.sessionId, "需要你的许可", req?.get("title").text.ifEmpty { req?.get("action").text.ifEmpty { "点按查看" } })
+                Triple(alert.sessionId, "Needs your permission", req?.get("title").text.ifEmpty { req?.get("action").text.ifEmpty { "Tap to see" } })
             }
-            is Store.Alert.Form -> Triple(alert.sessionId, "有问题要问你", store.forms.lastOrNull { it["sessionID"].text == alert.sessionId }?.get("title").text.ifEmpty { "点按回答" })
-            is Store.Alert.Finished -> Triple(alert.sessionId, if (alert.ok) "任务完成" else "任务失败", store.session(alert.sessionId)?.title?.ifEmpty { "会话" } ?: "会话")
+            is Store.Alert.Form -> Triple(alert.sessionId, "A question for you", store.forms.lastOrNull { it["sessionID"].text == alert.sessionId }?.get("title").text.ifEmpty { "Tap to answer" })
+            is Store.Alert.Finished -> Triple(alert.sessionId, if (alert.ok) "Done" else "Failed", store.session(alert.sessionId)?.title?.ifEmpty { "Sessions" } ?: "Sessions")
         }
         val n = Notification.Builder(context, ALERTS)
             .setSmallIcon(R.drawable.ic_stat)

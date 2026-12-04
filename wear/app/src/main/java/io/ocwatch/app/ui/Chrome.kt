@@ -134,7 +134,7 @@ fun BoxScope.ChromeLock(c: Chrome, modifier: Modifier = Modifier, whenShown: Boo
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                if (c.shown) Ic.Unlock else Ic.Lock, if (c.shown) "收起工具" else "显示工具", Modifier.size(11.dp),
+                if (c.shown) Ic.Unlock else Ic.Lock, if (c.shown) "Fold the tools" else "Show tools", Modifier.size(11.dp),
                 tint = if (c.shown) T.c.text else T.c.onAccent,
             )
         }

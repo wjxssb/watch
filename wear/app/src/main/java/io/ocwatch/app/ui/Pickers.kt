@@ -55,7 +55,7 @@ fun <T> Loaded(key: Any?, title: String, load: suspend () -> T, content: @Compos
     val v = value
     when {
         v != null -> content(v) { tick++ }
-        error.isNotEmpty() && v == null -> Centered(Ic.Warn, title, error, action = "重试", onAction = { tick++ })
+        error.isNotEmpty() && v == null -> Centered(Ic.Warn, title, error, action = "Try again", onAction = { tick++ })
         else -> Centered(title = title, busy = true)
     }
 }
@@ -74,7 +74,7 @@ suspend fun conversationDir(store: io.ocwatch.app.data.Store, sid: String?): Str
  * another project is offered), else a new conversation's chosen folder.
  */
 suspend fun pickerDir(store: io.ocwatch.app.data.Store, sid: String?, draft: Draft?): String? =
-    if (sid != null) conversationDir(store, sid) ?: throw IllegalStateException("找不到这个会话的目录")
+    if (sid != null) conversationDir(store, sid) ?: throw IllegalStateException("Cannot find this session's folder")
     else draft?.directory?.ifEmpty { null }
 
 /** Non-composable access for helpers. */
@@ -96,24 +96,24 @@ fun ModelsScreen(target: Any?) {
     var filter by remember { mutableStateOf("") }
     val search = rememberTextInput(empty = true) { filter = it }
     // The conversation's own folder (asked of the PC when it is not among the recent ones), else the draft's.
-    Loaded("models$sid:${draft?.sessionId}:${draft?.directory}", "模型", load = { store.api.data("/api/model", store.api.loc(pickerDir(store, sid ?: draft?.sessionId, draft))).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
+    Loaded("models$sid:${draft?.sessionId}:${draft?.directory}", "Model", load = { store.api.data("/api/model", store.api.loc(pickerDir(store, sid ?: draft?.sessionId, draft))).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
         fun pick(m: JsonObject, variant: String) {
             val provider = m["providerID"].text
             val id = m["id"].text
             if (draft != null) {
                 draft.model = Triple(provider, id, variant)
                 nav.back()
-            } else if (sid != null) store.act("切换模型") {
+            } else if (sid != null) store.act("Change the model") {
                 store.api.post("/api/session/$sid/model", jsonOf("model" to mapOf("providerID" to provider, "id" to id, "variant" to variant.ifEmpty { null })))
-                store.toast("已切换到 ${m["name"].text}")
+                store.toast("Now on ${m["name"].text}")
                 nav.back()
             }
         }
         val models = all.filter { filter.isEmpty() || it["name"].text.contains(filter, true) || it["id"].text.contains(filter, true) || it["providerID"].text.contains(filter, true) }
         val grouped = models.groupBy { it["providerID"].text }
         ListScreen { ctx ->
-            item { Heading("模型", sub = current?.let { it.modelId + if (it.variant.isEmpty()) "" else " · ${it.variant}" }, modifier = morph(ctx.spec)) }
-            item { Item(if (filter.isEmpty()) "筛选" else "筛选：$filter", icon = Ic.Search, tint = T.c.muted, trailingIcon = if (filter.isEmpty()) null else Ic.Close, modifier = morph(ctx.spec)) { if (filter.isEmpty()) search("模型名", null) else filter = "" } }
+            item { Heading("Model", sub = current?.let { it.modelId + if (it.variant.isEmpty()) "" else " · ${it.variant}" }, modifier = morph(ctx.spec)) }
+            item { Item(if (filter.isEmpty()) "Filter" else "Filter: $filter", icon = Ic.Search, tint = T.c.muted, trailingIcon = if (filter.isEmpty()) null else Ic.Close, modifier = morph(ctx.spec)) { if (filter.isEmpty()) search("Model name", null) else filter = "" } }
             for ((provider, list) in grouped) {
                 item(key = "p$provider") { Section(provider, morph(ctx.spec)) }
                 items(list.size, key = { "m$provider${list[it]["id"].text}" }) { i ->
@@ -122,14 +122,14 @@ fun ModelsScreen(target: Any?) {
                     val variants = m["variants"].arr.map { it["id"].text }.filter { it.isNotEmpty() }
                     Item(
                         m["name"].text.ifEmpty { m["id"].text },
-                        sub = listOf(compactNumber(m.path("limit", "context").long) + " 上下文", if (variants.isNotEmpty()) "${variants.size} 档推理强度" else "").filter { it.isNotEmpty() && !it.startsWith("0 ") }.joinToString(" · "),
+                        sub = listOf(compactNumber(m.path("limit", "context").long) + " context", if (variants.isNotEmpty()) "${variants.size} thinking levels" else "").filter { it.isNotEmpty() && !it.startsWith("0 ") }.joinToString(" · "),
                         selected = selected, trailingIcon = if (variants.isNotEmpty()) Ic.Forward else null, modifier = morph(ctx.spec),
                     ) {
                         if (variants.isEmpty()) pick(m, "") else nav.go("variants", VariantArgs(m["name"].text, variants, if (selected) current?.variant.orEmpty() else "") { v -> nav.back(); pick(m, v) })
                     }
                 }
             }
-            if (models.isEmpty()) item { Text("没有匹配的模型", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(12.dp)) }
+            if (models.isEmpty()) item { Text("No model matches", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(12.dp)) }
         }
     }
 }
@@ -137,14 +137,14 @@ fun ModelsScreen(target: Any?) {
 class VariantArgs(val model: String, val variants: List<String>, val current: String, val onPick: (String) -> Unit)
 
 private fun variantLabel(v: String) = when (v) {
-    "minimal" -> "最少"; "low" -> "低"; "medium" -> "中"; "high" -> "高"; "xhigh" -> "很高"; "max" -> "最大"; "none" -> "关闭"; else -> v
+    "minimal" -> "Least"; "low" -> "Low"; "medium" -> "Middle"; "high" -> "High"; "xhigh" -> "Higher"; "max" -> "Most"; "none" -> "Off"; else -> v
 }
 
 @Composable
 fun VariantsScreen(args: VariantArgs) {
     ListScreen { ctx ->
-        item { Heading("推理强度", sub = args.model, modifier = morph(ctx.spec)) }
-        item { Item("默认", selected = args.current.isEmpty(), modifier = morph(ctx.spec)) { args.onPick("") } }
+        item { Heading("Thinking", sub = args.model, modifier = morph(ctx.spec)) }
+        item { Item("Default", selected = args.current.isEmpty(), modifier = morph(ctx.spec)) { args.onPick("") } }
         items(args.variants.size) { i ->
             val v = args.variants[i]
             Item(variantLabel(v), sub = if (variantLabel(v) != v) v else null, icon = Ic.Thought, tint = T.c.purple, selected = v == args.current, modifier = morph(ctx.spec)) { args.onPick(v) }
@@ -162,16 +162,16 @@ fun AgentsScreen(target: Any?) {
     val sid = target as? String
     val draft = target as? Draft
     val current = sid?.let { store.session(it)?.agent }
-    Loaded("agents$sid:${draft?.sessionId}:${draft?.directory}", "代理", load = { store.api.data("/api/agent", store.api.loc(pickerDir(store, sid ?: draft?.sessionId, draft))).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "subagent" } }) { agents, _ ->
+    Loaded("agents$sid:${draft?.sessionId}:${draft?.directory}", "Agent", load = { store.api.data("/api/agent", store.api.loc(pickerDir(store, sid ?: draft?.sessionId, draft))).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "subagent" } }) { agents, _ ->
         ListScreen { ctx ->
-            item { Heading("代理", modifier = morph(ctx.spec)) }
+            item { Heading("Agent", modifier = morph(ctx.spec)) }
             items(agents.size) { i ->
                 val a = agents[i]
                 Item(a["name"].text.ifEmpty { a["id"].text }, sub = a["description"].text, icon = Ic.Agent, selected = current == a["id"].text, modifier = morph(ctx.spec)) {
                     if (draft != null) { draft.agent = a["id"].text; nav.back() }
-                    else if (sid != null) store.act("切换代理") {
+                    else if (sid != null) store.act("Change the agent") {
                         store.api.post("/api/session/$sid/agent", jsonOf("agent" to a["id"].text))
-                        store.toast("已切换到 ${a["name"].text}")
+                        store.toast("Now on ${a["name"].text}")
                         nav.back()
                     }
                 }
@@ -190,7 +190,7 @@ fun CommandsScreen(draft: Draft) {
     var filter by remember { mutableStateOf("") }
     val search = rememberTextInput(empty = true) { filter = it }
     // The conversation's own workspace (asked of the PC if need be; an error rather than another project's commands).
-    Loaded("commands:${draft.sessionId}:${draft.directory}", "命令", load = {
+    Loaded("commands:${draft.sessionId}:${draft.directory}", "Commands", load = {
         val loc = store.api.loc(pickerDir(store, draft.sessionId, draft))
         val cmds = store.api.data("/api/command", loc).arr.mapNotNull { it.obj }
         val skills = runCatching { store.api.data("/api/skill", loc).arr.mapNotNull { it.obj } }.getOrDefault(emptyList())
@@ -199,16 +199,16 @@ fun CommandsScreen(draft: Draft) {
         val c = cmds.filter { filter.isEmpty() || it["name"].text.contains(filter, true) || it["description"].text.contains(filter, true) }
         val s = skills.filter { filter.isEmpty() || it["name"].text.contains(filter, true) || it["description"].text.contains(filter, true) }
         ListScreen { ctx ->
-            item { Heading("命令与技能", modifier = morph(ctx.spec)) }
-            item { Item(if (filter.isEmpty()) "筛选" else "筛选：$filter", icon = Ic.Search, tint = T.c.muted, trailingIcon = if (filter.isEmpty()) null else Ic.Close, modifier = morph(ctx.spec)) { if (filter.isEmpty()) search("命令名", null) else filter = "" } }
-            if (draft.command != null) item { Item("取消命令 /${draft.command}", icon = Ic.Close, tint = T.c.red, modifier = morph(ctx.spec)) { draft.command = null; nav.back() } }
-            if (c.isNotEmpty()) item { Section("命令", morph(ctx.spec)) }
+            item { Heading("Commands and skills", modifier = morph(ctx.spec)) }
+            item { Item(if (filter.isEmpty()) "Filter" else "Filter: $filter", icon = Ic.Search, tint = T.c.muted, trailingIcon = if (filter.isEmpty()) null else Ic.Close, modifier = morph(ctx.spec)) { if (filter.isEmpty()) search("Command name", null) else filter = "" } }
+            if (draft.command != null) item { Item("Drop /${draft.command}", icon = Ic.Close, tint = T.c.red, modifier = morph(ctx.spec)) { draft.command = null; nav.back() } }
+            if (c.isNotEmpty()) item { Section("Commands", morph(ctx.spec)) }
             items(c.size, key = { "c" + c[it]["name"].text }) { i ->
                 Item("/" + c[i]["name"].text, sub = c[i]["description"].text, icon = Ic.Bolt, tint = T.c.cyan, modifier = morph(ctx.spec)) {
                     draft.command = c[i]["name"].text; draft.shell = false; nav.back()
                 }
             }
-            if (s.isNotEmpty()) item { Section("技能", morph(ctx.spec)) }
+            if (s.isNotEmpty()) item { Section("Skills", morph(ctx.spec)) }
             items(s.size, key = { "s" + s[it]["id"].text }) { i ->
                 val picked = draft.skills.any { it.first == s[i]["id"].text }
                 Item(s[i]["name"].text, sub = s[i]["description"].text.take(90), icon = Ic.Book, tint = T.c.cyan, selected = picked, modifier = morph(ctx.spec)) {
@@ -245,7 +245,7 @@ fun AttachScreen(draft: Draft) {
         if (dirReady) return@LaunchedEffect
         dirError = ""
         val found = conversationDir(store, sid)
-        if (found != null) { dir = found; dirReady = true } else dirError = "找不到这个会话的目录"
+        if (found != null) { dir = found; dirReady = true } else dirError = "Cannot find this session's folder"
     }
     LaunchedEffect(dir, dirReady) {
         if (!dirReady) return@LaunchedEffect
@@ -267,46 +267,46 @@ fun AttachScreen(draft: Draft) {
     val ctxA = LocalContext.current
     val attachedCount = draft.quotes.size + draft.files.size + draft.agents.size + draft.skills.size
     ListScreen { ctx ->
-        item { Heading("附加", sub = if (attachedCount == 0) "让它直接看到某个文件或交给子代理" else "已附加 $attachedCount 项 · 点 × 移除", modifier = morph(ctx.spec)) }
+        item { Heading("Add", sub = if (attachedCount == 0) "Let it see a file, or hand it to a subagent" else "$attachedCount added · × removes one", modifier = morph(ctx.spec)) }
         // What is attached comes first, each removable on the spot: replacing one is remove, then pick.
         // Quotes are attachments too, managed here with the rest (there is no separate quote list).
         for ((i, q) in draft.quotes.toList().withIndex()) item(key = "has-q$i-${q.text.hashCode()}") {
             Item(
-                q.text.replace(Regex("\\s+"), " "), sub = q.source.ifEmpty { "引用" }, icon = Ic.Reply, tint = T.c.accent,
+                q.text.replace(Regex("\\s+"), " "), sub = q.source.ifEmpty { "Quote" }, icon = Ic.Reply, tint = T.c.accent,
                 trailingIcon = Ic.Close, maxTitleLines = 1, modifier = morph(ctx.spec),
-            ) { Haptics.tick(ctxA); draft.quotes.remove(q); store.toast("已移除引用") }
+            ) { Haptics.tick(ctxA); draft.quotes.remove(q); store.toast("Quote removed") }
         }
         for (f in draft.files.toList()) item(key = "has-f$f") {
             val pdf = f.endsWith(".pdf", true)
             Item(
-                displayName(f), sub = if (draft.origins.containsKey(f) || SavedCopies.isCopy(f)) "来自对话" else shortPath(f.substringBeforeLast('/')),
+                displayName(f), sub = if (draft.origins.containsKey(f) || SavedCopies.isCopy(f)) "From the conversation" else shortPath(f.substringBeforeLast('/')),
                 icon = when { isImageUri(f) -> Ic.Image; pdf -> Ic.Book; else -> Ic.File }, tint = if (pdf) T.c.red else T.c.blue,
                 trailingIcon = Ic.Close, maxTitleLines = 1, modifier = morph(ctx.spec),
             ) {
-                Haptics.tick(ctxA); draft.files.remove(f); draft.pruneOrigins(); store.toast("已移除 ${displayName(f)}")
+                Haptics.tick(ctxA); draft.files.remove(f); draft.pruneOrigins(); store.toast("Removed ${displayName(f)}")
             }
         }
         for (a in draft.agents.toList()) item(key = "has-a$a") {
-            Item("@$a", sub = "子代理", icon = Ic.Agent, tint = T.c.purple, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) {
-                Haptics.tick(ctxA); draft.agents.remove(a); store.toast("已移除 @$a")
+            Item("@$a", sub = "Subagents", icon = Ic.Agent, tint = T.c.purple, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) {
+                Haptics.tick(ctxA); draft.agents.remove(a); store.toast("Removed @$a")
             }
         }
         for (sk in draft.skills.toList()) item(key = "has-s${sk.first}") {
-            Item(sk.second, sub = "技能", icon = Ic.Book, tint = T.c.cyan, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) {
-                Haptics.tick(ctxA); draft.skills.remove(sk); store.toast("已移除 ${sk.second}")
+            Item(sk.second, sub = "Skills", icon = Ic.Book, tint = T.c.cyan, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) {
+                Haptics.tick(ctxA); draft.skills.remove(sk); store.toast("Removed ${sk.second}")
             }
         }
         if (attachedCount > 1) item(key = "clear") {
-            Item("全部移除", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec)) {
-                Haptics.tick(ctxA); draft.quotes.clear(); draft.files.clear(); draft.pruneOrigins(); draft.agents.clear(); draft.skills.clear(); store.toast("已全部移除")
+            Item("Remove them all", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec)) {
+                Haptics.tick(ctxA); draft.quotes.clear(); draft.files.clear(); draft.pruneOrigins(); draft.agents.clear(); draft.skills.clear(); store.toast("All removed")
             }
         }
-        if (attachedCount > 0) item { Section("再加", morph(ctx.spec)) }
+        if (attachedCount > 0) item { Section("Add more", morph(ctx.spec)) }
         if (!dirReady) {
-            item { if (dirError.isEmpty()) Dots(modifier = morph(ctx.spec).padding(8.dp)) else Item(dirError, sub = "点按重试", icon = Ic.Refresh, tint = T.c.yellow, modifier = morph(ctx.spec)) { dirTry++ } }
+            item { if (dirError.isEmpty()) Dots(modifier = morph(ctx.spec).padding(8.dp)) else Item(dirError, sub = "Tap to try again", icon = Ic.Refresh, tint = T.c.yellow, modifier = morph(ctx.spec)) { dirTry++ } }
             return@ListScreen
         }
-        item { Item(if (query.isEmpty()) "搜索文件" else "搜索：$query", icon = Ic.Search, modifier = morph(ctx.spec)) { search("文件名", query.ifEmpty { null }) } }
+        item { Item(if (query.isEmpty()) "Search files" else "Search: $query", icon = Ic.Search, modifier = morph(ctx.spec)) { search("File name", query.ifEmpty { null }) } }
         if (searching) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         items(results.size, key = { "f" + results[it]["path"].text }) { i ->
             val p = results[i]["path"].text
@@ -317,15 +317,15 @@ fun AttachScreen(draft: Draft) {
                 Haptics.tick(ctxA)
                 if (draft.hasFile(path)) {
                     // Several versions of this file are attached: they are removed one by one above, not all at once.
-                    if (!draft.removeFile(path)) store.toast("附加了它的多个版本，在上面逐个移除")
+                    if (!draft.removeFile(path)) store.toast("Several versions of it are attached; remove them above")
                 } else {
                     draft.addFile(path)
                     nav.back()
                 }
             }
         }
-        if (query.isNotEmpty() && !searching && results.isEmpty()) item { Text("没有找到", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(8.dp)) }
-        if (agents.isNotEmpty()) item { Section("子代理", morph(ctx.spec)) }
+        if (query.isNotEmpty() && !searching && results.isEmpty()) item { Text("Nothing found", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(8.dp)) }
+        if (agents.isNotEmpty()) item { Section("Subagents", morph(ctx.spec)) }
         items(agents.size, key = { "a" + agents[it]["id"].text }) { i ->
             Item("@" + agents[i]["id"].text, sub = agents[i]["description"].text.take(80), icon = Ic.Agent, tint = T.c.purple, selected = agents[i]["id"].text in draft.agents, modifier = morph(ctx.spec)) {
                 val id = agents[i]["id"].text
@@ -358,13 +358,13 @@ fun DirectoriesScreen(target: Any?) {
         if (draft != null) { draft.directory = path; draft.directoryChosen = true; nav.back() } else args?.onPick?.invoke(path)
     }
     val typed = rememberTextInput { choose(it.trim()) }
-    Loaded("projects", "目录", load = { store.api.get("/api/project").arr.mapNotNull { it.obj }.sortedByDescending { it.path("time", "active").long } }) { projects, _ ->
+    Loaded("projects", "Folder", load = { store.api.get("/api/project").arr.mapNotNull { it.obj }.sortedByDescending { it.path("time", "active").long } }) { projects, _ ->
         ListScreen { ctx ->
-            item { Heading(args?.title ?: "工作目录", modifier = morph(ctx.spec)) }
-            item { Item("主目录", sub = "~", icon = Ic.Folder, modifier = morph(ctx.spec)) { choose("") } }
-            item { Item("浏览…", icon = Ic.Search, tint = T.c.muted, modifier = morph(ctx.spec)) { nav.go("browse", BrowseArgs(args?.start ?: "", pickDirectory = true) { choose(it) }) } }
-            item { Item("输入路径", icon = Ic.Keyboard, tint = T.c.muted, modifier = morph(ctx.spec)) { typed("绝对路径", null) } }
-            item { Section("最近的项目", morph(ctx.spec)) }
+            item { Heading(args?.title ?: "Working folder", modifier = morph(ctx.spec)) }
+            item { Item("Home", sub = "~", icon = Ic.Folder, modifier = morph(ctx.spec)) { choose("") } }
+            item { Item("Browse…", icon = Ic.Search, tint = T.c.muted, modifier = morph(ctx.spec)) { nav.go("browse", BrowseArgs(args?.start ?: "", pickDirectory = true) { choose(it) }) } }
+            item { Item("Type a path", icon = Ic.Keyboard, tint = T.c.muted, modifier = morph(ctx.spec)) { typed("Absolute path", null) } }
+            item { Section("Recent projects", morph(ctx.spec)) }
             val shown = projects.filter { p -> val c = p["canonical"].text; !c.contains("/.local/") && !c.startsWith("/tmp") }.take(25)
             items(shown.size, key = { shown[it]["id"].text }) { i ->
                 val c = shown[i]["canonical"].text
@@ -382,7 +382,7 @@ fun SearchScreen() {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<io.ocwatch.app.data.SessionInfo>?>(null) }
     val input = rememberTextInput(empty = true) { query = it }
-    LaunchedEffect(Unit) { input("搜索会话", null) }
+    LaunchedEffect(Unit) { input("Search sessions", null) }
     LaunchedEffect(query) {
         // Emptied: the screen goes back to asking for a word, with no stale list under it.
         if (query.isBlank()) { results = null; return@LaunchedEffect }
@@ -395,12 +395,12 @@ fun SearchScreen() {
         }
     }
     ListScreen { ctx ->
-        item { Heading("搜索会话", modifier = morph(ctx.spec)) }
-        item { Item(if (query.isEmpty()) "点按输入关键词" else query, icon = Ic.Search, modifier = morph(ctx.spec)) { input("搜索会话", query.ifEmpty { null }) } }
+        item { Heading("Search sessions", modifier = morph(ctx.spec)) }
+        item { Item(if (query.isEmpty()) "Tap to write a word" else query, icon = Ic.Search, modifier = morph(ctx.spec)) { input("Search sessions", query.ifEmpty { null }) } }
         val r = results
         if (query.isNotEmpty() && r == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         if (r != null) {
-            if (r.isEmpty()) item { Text("没有找到", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(8.dp)) }
+            if (r.isEmpty()) item { Text("Nothing found", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(8.dp)) }
             items(r.size, key = { r[it].id }) { i -> SessionRow(r[i], morph(ctx.spec)) }
         }
     }

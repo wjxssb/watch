@@ -135,7 +135,7 @@ fun BoxScope.AskCapsule(toolbar: AskToolbar, sourceOf: () -> String?, onAsk: (Qu
         ) {
             Icon(Ic.Reply, null, Modifier.size(11.dp), tint = T.c.accent)
             Spacer(Modifier.width(4.dp))
-            Text("问问", style = T.t.tiny.copy(fontSize = T.t.tiny.fontSize * 0.95f, fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1)
+            Text("Ask", style = T.t.tiny.copy(fontSize = T.t.tiny.fontSize * 0.95f, fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1)
         }
     }
 }
@@ -159,7 +159,7 @@ object AskState {
         saves.add(reserved)
         store.act(label) {
             try {
-                val (path, origin) = save() ?: run { store.toast("这个引用不了"); return@act }
+                val (path, origin) = save() ?: run { store.toast("Nothing here to quote"); return@act }
                 store.toast(done(reserved.current().draft.addFile(path, origin = origin?.takeIf { normPath(it) != normPath(path) })))
             } finally {
                 saves.remove(reserved)
@@ -192,7 +192,7 @@ fun BoxScope.GatheredCapsule(onOpen: (ComposeArgs) -> Unit) {
     ) {
         Icon(Ic.Reply, null, Modifier.size(11.dp), tint = T.c.accent)
         Spacer(Modifier.width(4.dp))
-        Text("$n · 去问", style = T.t.tiny.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1)
+        Text("$n · ask", style = T.t.tiny.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1)
     }
 }
 
@@ -210,7 +210,7 @@ fun QuoteCard(q: Quote, modifier: Modifier = Modifier, onRemove: (() -> Unit)? =
             modifier = Modifier.weight(1f, fill = false),
         )
         if (onRemove != null) Box(Modifier.size(22.dp).clip(CircleShape).clickable(onClick = onRemove), contentAlignment = Alignment.Center) {
-            Icon(Ic.Close, "移除", Modifier.size(11.dp), tint = T.c.muted)
+            Icon(Ic.Close, "Remove", Modifier.size(11.dp), tint = T.c.muted)
         }
     }
 }
@@ -230,7 +230,7 @@ fun QuotesChip(quotes: List<Quote>, modifier: Modifier = Modifier, onOpen: (() -
 
 /** How quotes travel in the message text, so the agent gets all of them. */
 fun quotesToText(quotes: List<Quote>): String = quotes.joinToString("\n\n") { q ->
-    val head = if (q.source.isNotEmpty()) "> 引用自${q.source}：\n" else ""
+    val head = if (q.source.isNotEmpty()) "> From ${q.source}:\n" else ""
     head + q.text.lines().joinToString("\n") { "> $it" }
 }
 
@@ -244,7 +244,7 @@ fun splitQuotes(text: String): Pair<List<Quote>, String> {
         val body = StringBuilder()
         while (i < lines.size && lines[i].startsWith(">")) {
             val l = lines[i].removePrefix(">").removePrefix(" ")
-            if (body.isEmpty() && source.isEmpty() && l.startsWith("引用自") && l.endsWith("：")) source = l.removePrefix("引用自").removeSuffix("：")
+            if (body.isEmpty() && source.isEmpty() && l.startsWith("From ") && l.endsWith(":")) source = l.removePrefix("From ").removeSuffix(":").trim()
             else body.append(if (body.isEmpty()) "" else "\n").append(l)
             i++
         }

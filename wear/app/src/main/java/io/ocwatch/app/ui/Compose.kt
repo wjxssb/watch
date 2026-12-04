@@ -150,9 +150,9 @@ class ComposeArgs(val sessionId: String?, val initial: String = "", val shell: B
 
     /** What this message's mode cannot carry: a shell command takes only its text, a slash command no skills. */
     fun blocked(): String? = when {
-        AskState.savingInto(this) -> "引用的附件还在保存"
-        draft.shell && (draft.quotes.isNotEmpty() || draft.files.isNotEmpty() || draft.agents.isNotEmpty() || draft.skills.isNotEmpty()) -> "命令模式不带引用和附件"
-        draft.command != null && draft.skills.isNotEmpty() -> "命令不带技能"
+        AskState.savingInto(this) -> "The quoted file is still being saved"
+        draft.shell && (draft.quotes.isNotEmpty() || draft.files.isNotEmpty() || draft.agents.isNotEmpty() || draft.skills.isNotEmpty()) -> "Command mode carries no quote and no files"
+        draft.command != null && draft.skills.isNotEmpty() -> "A command carries no skill"
         else -> null
     }
 
@@ -365,7 +365,7 @@ fun pctDecode(s: String): String {
 /** A PC path as a file URL, each part encoded (spaces, '#', '?' and non-ASCII names stay intact). */
 fun fileUri(path: String): String = "file://" + path.split('/').joinToString("/") { android.net.Uri.encode(it) }
 
-private val QUICK = listOf("继续", "好的，按你的方案做", "先停一下，说明你现在在做什么", "总结当前进度")
+private val QUICK = listOf("Carry on", "Go ahead with your plan", "Stop a moment and say what you are doing", "Sum up where you are")
 
 @Composable
 fun ComposeScreen(args: ComposeArgs) {
@@ -399,7 +399,7 @@ fun ComposeScreen(args: ComposeArgs) {
         if (body.isEmpty() && d.command == null && d.skills.isEmpty() && d.files.isEmpty()) return
         if (args.blocked() != null) return // never send while something shown would be left out
         // An earlier failed message is still to be folded in (its picker is open): it goes out together, not after.
-        if (Drafts.pendingInto(args)) { store.toast("上一条还在编辑，先完成它"); return }
+        if (Drafts.pendingInto(args)) { store.toast("The last one is still being written; finish it first"); return }
         args.sending = true
         Drafts.detach(args) // frozen: quotes gathered from now on start a new message
         // Everything sent is read now, once: the request does not depend on what happens on screen meanwhile.
@@ -412,7 +412,7 @@ fun ComposeScreen(args: ComposeArgs) {
         val modelPick = d.model
         val files: List<JsonObject> = d.files.map { jsonOf("uri" to fileUri(it), "name" to displayName(it)) }
         val delivery = if (busy) d.delivery else null
-        store.act("发送") {
+        store.act("Send") {
             var ok = false
             var createdId: String? = null
             var agentDone = agentPick == null
@@ -479,7 +479,6 @@ fun ComposeScreen(args: ComposeArgs) {
         onDispose { args.onScreen = false }
     }
     args.mergedInto?.let { target -> LaunchedEffect(target) { nav.back(); nav.go("compose", target) } }
-    val prompt = if (d.shell) "命令" else "对 OpenCode 说"
     // One fixed screen: the draft, three actions and Send are all reachable without scrolling.
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         Column(
@@ -494,7 +493,10 @@ fun ComposeScreen(args: ComposeArgs) {
                     // What is already written goes with it: the sheet opens on that text with the cursor at its
                     // end, so it can be added to, or the cursor moved to put something in or take something out.
                     // (2026-12-04, the user: tapping the box started again from nothing.)
-                    .clickable(enabled = !sending) { input(prompt, d.text.ifEmpty { null }) },
+                    // Nothing goes with it: writing here is the keyboard and your own words above it, and not one
+                    // word more to read (2026-12-04, the writer: delete the whole window in between, no burden of
+                    // words). Which box this is, the box itself already says, right here.
+                    .clickable(enabled = !sending) { input("", d.text.ifEmpty { null }) },
             ) {
                 Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 30.dp, top = 7.dp, bottom = 7.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
                     // Everything gathered sits in one row (quote, pictures, files), scrolling sideways if it must:
@@ -525,7 +527,7 @@ fun ComposeScreen(args: ComposeArgs) {
                     }
                     val tags = listOfNotNull(d.command?.let { "/$it" }) + d.agents.map { "@$it" } + d.skills.map { it.second }
                     if (tags.isNotEmpty()) Text(tags.joinToString("  "), style = T.t.tiny, color = T.c.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (d.text.isEmpty()) Text(if (d.shell) "点按输入命令" else "点按输入", style = T.t.body, color = T.c.muted)
+                    if (d.text.isEmpty()) Text(if (d.shell) "Tap to write a command" else "Tap to write", style = T.t.body, color = T.c.muted)
                     else Text((if (d.shell) "$ " else "") + d.text, style = if (d.shell) T.t.mono else T.t.body, color = T.c.text)
                 }
                 Icon(if (d.shell) Ic.Prompt else Ic.Keyboard, null, Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 9.dp).size(16.dp), tint = T.c.accent)
@@ -536,23 +538,23 @@ fun ComposeScreen(args: ComposeArgs) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                 val attached = d.quotes.size + d.files.size + d.agents.size + d.skills.size
                 // Inert while the message is going out: what is on screen is what was sent.
-                Chip(Ic.Pin, if (attached > 0) "附加 $attached" else "附加", active = attached > 0) { if (!sending) nav.go("attach", d) }
-                Chip(Ic.Sliders, "选项", active = d.shell || d.command != null || (busy && d.delivery == "queue")) { if (!sending) nav.go("composeMore", ComposeMore(args) { send(it) }) }
+                Chip(Ic.Pin, if (attached > 0) "Add $attached" else "Add", active = attached > 0) { if (!sending) nav.go("attach", d) }
+                Chip(Ic.Sliders, "Options", active = d.shell || d.command != null || (busy && d.delivery == "queue")) { if (!sending) nav.go("composeMore", ComposeMore(args) { send(it) }) }
             }
             val hint = when {
                 args.blocked() != null -> args.blocked()!!
-                d.shell -> "命令模式"
-                busy -> if (d.delivery == "queue") "排队：这一轮结束后处理" else "立即插入当前这一轮"
+                d.shell -> "Shell mode"
+                busy -> if (d.delivery == "queue") "Queued: taken after this turn" else "Put into this turn now"
                 // The folder on its own as "~" reads as a stray mark under the keys; it is said in words instead.
-                sid == null -> listOfNotNull(shortPath(d.directory).let { if (it.isEmpty() || it == "~") "主目录" else it }, d.model?.second, d.agent).joinToString(" · ")
-                d.model != null || d.agent != null -> "先设 " + listOfNotNull(d.model?.second, d.agent).joinToString(" · ")
+                sid == null -> listOfNotNull(shortPath(d.directory).let { if (it.isEmpty() || it == "~") "Home" else it }, d.model?.second, d.agent).joinToString(" · ")
+                d.model != null || d.agent != null -> "Set " + listOfNotNull(d.model?.second, d.agent).joinToString(" · ")
                 else -> ""
             }
             if (hint.isNotEmpty()) Text(hint, style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
         }
         // Always there on this screen; grey (and inert) until there is something to send.
         FloatingAction(
-            if (sending) "发送中" else if (d.shell) "运行" else if (busy && d.delivery == "queue") "排队" else "发送",
+            if (sending) "Sending" else if (d.shell) "Run" else if (busy && d.delivery == "queue") "Queue" else "Send",
             if (d.shell) Ic.Prompt else Ic.Send, enabled = canSend,
         ) { send(d.text) }
     }
@@ -579,22 +581,22 @@ fun ComposeMoreScreen(more: ComposeMore) {
     val sid = more.args.sessionId
     val busy = sid != null && store.busy.containsKey(sid)
     ListScreen { ctx2 ->
-        item { Heading("选项", modifier = morph(ctx2.spec)) }
+        item { Heading("Options", modifier = morph(ctx2.spec)) }
         if (busy) {
-            item { Section("会话正在运行", morph(ctx2.spec)) }
-            item { Item("立即插入", sub = "这一步后", icon = Ic.Bolt, selected = d.delivery == "steer", modifier = morph(ctx2.spec)) { d.delivery = "steer"; nav.back() } }
-            item { Item("排队", sub = "这一轮后", icon = Ic.Stack, selected = d.delivery == "queue", modifier = morph(ctx2.spec)) { d.delivery = "queue"; nav.back() } }
+            item { Section("The session is running", morph(ctx2.spec)) }
+            item { Item("Put in now", sub = "After this step", icon = Ic.Bolt, selected = d.delivery == "steer", modifier = morph(ctx2.spec)) { d.delivery = "steer"; nav.back() } }
+            item { Item("Queue", sub = "After this turn", icon = Ic.Stack, selected = d.delivery == "queue", modifier = morph(ctx2.spec)) { d.delivery = "queue"; nav.back() } }
         }
-        item { Item("命令与技能", sub = d.command?.let { "/$it" } ?: "斜杠命令、技能", icon = Ic.Bolt, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("commands", d) } }
-        item { Toggle("命令模式", d.shell, morph(ctx2.spec), icon = Ic.Terminal, sub = "直接执行，不经模型") { d.shell = it; if (it) d.command = null } }
+        item { Item("Commands", sub = d.command?.let { "/$it" } ?: "Slash commands, skills", icon = Ic.Bolt, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("commands", d) } }
+        item { Toggle("Shell mode", d.shell, morph(ctx2.spec), icon = Ic.Terminal, sub = "Run straight, without the model") { d.shell = it; if (it) d.command = null } }
         if (sid == null) {
-            item { Section("新会话", morph(ctx2.spec)) }
-            item { Item("目录", sub = d.directory.ifEmpty { "默认（主目录）" }, icon = Ic.Folder, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("directories", d) } }
-            item { Item("模型", sub = d.model?.let { it.second + if (it.third.isEmpty()) "" else " · ${it.third}" } ?: "默认", icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("models", d) } }
-            item { Item("代理", sub = d.agent ?: "默认", icon = Ic.Agent, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("agents", d) } }
+            item { Section("New session", morph(ctx2.spec)) }
+            item { Item("Folder", sub = d.directory.ifEmpty { "Default (home)" }, icon = Ic.Folder, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("directories", d) } }
+            item { Item("Model", sub = d.model?.let { it.second + if (it.third.isEmpty()) "" else " · ${it.third}" } ?: "Default", icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("models", d) } }
+            item { Item("Agent", sub = d.agent ?: "Default", icon = Ic.Agent, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("agents", d) } }
         }
         if (!d.shell && d.command == null) {
-            item { Section("快捷回复", morph(ctx2.spec)) }
+            item { Section("Quick replies", morph(ctx2.spec)) }
             // Added to what is already written (nothing typed is thrown away), then sent.
             items(QUICK.size) { i ->
                 Item(QUICK[i], modifier = morph(ctx2.spec), maxTitleLines = 2) {
@@ -603,7 +605,7 @@ fun ComposeMoreScreen(more: ComposeMore) {
                 }
             }
         }
-        if (d.text.isNotEmpty()) item { Item("清空文字", icon = Ic.Close, tint = T.c.muted, modifier = morph(ctx2.spec)) { d.text = ""; nav.back() } }
+        if (d.text.isNotEmpty()) item { Item("Clear the text", icon = Ic.Close, tint = T.c.muted, modifier = morph(ctx2.spec)) { d.text = ""; nav.back() } }
     }
 }
 

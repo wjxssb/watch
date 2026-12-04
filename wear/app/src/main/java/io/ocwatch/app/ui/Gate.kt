@@ -97,18 +97,18 @@ private fun TailscaleScreen(app: App, node: NodeState, onOptions: () -> Unit) {
                 Bezel(busy = true, track = false)
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Spacer(Modifier.height(10.dp))
-                    Text("手机扫码登录 Tailscale", style = T.t.tiny, color = T.c.muted)
+                    Text("Scan with a phone to sign in to Tailscale", style = T.t.tiny, color = T.c.muted)
                     Spacer(Modifier.height(4.dp))
                     QrCode(node.authUrl, Modifier.size(118.dp))
                     Spacer(Modifier.height(3.dp))
-                    Text("其他方式", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { onOptions() }.padding(horizontal = 14.dp, vertical = 3.dp))
+                    Text("Other ways", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { onOptions() }.padding(horizontal = 14.dp, vertical = 3.dp))
                 }
             }
-            node.phase == "needs_approval" -> Centered(Ic.Shield, "等待批准", "这块手表已登录，需要在 Tailscale 管理后台批准这台设备", busy = true)
-            node.phase == "error" -> Centered(Ic.Warn, "Tailscale 启动失败", node.error.take(120), action = "其他方式", onAction = onOptions)
+            node.phase == "needs_approval" -> Centered(Ic.Shield, "Waiting for approval", "The watch is signed in; approve this device in the Tailscale admin console", busy = true)
+            node.phase == "error" -> Centered(Ic.Warn, "Tailscale did not start", node.error.take(120), action = "Other ways", onAction = onOptions)
             node.phase == "needs_login" -> {
                 Bezel(busy = true, track = false)
-                Centered(Ic.Mesh, "准备登录", "正在向 Tailscale 申请登录链接", busy = true)
+                Centered(Ic.Mesh, "Getting ready", "Asking Tailscale for a sign-in link", busy = true)
             }
             else -> {
                 Bezel(busy = true, track = false)
@@ -117,9 +117,9 @@ private fun TailscaleScreen(app: App, node: NodeState, onOptions: () -> Unit) {
                     Spacer(Modifier.height(4.dp))
                     Text("OpenCode", style = T.t.title, color = T.c.text)
                     Spacer(Modifier.height(2.dp))
-                    Text("正在接入 Tailscale", style = T.t.tiny, color = T.c.muted)
+                    Text("Joining Tailscale", style = T.t.tiny, color = T.c.muted)
                     Spacer(Modifier.height(10.dp))
-                    Text("其他方式", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { onOptions() }.padding(6.dp))
+                    Text("Other ways", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { onOptions() }.padding(6.dp))
                 }
             }
         }
@@ -144,18 +144,18 @@ private fun HostPicker(app: App, node: NodeState, onOptions: () -> Unit) {
         }
     }
     ListScreen { ctx ->
-        item { Heading("选择电脑", sub = node.tailnet.ifEmpty { node.user }, modifier = morph(ctx.spec)) }
-        if (node.peers.isEmpty()) item { Text("正在读取 tailnet 里的设备…", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(12.dp)) }
+        item { Heading("Pick a PC", sub = node.tailnet.ifEmpty { node.user }, modifier = morph(ctx.spec)) }
+        if (node.peers.isEmpty()) item { Text("Reading the devices on the tailnet…", style = T.t.small, color = T.c.muted, modifier = morph(ctx.spec).padding(12.dp)) }
         items(node.peers.size) { i ->
             val p = node.peers[i]
             val state = probes[p.ip]
             Item(
                 title = p.name,
                 sub = when {
-                    !p.online -> "离线"
-                    state == null -> "检查中…"
-                    state -> "OpenCode 网关已就绪"
-                    else -> "没有运行手表网关"
+                    !p.online -> "Offline"
+                    state == null -> "Checking…"
+                    state -> "The OpenCode gateway is ready"
+                    else -> "No watch gateway running"
                 },
                 icon = Ic.Computer,
                 tint = if (state == true) T.c.green else if (p.online) T.c.muted else T.c.faint,
@@ -164,7 +164,7 @@ private fun HostPicker(app: App, node: NodeState, onOptions: () -> Unit) {
                 modifier = morph(ctx.spec),
             ) { app.setTarget(p.ip, p.name) }
         }
-        item { Item("其他方式", icon = Ic.Sliders, tint = T.c.muted, modifier = morph(ctx.spec), onClick = onOptions) }
+        item { Item("Other ways", icon = Ic.Sliders, tint = T.c.muted, modifier = morph(ctx.spec), onClick = onOptions) }
     }
 }
 
@@ -175,12 +175,12 @@ private fun DirectHost(app: App, onOptions: () -> Unit) {
         if (host.isNotEmpty()) app.setTarget(host, host)
     }
     ListScreen { ctx ->
-        item { Heading("直连电脑", sub = "同一网络", modifier = morph(ctx.spec)) }
+        item { Heading("Straight to the PC", sub = "Same network", modifier = morph(ctx.spec)) }
         if (Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk", true) || Build.HARDWARE.contains("ranchu")) {
-            item { Item("模拟器宿主机", sub = "10.0.2.2", icon = Ic.Computer, modifier = morph(ctx.spec)) { app.setTarget("10.0.2.2", "宿主机") } }
+            item { Item("Emulator host", sub = "10.0.2.2", icon = Ic.Computer, modifier = morph(ctx.spec)) { app.setTarget("10.0.2.2", "Host") } }
         }
-        item { Item("输入地址", sub = "电脑的 IP 或主机名", icon = Ic.Keyboard, modifier = morph(ctx.spec)) { input("电脑地址", app.ui.targetHost.ifEmpty { null }) } }
-        item { Item("其他方式", icon = Ic.Sliders, tint = T.c.muted, modifier = morph(ctx.spec), onClick = onOptions) }
+        item { Item("Type an address", sub = "The PC's IP or host name", icon = Ic.Keyboard, modifier = morph(ctx.spec)) { input("PC address", app.ui.targetHost.ifEmpty { null }) } }
+        item { Item("Other ways", icon = Ic.Sliders, tint = T.c.muted, modifier = morph(ctx.spec), onClick = onOptions) }
     }
 }
 
@@ -236,25 +236,25 @@ private fun PairScreen(app: App, onPaired: () -> Unit, onOptions: () -> Unit) {
                 rejected -> {
                     Icon(Ic.Close, null, Modifier.size(24.dp), tint = T.c.red)
                     Spacer(Modifier.height(5.dp))
-                    Text("电脑上拒绝了这次连接", style = T.t.small, color = T.c.text, textAlign = TextAlign.Center)
+                    Text("The PC refused this connection", style = T.t.small, color = T.c.text, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(9.dp))
-                    PillButton("重新请求", icon = Ic.Refresh) { rejected = false; retry++ }
+                    PillButton("Ask again", icon = Ic.Refresh) { rejected = false; retry++ }
                     Spacer(Modifier.height(3.dp))
-                    Text("换一台电脑", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { app.forgetTarget() }.padding(6.dp))
+                    Text("Another PC", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { app.forgetTarget() }.padding(6.dp))
                 }
                 code.isEmpty() -> {
                     Icon(Ic.Link, null, Modifier.size(24.dp), tint = T.c.accent)
                     Spacer(Modifier.height(6.dp))
-                    Text(if (error.isEmpty()) "正在连接 ${app.ui.targetName}" else error, style = T.t.small, color = if (error.isEmpty()) T.c.muted else T.c.red, textAlign = TextAlign.Center)
+                    Text(if (error.isEmpty()) "Connecting to ${app.ui.targetName}" else error, style = T.t.small, color = if (error.isEmpty()) T.c.muted else T.c.red, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(8.dp))
-                    if (error.isEmpty()) Dots() else Text("换一台电脑", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { app.forgetTarget() }.padding(6.dp))
+                    if (error.isEmpty()) Dots() else Text("Another PC", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { app.forgetTarget() }.padding(6.dp))
                 }
                 else -> {
                     Icon(Ic.Computer, null, Modifier.size(20.dp), tint = T.c.accent)
                     Spacer(Modifier.height(2.dp))
-                    Text("电脑上已弹出确认窗口", style = T.t.tiny, color = T.c.muted)
+                    Text("A confirmation is up on the PC", style = T.t.tiny, color = T.c.muted)
                     Text(code.chunked(3).joinToString(" "), style = T.t.display.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace), color = T.c.accent)
-                    Text("数字一致就点“批准”", style = T.t.small, color = T.c.text, textAlign = TextAlign.Center)
+                    Text("Tap Approve when the numbers match", style = T.t.small, color = T.c.text, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(5.dp))
                     Text(app.ui.targetName, style = T.t.tiny, color = T.c.faint, maxLines = 1, modifier = Modifier.clickable { onOptions() }.padding(4.dp))
                 }
@@ -268,26 +268,26 @@ private fun ConnectionOptions(app: App, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val node by app.link.node.collectAsState()
     ListScreen { ctx ->
-        item { Heading("连接方式", modifier = morph(ctx.spec)) }
+        item { Heading("How to connect", modifier = morph(ctx.spec)) }
         item {
-            Item("Tailscale", sub = if (node.phase == "running") "已登录 ${node.user}" else "随时随地远程连接", icon = Ic.Mesh, selected = app.ui.mode == "tailscale", modifier = morph(ctx.spec)) {
+            Item("Tailscale", sub = if (node.phase == "running") "Signed in as ${node.user}" else "From anywhere", icon = Ic.Mesh, selected = app.ui.mode == "tailscale", modifier = morph(ctx.spec)) {
                 app.switchMode("tailscale"); onClose()
             }
         }
         item {
-            Item("直连", sub = "同一网络", icon = Ic.Link, selected = app.ui.mode == "direct", modifier = morph(ctx.spec)) {
+            Item("Direct", sub = "Same network", icon = Ic.Link, selected = app.ui.mode == "direct", modifier = morph(ctx.spec)) {
                 app.switchMode("direct"); onClose()
             }
         }
         if (app.ui.targetHost.isNotEmpty()) item {
-            Item("换一台电脑", sub = app.ui.targetName, icon = Ic.Computer, tint = T.c.muted, modifier = morph(ctx.spec)) { app.forgetTarget(); onClose() }
+            Item("Another PC", sub = app.ui.targetName, icon = Ic.Computer, tint = T.c.muted, modifier = morph(ctx.spec)) { app.forgetTarget(); onClose() }
         }
         if (app.ui.mode == "tailscale" && node.phase == "running") item {
-            Item("退出 Tailscale 登录", icon = Ic.Power, tint = T.c.red, modifier = morph(ctx.spec)) { scope.launch { app.link.logout() }; onClose() }
+            Item("Sign out of Tailscale", icon = Ic.Power, tint = T.c.red, modifier = morph(ctx.spec)) { scope.launch { app.link.logout() }; onClose() }
         }
         if (app.ui.mode == "tailscale" && node.phase == "needs_login") item {
-            Item("重新获取登录码", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { app.link.login(); onClose() }
+            Item("Get a new code", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { app.link.login(); onClose() }
         }
-        item { Item("返回", icon = Ic.Back, tint = T.c.muted, modifier = morph(ctx.spec), onClick = onClose) }
+        item { Item("Back", icon = Ic.Back, tint = T.c.muted, modifier = morph(ctx.spec), onClick = onClose) }
     }
 }

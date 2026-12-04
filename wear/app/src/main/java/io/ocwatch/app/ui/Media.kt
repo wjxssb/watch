@@ -240,7 +240,7 @@ fun MediaScreen(args: MediaArgs) {
     LaunchedEffect(args.path) {
         val i = mediaInfo(app, args.path)
         info = i
-        if (i == null) { error = "这个文件打不开"; return@LaunchedEffect }
+        if (i == null) { error = "This file will not open"; return@LaunchedEffect }
         if (i.refused.isNotEmpty()) { refused = i.refused; return@LaunchedEffect }
         try {
             file = mediaFile(app, args.path) { progress = it }
@@ -258,13 +258,13 @@ fun MediaScreen(args: MediaArgs) {
     val held = Modifier.fillMaxSize().pointerInput(args.path) { detectTapGestures(onLongPress = { quote() }) }
     when {
         error.isNotEmpty() -> Box(held) {
-            Centered(Ic.Warn, name, error, action = "在电脑屏幕上打开", onAction = { openOnPc(app, args.path) })
+            Centered(Ic.Warn, name, error, action = "Open it on the PC's screen", onAction = { openOnPc(app, args.path) })
         }
         refused.isNotEmpty() -> Box(held) {
             Centered(
                 Ic.Play, name,
-                listOf(clockOf(info?.seconds ?: 0.0), "太长了，手表上放不下").filter { it.isNotEmpty() }.joinToString(" · "),
-                action = "在电脑屏幕上打开", onAction = { openOnPc(app, args.path); nav.back() },
+                listOf(clockOf(info?.seconds ?: 0.0), "Too long for the watch").filter { it.isNotEmpty() }.joinToString(" · "),
+                action = "Open it on the PC's screen", onAction = { openOnPc(app, args.path); nav.back() },
             )
         }
         file == null -> Box(held) { PreparingMedia(args, info, progress) }
@@ -286,7 +286,7 @@ private fun PreparingMedia(args: MediaArgs, info: MediaInfo?, progress: Float) {
             IconDisc(if (info?.video == false) Ic.Volume else Ic.Play, T.c.accent, size = 44.dp)
             Spacer(Modifier.height(7.dp))
             Text(
-                if (progress < 0f) "电脑正在准备" else "${(progress * 100).toInt()}%",
+                if (progress < 0f) "The PC is getting it ready" else "${(progress * 100).toInt()}%",
                 style = T.t.title, color = T.c.text, textAlign = TextAlign.Center,
             )
             if (info != null && info.seconds > 0) Text(clockOf(info.seconds), style = T.t.tiny, color = T.c.muted)
@@ -376,8 +376,8 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
         scope.launch {
             try {
                 val still = loadPicture(app, mediaFrame(args.path, at, 720, info?.version ?: ""), 720)?.still
-                if (still == null) app.store.toast("这一刻取不到画面")
-                else nav.go("mark", MarkArgs(still, "$name 第 ${stampOf(at)}", app.store.lastSessionId, source = args.path))
+                if (still == null) app.store.toast("No picture at this moment")
+                else nav.go("mark", MarkArgs(still, "$name at ${stampOf(at)}", app.store.lastSessionId, source = args.path))
             } finally {
                 marking = false
             }
@@ -397,12 +397,12 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
         val quiet = if (over) OVER_GLASS else T.c.surfaceHi
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                RoundAction(Ic.Undo, size = 38.dp, description = "后退 10 秒", container = quiet) { seekBy(-10_000) }
+                RoundAction(Ic.Undo, size = 38.dp, description = "Back 10 s", container = quiet) { seekBy(-10_000) }
                 RoundAction(
                     if (playing) Ic.Pause else Ic.Play, size = 58.dp,
-                    description = if (playing) "暂停" else "播放", container = T.c.accent, tint = T.c.onAccent,
+                    description = if (playing) "Pause" else "Play", container = T.c.accent, tint = T.c.onAccent,
                 ) { toggle() }
-                RoundAction(Ic.Redo, size = 38.dp, description = "前进 10 秒", container = quiet) { seekBy(10_000) }
+                RoundAction(Ic.Redo, size = 38.dp, description = "On 10 s", container = quiet) { seekBy(10_000) }
             }
             Spacer(Modifier.height(8.dp))
             Text(
@@ -421,7 +421,7 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
                 ) {
                     Icon(Ic.Pencil, null, Modifier.size(12.dp), tint = T.c.accent)
                     Spacer(Modifier.width(5.dp))
-                    Text(if (marking) "取画面…" else "标记这一刻", style = T.t.tiny, color = T.c.text, maxLines = 1)
+                    Text(if (marking) "Taking the picture…" else "Mark this moment", style = T.t.tiny, color = T.c.text, maxLines = 1)
                 }
             }
         }
@@ -485,12 +485,12 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
  */
 fun quoteMedia(app: App, path: String, name: String = "") {
     val draft = AskState.gather(app.store.lastSessionId, app.ui.directory)
-    app.store.toast(if (draft.draft.addFile(path)) "已引用 " + name.ifEmpty { displayName(path) } else "已引用过")
+    app.store.toast(if (draft.draft.addFile(path)) "Quoted " + name.ifEmpty { displayName(path) } else "Already quoted")
 }
 
 fun openOnPc(app: App, path: String) {
-    app.store.act("在电脑上打开") {
+    app.store.act("Open on the PC") {
         app.api.post("/watch/open", io.ocwatch.app.net.jsonOf("target" to path))
-        app.store.toast("已在电脑上打开")
+        app.store.toast("Opened on the PC")
     }
 }

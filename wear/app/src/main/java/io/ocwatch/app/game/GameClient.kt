@@ -107,11 +107,11 @@ class GameClient(private val ctx: Context) {
 
     /** Sets the relay to the PC at [target] and checks Sunshine answers through it. */
     suspend fun connect(target: String, plain: Boolean): String? = withContext(Dispatchers.IO) {
-        GameNet.relay(target, plain).takeIf { it.isNotEmpty() }?.let { return@withContext "中转没有建立：$it" }
+        GameNet.relay(target, plain).takeIf { it.isNotEmpty() }?.let { return@withContext "No relay: $it" }
         val tried = runCatching { http().getServerInfo(true) }
         tried.exceptionOrNull()?.let { e ->
             android.util.Log.w("ocw-game", "serverinfo", e)
-            "电脑上的 Sunshine 没有回应（" + generateSequence(e) { it.cause }.take(3).joinToString(" ← ") { (it::class.java.simpleName + ": " + (it.message ?: "")).take(90) } + "）"
+            "Sunshine on the PC is not answering (" + generateSequence(e) { it.cause }.take(3).joinToString(" ← ") { (it::class.java.simpleName + ": " + (it.message ?: "")).take(90) } + ")"
         }
     }
 

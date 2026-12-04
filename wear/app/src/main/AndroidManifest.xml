@@ -36,8 +36,8 @@
         <activity
             android:name=".TextEntryActivity"
             android:exported="false"
-            android:theme="@style/Theme.OCWatch"
-            android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
+            android:theme="@style/Theme.OCWatch.Typing"
+            android:windowSoftInputMode="stateAlwaysVisible|adjustNothing" />
 
         <activity
             android:name=".MainActivity"

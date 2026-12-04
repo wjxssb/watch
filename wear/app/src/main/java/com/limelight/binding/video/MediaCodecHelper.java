@@ -639,7 +639,7 @@ public class MediaCodecHelper {
     public static boolean decoderCanDirectSubmit(String decoderName) {
         // OpenCode Watch: not Samsung's Exynos decoders (the Galaxy Watch's). Direct submit feeds the decoder on the
         // thread that reads the network; that decoder stalled 20-48 ms hundreds of times a session at 1080p, the network
-        // read stalled with it, packets were lost and the stream said 网络不稳 (2026-11-30). Queued, a stall costs a frame.
+        // read stalled with it, packets were lost and the stream said the network was shaky (2026-11-30). Queued, a stall costs a frame.
         if (decoderName.toLowerCase().startsWith("c2.exynos")) {
             return false;
         }

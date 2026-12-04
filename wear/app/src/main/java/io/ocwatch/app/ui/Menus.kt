@@ -56,89 +56,89 @@ fun SessionMenu(sessionId: String) {
     val t = store.transcript(sessionId)
     val busy = store.busy.containsKey(sessionId)
     var confirmDelete by remember { mutableStateOf(false) }
-    val rename = rememberTextInput { title -> store.act("重命名") { api.patch("/api/session/$sessionId", jsonOf("title" to title)) } }
+    val rename = rememberTextInput { title -> store.act("Rename") { api.patch("/api/session/$sessionId", jsonOf("title" to title)) } }
     val btw = rememberTextInput { q ->
-        store.act("旁问") {
-            store.toast("正在问…")
+        store.act("Ask aside") {
+            store.toast("Asking…")
             val r = api.post("/api/session/$sessionId/generate", jsonOf("prompt" to q))
-            nav.go("text", TextArgs("旁问", "**$q**\n\n" + r.path("data", "text").text))
+            nav.go("text", TextArgs("Ask aside", "**$q**\n\n" + r.path("data", "text").text))
         }
     }
     fun lastUser(): Msg? = t.items.lastOrNull { it.type == "user" }
 
     ListScreen { ctx ->
-        item { Heading(info?.title?.ifEmpty { "会话" } ?: "会话", sub = shortPath(info?.directory ?: ""), modifier = morph(ctx.spec)) }
-        item { Item("模型", sub = info?.let { it.modelId + if (it.variant.isEmpty()) "" else " · ${it.variant}" }, icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("models", sessionId) } }
-        item { Item("代理", sub = info?.agent, icon = Ic.Agent, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("agents", sessionId) } }
+        item { Heading(info?.title?.ifEmpty { "Sessions" } ?: "Sessions", sub = shortPath(info?.directory ?: ""), modifier = morph(ctx.spec)) }
+        item { Item("Model", sub = info?.let { it.modelId + if (it.variant.isEmpty()) "" else " · ${it.variant}" }, icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("models", sessionId) } }
+        item { Item("Agent", sub = info?.agent, icon = Ic.Agent, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("agents", sessionId) } }
         item {
             // How full the context is (it used to be the conversation's rim): the share, and used / window.
             val share = if (t.contextWindow > 0) (t.contextUsed * 100 / t.contextWindow).toInt() else -1
-            Item("上下文", sub = if (share < 0) null else "$share% · ${compactNumber(t.contextUsed)} / ${compactNumber(t.contextWindow)}", icon = Ic.Gauge,
+            Item("Context", sub = if (share < 0) null else "$share% · ${compactNumber(t.contextUsed)} / ${compactNumber(t.contextWindow)}", icon = Ic.Gauge,
                 tint = if (share > 90) T.c.red else if (share > 75) T.c.yellow else T.c.accent, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("context", sessionId) }
         }
-        item { Item("旁问", icon = Ic.Chat, modifier = morph(ctx.spec)) { btw("旁问", null) } }
+        item { Item("Ask aside", icon = Ic.Chat, modifier = morph(ctx.spec)) { btw("Ask aside", null) } }
 
-        item { Section("这一轮", morph(ctx.spec)) }
-        if (busy) item { Item("转入后台", icon = Ic.Stack, modifier = morph(ctx.spec)) { store.act("转入后台") { api.post("/api/session/$sessionId/background"); store.toast("已转入后台"); nav.back() } } }
-        item { Item("排队的指令", sub = if (t.inbox.isEmpty()) "没有" else "${t.inbox.size} 条", icon = Ic.Stack, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("queue", sessionId) } }
-        item { Item("运行中的任务", icon = Ic.Bolt, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("running", sessionId) } }
-        item { Item("目标", icon = Ic.Target, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("goal", sessionId) } }
+        item { Section("This turn", morph(ctx.spec)) }
+        if (busy) item { Item("Send to the background", icon = Ic.Stack, modifier = morph(ctx.spec)) { store.act("Send to the background") { api.post("/api/session/$sessionId/background"); store.toast("In the background"); nav.back() } } }
+        item { Item("Queued messages", sub = if (t.inbox.isEmpty()) "None" else "${t.inbox.size}", icon = Ic.Stack, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("queue", sessionId) } }
+        item { Item("Running", icon = Ic.Bolt, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("running", sessionId) } }
+        item { Item("Goal", icon = Ic.Target, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("goal", sessionId) } }
 
-        item { Section("历史", morph(ctx.spec)) }
+        item { Section("History", morph(ctx.spec)) }
         item {
-            Item("撤销上一步", sub = "文件也会还原", icon = Ic.Undo, modifier = morph(ctx.spec)) {
+            Item("Undo the last step", sub = "The files go back too", icon = Ic.Undo, modifier = morph(ctx.spec)) {
                 val m = lastUser()
-                if (m == null) store.toast("没有可撤销的指令") else store.act("撤销") {
+                if (m == null) store.toast("Nothing to undo") else store.act("Undo") {
                     if (busy) store.interrupt(sessionId)
                     api.post("/api/session/$sessionId/revert/stage", jsonOf("messageID" to m.id, "files" to true))
-                    store.toast("已撤销，发送下一条指令后生效"); nav.back()
+                    store.toast("Undone; it takes with your next message"); nav.back()
                 }
             }
         }
-        item { Item("重做", icon = Ic.Redo, modifier = morph(ctx.spec)) { store.act("重做") { api.delete("/api/session/$sessionId/revert"); store.toast("已恢复"); nav.back() } } }
-        item { Item("时间线", icon = Ic.Clock, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("timeline", sessionId) } }
+        item { Item("Redo", icon = Ic.Redo, modifier = morph(ctx.spec)) { store.act("Redo") { api.delete("/api/session/$sessionId/revert"); store.toast("Back"); nav.back() } } }
+        item { Item("Timeline", icon = Ic.Clock, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("timeline", sessionId) } }
         item {
-            Item("分叉", icon = Ic.Fork, modifier = morph(ctx.spec)) {
-                store.act("分叉") {
+            Item("Fork", icon = Ic.Fork, modifier = morph(ctx.spec)) {
+                store.act("Fork") {
                     val id = api.post("/api/session/$sessionId/fork", jsonOf()).path("data", "id").text
                     store.refreshSessions()
                     nav.back(); nav.back(); nav.go("session", id)
                 }
             }
         }
-        item { Item("压缩上下文", icon = Ic.Compact, modifier = morph(ctx.spec)) { store.act("压缩") { api.post("/api/session/$sessionId/compact", jsonOf()); store.toast("已请求压缩"); nav.back() } } }
+        item { Item("Compact the context", icon = Ic.Compact, modifier = morph(ctx.spec)) { store.act("Compact") { api.post("/api/session/$sessionId/compact", jsonOf()); store.toast("Compacting asked for"); nav.back() } } }
 
-        item { Section("查看", morph(ctx.spec)) }
-        item { Item("文件改动", icon = Ic.Diff, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(sessionId = sessionId)) } }
-        item { Item("子会话", icon = Ic.Branch, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("children", sessionId) } }
-        item { Item("工作台", sub = "文件 · 应用 · 网页 · 终端", icon = Ic.Windows, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("workbench", sessionId) } }
-        item { Toggle("显示思考过程", app.ui.showThinking, morph(ctx.spec), icon = Ic.Thought) { app.ui.showThinking = it; app.ui.save() } }
+        item { Section("See", morph(ctx.spec)) }
+        item { Item("File changes", icon = Ic.Diff, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(sessionId = sessionId)) } }
+        item { Item("Sub-sessions", icon = Ic.Branch, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("children", sessionId) } }
+        item { Item("Workbench", sub = "Files · apps · web · terminals", icon = Ic.Windows, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("workbench", sessionId) } }
+        item { Toggle("Show the thinking", app.ui.showThinking, morph(ctx.spec), icon = Ic.Thought) { app.ui.showThinking = it; app.ui.save() } }
 
-        item { Section("管理", morph(ctx.spec)) }
-        item { Item("重命名", icon = Ic.Pencil, modifier = morph(ctx.spec)) { rename("新标题", info?.title) } }
-        item { Item("重新生成标题", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act("标题") { api.patch("/api/session/$sessionId", jsonOf("title" to "")); nav.back() } } }
+        item { Section("Manage", morph(ctx.spec)) }
+        item { Item("Rename", icon = Ic.Pencil, modifier = morph(ctx.spec)) { rename("New title", info?.title) } }
+        item { Item("Write the title again", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act("Title") { api.patch("/api/session/$sessionId", jsonOf("title" to "")); nav.back() } } }
         item {
-            Item("换工作目录", sub = shortPath(info?.directory ?: ""), icon = Ic.Folder, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) {
-                nav.go("directories", DirArgs("移动到", info?.directory ?: "") { dir ->
-                    store.act("移动") { api.post("/api/session/$sessionId/move", jsonOf("directory" to dir.ifEmpty { "/home" })); store.toast("已移动"); nav.back() }
+            Item("Another working folder", sub = shortPath(info?.directory ?: ""), icon = Ic.Folder, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) {
+                nav.go("directories", DirArgs("Move to", info?.directory ?: "") { dir ->
+                    store.act("Move") { api.post("/api/session/$sessionId/move", jsonOf("directory" to dir.ifEmpty { "/home" })); store.toast("Moved"); nav.back() }
                 })
             }
         }
         item {
-            Item("导出记录", icon = Ic.File, modifier = morph(ctx.spec)) {
-                store.act("导出") {
+            Item("Export", icon = Ic.File, modifier = morph(ctx.spec)) {
+                store.act("Export") {
                     val data = api.get("/api/experimental/session/$sessionId/export")["data"]
                     val md = exportMarkdown(data.obj)
                     val dir = info?.directory?.ifEmpty { null } ?: "/tmp"
                     val path = "$dir/opencode-session-${sessionId.takeLast(8)}.md"
                     api.postBytes("/api/experimental/fs/write", md.toByteArray(), mapOf("path" to path))
-                    store.toast("已写入 ${shortPath(path)}")
+                    store.toast("Written to ${shortPath(path)}")
                 }
             }
         }
         item {
-            Item(if (confirmDelete) "再点一次确认删除" else "删除会话", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec)) {
-                if (!confirmDelete) confirmDelete = true else store.act("删除") {
+            Item(if (confirmDelete) "Tap again to delete" else "Delete the session", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec)) {
+                if (!confirmDelete) confirmDelete = true else store.act("Delete") {
                     val plan = runCatching { api.get("/api/session/$sessionId/deletion").path("data", "hash").text }.getOrDefault("")
                     if (plan.isNotEmpty()) api.post("/api/session/$sessionId/deletion", jsonOf("hash" to plan)) else api.delete("/api/session/$sessionId")
                     store.sessions.removeAll { it.id == sessionId }
@@ -154,12 +154,12 @@ private fun exportMarkdown(data: JsonObject?): String {
     sb.append("# ").append(data.path("info", "title").text.ifEmpty { "OpenCode session" }).append("\n\n")
     for (m in data["messages"].arr) {
         when (m["type"].text) {
-            "user" -> sb.append("## 用户\n\n").append(m["text"].text).append("\n\n")
+            "user" -> sb.append("## You\n\n").append(m["text"].text).append("\n\n")
             "assistant" -> {
-                sb.append("## 助手\n\n")
+                sb.append("## Assistant\n\n")
                 for (c in m["content"].arr) when (c["type"].text) {
                     "text" -> sb.append(c["text"].text).append("\n\n")
-                    "tool" -> sb.append("- 工具 `").append(c["name"].text).append("` ").append(c.path("state", "status").text).append("\n")
+                    "tool" -> sb.append("- Tool `").append(c["name"].text).append("` ").append(c.path("state", "status").text).append("\n")
                 }
                 sb.append('\n')
             }
@@ -209,7 +209,7 @@ fun ToolScreen(p: Part) {
             val secs = if (p.ended > p.started && p.started > 0) (p.ended - p.started) / 1000.0 else 0.0
             Heading(
                 look.label, modifier = morph(ctx.spec),
-                sub = listOf(p.name, when (p.status) { "completed" -> "完成"; "error" -> "失败"; "running" -> "运行中"; else -> "准备中" }, if (secs > 0) String.format("%.1f 秒", secs) else "").filter { it.isNotEmpty() }.joinToString(" · "),
+                sub = listOf(p.name, when (p.status) { "completed" -> "Done"; "error" -> "Failed"; "running" -> "Running"; else -> "Getting ready" }, if (secs > 0) String.format("%.1f s", secs) else "").filter { it.isNotEmpty() }.joinToString(" · "),
             )
         }
         if (p.status == "error" && p.error.isNotEmpty()) item { ErrorCard(p.error, full = true) }
@@ -228,18 +228,18 @@ fun ToolScreen(p: Part) {
         val content = input["content"].text
         if (content.isNotEmpty()) for (c in splitForList(content, 700).take(12)) item { CodeBlock(c) }
         val rest = input?.filterKeys { it !in setOf("command", "code", "oldString", "newString", "old_string", "new_string", "patchText", "patch", "content") }
-        if (!rest.isNullOrEmpty()) item { CodeBlock(prettyJson(JsonObject(rest)), "参数") }
-        if (input == null && p.inputText.isNotEmpty()) item { CodeBlock(p.inputText.take(4000), "参数") }
+        if (!rest.isNullOrEmpty()) item { CodeBlock(prettyJson(JsonObject(rest)), "Arguments") }
+        if (input == null && p.inputText.isNotEmpty()) item { CodeBlock(p.inputText.take(4000), "Arguments") }
         // Output
         val outputs = p.content
-        if (outputs.isNotEmpty()) item { Section("输出", morph(ctx.spec)) }
+        if (outputs.isNotEmpty()) item { Section("Output", morph(ctx.spec)) }
         for (o in outputs) {
             if (o["type"].text == "file") {
                 val a = toolFile(o)
                 item { AttachmentView(a, morph(ctx.spec).padding(horizontal = 4.dp), large = true) }
             } else {
                 val text = o["text"].text
-                val chunks = splitForList(if (text.length > 24000) text.take(12000) + "\n… 省略 ${text.length - 24000} 字 …\n" + text.takeLast(12000) else text, 700)
+                val chunks = splitForList(if (text.length > 24000) text.take(12000) + "\n… ${text.length - 24000} characters left out …\n" + text.takeLast(12000) else text, 700)
                 for (c in chunks) item { CodeBlock(c) }
             }
         }
@@ -258,10 +258,10 @@ fun NoteScreen(msg: Msg) {
         else -> j["text"].text.ifEmpty { prettyJson(j) }
     }
     val title = when (msg.type) {
-        "context-compressed", "compaction" -> "压缩摘要"; "shell" -> "终端命令"; "synthetic" -> j["description"].text.ifEmpty { "系统注入" }
-        "system" -> "系统消息"; "skill" -> "技能 " + j["name"].text; "idle" -> "任务结束"; else -> msg.type
+        "context-compressed", "compaction" -> "Compaction summary"; "shell" -> "Terminal commands"; "synthetic" -> j["description"].text.ifEmpty { "System insert" }
+        "system" -> "System message"; "skill" -> "Skill " + j["name"].text; "idle" -> "Task ended"; else -> msg.type
     }
-    TextScreen(TextArgs(title, body.ifEmpty { "（无内容）" }, mono = msg.type == "shell"))
+    TextScreen(TextArgs(title, body.ifEmpty { "(nothing)" }, mono = msg.type == "shell"))
 }
 
 class MessageArgs(val sessionId: String, val msg: Msg)
@@ -272,11 +272,11 @@ fun MessageScreen(args: MessageArgs) {
     val nav = LocalNav.current
     val text = args.msg.json["text"].text
     ListScreen { ctx ->
-        item { Heading("这条指令", sub = relativeTime(args.msg.created), modifier = morph(ctx.spec)) }
+        item { Heading("This message", sub = relativeTime(args.msg.created), modifier = morph(ctx.spec)) }
         markdownItems("m", markdownBlocks(text), ctx)
         val files = attachmentsOf(args.msg.json)
         items(files.size) { i -> AttachmentView(files[i], morph(ctx.spec).padding(horizontal = 6.dp), large = true) }
-        item { Item("再发一次", icon = Ic.Pencil, modifier = morph(ctx.spec)) {
+        item { Item("Send it again", icon = Ic.Pencil, modifier = morph(ctx.spec)) {
             // Into the conversation's own draft: added after anything already written there, nothing overwritten.
             val draft = Drafts.forSession(args.sessionId)
             draft.draft.text = listOf(draft.draft.text.trim(), text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
@@ -284,17 +284,17 @@ fun MessageScreen(args: MessageArgs) {
             nav.back(); nav.go("compose", draft)
         } }
         item {
-            Item("撤销到这里", sub = "这条及之后的改动都会还原", icon = Ic.Undo, tint = T.c.yellow, modifier = morph(ctx.spec)) {
-                store.act("撤销") {
+            Item("Undo back to here", sub = "This one and everything after it go back", icon = Ic.Undo, tint = T.c.yellow, modifier = morph(ctx.spec)) {
+                store.act("Undo") {
                     if (store.busy.containsKey(args.sessionId)) store.interrupt(args.sessionId)
                     store.api.post("/api/session/${args.sessionId}/revert/stage", jsonOf("messageID" to args.msg.id, "files" to true))
-                    store.toast("已撤销，发送下一条指令后生效"); nav.back()
+                    store.toast("Undone; it takes with your next message"); nav.back()
                 }
             }
         }
         item {
-            Item("从这里分叉", icon = Ic.Fork, modifier = morph(ctx.spec)) {
-                store.act("分叉") {
+            Item("Fork from here", icon = Ic.Fork, modifier = morph(ctx.spec)) {
+                store.act("Fork") {
                     val id = store.api.post("/api/session/${args.sessionId}/fork", jsonOf("before" to args.msg.id)).path("data", "id").text
                     store.refreshSessions()
                     nav.back(); nav.back(); nav.go("session", id)
@@ -308,11 +308,11 @@ fun MessageScreen(args: MessageArgs) {
 fun TimelineScreen(sessionId: String) {
     val store = LocalApp.current.store
     val nav = LocalNav.current
-    Loaded("timeline$sessionId", "时间线", load = {
+    Loaded("timeline$sessionId", "Timeline", load = {
         store.api.get("/api/session/$sessionId/message", mapOf("limit" to "100", "order" to "desc", "type" to "user"))["data"].arr.mapNotNull { it.obj }
     }) { msgs, _ ->
         ListScreen { ctx ->
-            item { Heading("时间线", sub = "${msgs.size} 条指令", modifier = morph(ctx.spec)) }
+            item { Heading("Timeline", sub = many(msgs.size, "message"), modifier = morph(ctx.spec)) }
             items(msgs.size, key = { msgs[it]["id"].text }) { i ->
                 val m = msgs[i]
                 Item(m["text"].text.take(120), sub = relativeTime(m.path("time", "created").long), icon = Ic.Chat, tint = T.c.muted, maxTitleLines = 3, modifier = morph(ctx.spec)) {
@@ -334,7 +334,7 @@ fun QueueScreen(sessionId: String) {
         }
     }
     ListScreen { ctx ->
-        item { Heading("排队的指令", sub = if (t.inbox.isEmpty()) "队列是空的" else "可以立即处理，或取消", modifier = morph(ctx.spec)) }
+        item { Heading("Queued messages", sub = if (t.inbox.isEmpty()) "The queue is empty" else "Take it now, or cancel it", modifier = morph(ctx.spec)) }
         for (it0 in t.inbox.toList()) {
             val id = it0["id"].text
             val shell = isShellResult(it0)
@@ -342,11 +342,11 @@ fun QueueScreen(sessionId: String) {
             val text = if (shell) "$ " + Regex("command=\"([^\"]*)\"").find(it0.path("payload", "text").text)?.groupValues?.get(1).orEmpty()
             else it0.path("payload", "text").text.ifEmpty { it0["type"].text }
             item(key = "q$id") {
-                Item(text.take(140), sub = if (shell) "命令结果 · 随下一条消息交给 AI" else if (it0["delivery"].text == "queue") "排队" else "立即插入",
+                Item(text.take(140), sub = if (shell) "Command output · goes to the AI with your next message" else if (it0["delivery"].text == "queue") "Queue" else "Put in now",
                     icon = if (shell) Ic.Terminal else Ic.Chat, tint = if (shell) T.c.cyan else T.c.accent, maxTitleLines = 3, modifier = morph(ctx.spec))
             }
-            item(key = "n$id") { Item(if (shell) "现在交给 AI" else "现在就处理", icon = Ic.Bolt, tint = T.c.green, modifier = morph(ctx.spec)) { store.act { store.api.post("/api/session/$sessionId/inbox/$id/now"); t.inbox.removeAll { x -> x["id"].text == id } } } }
-            item(key = "c$id") { Item(if (shell) "不交给 AI" else "取消这条", icon = Ic.Close, tint = T.c.red, modifier = morph(ctx.spec)) { store.act { store.api.delete("/api/session/$sessionId/inbox/$id"); t.inbox.removeAll { x -> x["id"].text == id } } } }
+            item(key = "n$id") { Item(if (shell) "Give it to the AI now" else "Take it now", icon = Ic.Bolt, tint = T.c.green, modifier = morph(ctx.spec)) { store.act { store.api.post("/api/session/$sessionId/inbox/$id/now"); t.inbox.removeAll { x -> x["id"].text == id } } } }
+            item(key = "c$id") { Item(if (shell) "Keep it from the AI" else "Cancel this one", icon = Ic.Close, tint = T.c.red, modifier = morph(ctx.spec)) { store.act { store.api.delete("/api/session/$sessionId/inbox/$id"); t.inbox.removeAll { x -> x["id"].text == id } } } }
         }
     }
 }
@@ -354,7 +354,7 @@ fun QueueScreen(sessionId: String) {
 @Composable
 fun ContextScreen(sessionId: String) {
     val store = LocalApp.current.store
-    Loaded("ctx$sessionId", "上下文", load = { store.api.data("/api/experimental/session/$sessionId/context-usage").obj ?: JsonObject(emptyMap()) }) { u, _ ->
+    Loaded("ctx$sessionId", "Context", load = { store.api.data("/api/experimental/session/$sessionId/context-usage").obj ?: JsonObject(emptyMap()) }) { u, _ ->
         val used = u["used"].long
         val window = u["window"].long
         val info = store.session(sessionId)
@@ -363,20 +363,20 @@ fun ContextScreen(sessionId: String) {
             ListScreen(overlay = { Bezel(progress = if (window > 0) used.toFloat() / window else 0f) }) { ctx ->
                 item {
                     Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("上下文", style = T.t.tiny, color = T.c.muted)
+                        Text("Context", style = T.t.tiny, color = T.c.muted)
                         Text(if (window > 0) "${(used * 100 / window)}%" else "—", style = T.t.display, color = T.c.accent)
                         Text("${compactNumber(used)} / ${compactNumber(window)}", style = T.t.small, color = T.c.text)
                     }
                 }
                 val maintain = u["maintainAt"].long
-                if (maintain > 0) item { Item("自动压缩阈值", trailing = compactNumber(maintain), icon = Ic.Compact, tint = T.c.muted, modifier = morph(ctx.spec)) }
-                item { Item("模型", trailing = u.path("model", "id").text, icon = Ic.Model, tint = T.c.muted, modifier = morph(ctx.spec)) }
-                item { Section("累计用量", morph(ctx.spec)) }
-                item { Item("输入", trailing = compactNumber(tokens["input"].long), modifier = morph(ctx.spec)) }
-                item { Item("输出", trailing = compactNumber(tokens["output"].long), modifier = morph(ctx.spec)) }
-                item { Item("推理", trailing = compactNumber(tokens["reasoning"].long), modifier = morph(ctx.spec)) }
-                item { Item("缓存读取", trailing = compactNumber(tokens.path("cache", "read").long), modifier = morph(ctx.spec)) }
-                item { Item("费用", trailing = String.format("$%.2f", info?.cost ?: 0.0), modifier = morph(ctx.spec)) }
+                if (maintain > 0) item { Item("Compact automatically at", trailing = compactNumber(maintain), icon = Ic.Compact, tint = T.c.muted, modifier = morph(ctx.spec)) }
+                item { Item("Model", trailing = u.path("model", "id").text, icon = Ic.Model, tint = T.c.muted, modifier = morph(ctx.spec)) }
+                item { Section("Used so far", morph(ctx.spec)) }
+                item { Item("In", trailing = compactNumber(tokens["input"].long), modifier = morph(ctx.spec)) }
+                item { Item("Output", trailing = compactNumber(tokens["output"].long), modifier = morph(ctx.spec)) }
+                item { Item("Thinking", trailing = compactNumber(tokens["reasoning"].long), modifier = morph(ctx.spec)) }
+                item { Item("Cache read", trailing = compactNumber(tokens.path("cache", "read").long), modifier = morph(ctx.spec)) }
+                item { Item("Cost", trailing = String.format("$%.2f", info?.cost ?: 0.0), modifier = morph(ctx.spec)) }
             }
         }
     }
@@ -385,11 +385,11 @@ fun ContextScreen(sessionId: String) {
 @Composable
 fun ChildrenScreen(sessionId: String) {
     val store = LocalApp.current.store
-    Loaded("children$sessionId", "子会话", load = {
+    Loaded("children$sessionId", "Sub-sessions", load = {
         store.api.get("/api/session", mapOf("parentID" to sessionId, "limit" to "50"))["data"].arr.mapNotNull { it.obj }.map { io.ocwatch.app.data.SessionInfo(it) }
     }) { list, _ ->
         ListScreen { ctx ->
-            item { Heading("子会话", sub = if (list.isEmpty()) "这个会话没有派出子代理" else "${list.size} 个", modifier = morph(ctx.spec)) }
+            item { Heading("Sub-sessions", sub = if (list.isEmpty()) "This session sent out no subagents" else "${list.size}", modifier = morph(ctx.spec)) }
             items(list.size, key = { list[it].id }) { i -> SessionRow(list[i], morph(ctx.spec)) }
         }
     }
@@ -403,14 +403,14 @@ class DiffArgs(val sessionId: String? = null, val directory: String? = null, val
 fun DiffScreen(args: DiffArgs) {
     val store = LocalApp.current.store
     val nav = LocalNav.current
-    Loaded("diff${args.sessionId}${args.directory}${args.mode}", "改动", load = {
+    Loaded("diff${args.sessionId}${args.directory}${args.mode}", "Changes", load = {
         if (args.sessionId != null) store.api.data("/api/session/${args.sessionId}/diff").arr.mapNotNull { it.obj }
         else store.api.data("/api/vcs/diff", store.api.loc(args.directory) + mapOf("mode" to args.mode)).arr.mapNotNull { it.obj }
     }) { files, _ ->
         ListScreen { ctx ->
             val add = files.sumOf { it["additions"].long }
             val del = files.sumOf { it["deletions"].long }
-            item { Heading("文件改动", sub = if (files.isEmpty()) "没有改动" else "${files.size} 个文件 · +$add −$del", modifier = morph(ctx.spec)) }
+            item { Heading("File changes", sub = if (files.isEmpty()) "Nothing changed" else "${files.size} files · +$add −$del", modifier = morph(ctx.spec)) }
             items(files.size, key = { it }) { i ->
                 val f = files[i]
                 val name = f["file"].text.ifEmpty { f["path"].text }
@@ -419,7 +419,7 @@ fun DiffScreen(args: DiffArgs) {
                     tint = when (f["status"].text) { "added" -> T.c.green; "deleted" -> T.c.red; else -> T.c.yellow }, modifier = morph(ctx.spec),
                 ) {
                     val patch = f["patch"].text.ifEmpty { f["diff"].text }
-                    nav.go("patch", TextArgs(name.substringAfterLast('/'), patch.ifEmpty { "（没有可显示的差异）" }))
+                    nav.go("patch", TextArgs(name.substringAfterLast('/'), patch.ifEmpty { "(nothing to show)" }))
                 }
             }
         }

@@ -89,10 +89,10 @@ import kotlin.math.sin
 
 /** How long a terminal has been quiet, in words. */
 internal fun idleText(seconds: Long): String = when {
-    seconds < 90 -> "刚刚用过"
-    seconds < 3600 -> "空闲 ${seconds / 60} 分钟"
-    seconds < 86400 -> "空闲 ${seconds / 3600} 小时"
-    else -> "空闲 ${seconds / 86400} 天"
+    seconds < 90 -> "used just now"
+    seconds < 3600 -> "idle ${seconds / 60} min"
+    seconds < 86400 -> "idle ${seconds / 3600} h"
+    else -> "idle ${seconds / 86400} d"
 }
 
 class TermArgs(val ptyId: String, val title: String, val cols: Int = 0, val directory: String? = null)
@@ -105,7 +105,7 @@ private class TermSession(val store: Store, val ptyId: String, directory: String
     val handler = Handler(Looper.getMainLooper())
     var ws: WebSocket? = null
     var version by mutableIntStateOf(0)
-    var status by mutableStateOf("连接中")
+    var status by mutableStateOf("Connecting")
     var closed = false
     var cols = 40
     var rows = 16
@@ -170,7 +170,7 @@ private class TermSession(val store: Store, val ptyId: String, directory: String
 
     suspend fun connect() {
         while (!closed) {
-            status = "连接中"
+            status = "Connecting"
             try {
                 runCatching { store.api.put("/api/pty/$ptyId", jsonOf("size" to mapOf("rows" to rows, "cols" to cols)), loc) }
                 val ticket = store.api.call("POST", "/api/pty/$ptyId/connect-token", null, loc, mapOf("x-opencode-ticket" to "1")).path("data", "ticket").text
@@ -180,20 +180,20 @@ private class TermSession(val store: Store, val ptyId: String, directory: String
                     override fun onOpen(webSocket: WebSocket, response: Response) { handler.post { status = "" } }
                     override fun onMessage(webSocket: WebSocket, text: String) { feed(text.toByteArray()) }
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) { feed(bytes.toByteArray()) }
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { done.complete(if (code == 4404) "已退出" else "") }
-                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); done.complete(if (code == 4404) "已退出" else "") }
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { done.complete(if (response?.code == 404) "已退出" else "") }
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { done.complete(if (code == 4404) "Ended" else "") }
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); done.complete(if (code == 4404) "Ended" else "") }
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { done.complete(if (response?.code == 404) "Ended" else "") }
                 })
                 val why = done.await()
-                if (why == "已退出") { status = "终端已退出"; return }
+                if (why == "Ended") { status = "The terminal ended"; return }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if ((e as? io.ocwatch.app.net.ApiException)?.status == 404) { status = "终端已退出"; return }
+                if ((e as? io.ocwatch.app.net.ApiException)?.status == 404) { status = "The terminal ended"; return }
                 status = store.describe(e)
             }
             if (closed) return
-            status = "重新连接…"
+            status = "Reconnecting…"
             delay(1500)
         }
     }
@@ -319,7 +319,7 @@ fun TerminalScreen(args: TermArgs) {
                             }
                         }
                     }
-                    .pointerInput(Unit) { detectTapGestures(onTap = { Haptics.tick(ctx); keys = true }, onLongPress = { input("发送到终端", null) }) },
+                    .pointerInput(Unit) { detectTapGestures(onTap = { Haptics.tick(ctx); keys = true }, onLongPress = { input("Send to the terminal", null) }) },
             ) {
                 @Suppress("UNUSED_EXPRESSION") version
                 val em = session.emulator
@@ -390,14 +390,14 @@ fun TerminalScreen(args: TermArgs) {
             }
         }
 
-        Bezel(busy = session.status == "连接中" || session.status == "重新连接…", track = false, color = T.c.green)
+        Bezel(busy = session.status == "Connecting" || session.status == "Reconnecting…", track = false, color = T.c.green)
         // Title between the clock and the screen: what this terminal is, and whether it is connected.
         Row(Modifier.align(Alignment.TopCenter).padding(top = 23.dp, start = 40.dp, end = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-            val exited = session.status.contains("退出")
+            val exited = session.status.contains("Leave")
             val tone = if (session.status.isEmpty()) T.c.green else if (exited) T.c.faint else T.c.yellow
             IconDisc(Ic.Prompt, tone, size = 16.dp)
             Spacer(Modifier.width(5.dp))
-            Text(session.status.ifEmpty { args.title.ifEmpty { "终端" } }, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = if (session.status.isEmpty() || exited) T.c.muted else T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(session.status.ifEmpty { args.title.ifEmpty { "Terminals" } }, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = if (session.status.isEmpty() || exited) T.c.muted else T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (scrollBack > 0) Row(
             Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(CircleShape).background(T.c.surfaceHi).clickable { scrollBack = 0 }.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -405,15 +405,15 @@ fun TerminalScreen(args: TermArgs) {
         ) {
             Icon(Ic.ArrowDown, null, Modifier.size(13.dp), tint = T.c.accent)
             Spacer(Modifier.width(4.dp))
-            Text("回到底部 · 已回看 $scrollBack 行", style = T.t.tiny, color = T.c.text)
+            Text("To the bottom · $scrollBack lines back", style = T.t.tiny, color = T.c.text)
         }
         else if (!keys && !more) Row(
             Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (session.status.contains("退出")) PillButton("关闭", icon = Ic.Close, primary = false) { store.act { runCatching { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)) }; nav.back() } }
+            if (session.status.contains("Leave")) PillButton("Off", icon = Ic.Close, primary = false) { store.act { runCatching { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)) }; nav.back() } }
             else {
-                RoundAction(Ic.Mesh, size = 36.dp, description = "按键") { keys = true }
-                PillButton("输入", icon = Ic.Keyboard) { input("发送到终端", null) }
+                RoundAction(Ic.Mesh, size = 36.dp, description = "Keys") { keys = true }
+                PillButton("In", icon = Ic.Keyboard) { input("Send to the terminal", null) }
             }
         }
 
@@ -429,7 +429,7 @@ fun TerminalScreen(args: TermArgs) {
                 Haptics.tick(ctx)
                 when (k.seq) {
                     "@close" -> keys = false
-                    "@text" -> { keys = false; input("发送到终端", null) }
+                    "@text" -> { keys = false; input("Send to the terminal", null) }
                     "@more" -> more = true
                     else -> sendKey(k.seq)
                 }
@@ -439,31 +439,31 @@ fun TerminalScreen(args: TermArgs) {
         // Rarely used keys and view settings: an ordinary list, so nothing here needs a small target.
         if (more) Box(Modifier.fillMaxSize().background(T.c.bg)) {
             ListScreen { lc ->
-                item { Heading("终端", modifier = morph(lc.spec)) }
-                item { Item("← 左", icon = Ic.Back, modifier = morph(lc.spec)) { sendKey("\u001b[D") } }
-                item { Item("→ 右", icon = Ic.Forward, modifier = morph(lc.spec)) { sendKey("\u001b[C") } }
-                item { Item("Ctrl-D", sub = "退出", icon = Ic.Power, tint = T.c.muted, modifier = morph(lc.spec)) { sendKey("\u0004"); more = false; keys = false } }
-                item { Item("Ctrl-Z", sub = "挂起", icon = Ic.Pause, tint = T.c.muted, modifier = morph(lc.spec)) { sendKey("\u001a"); more = false; keys = false } }
-                item { Section("显示", morph(lc.spec)) }
+                item { Heading("Terminals", modifier = morph(lc.spec)) }
+                item { Item("← left", icon = Ic.Back, modifier = morph(lc.spec)) { sendKey("\u001b[D") } }
+                item { Item("→ right", icon = Ic.Forward, modifier = morph(lc.spec)) { sendKey("\u001b[C") } }
+                item { Item("Ctrl-D", sub = "Leave", icon = Ic.Power, tint = T.c.muted, modifier = morph(lc.spec)) { sendKey("\u0004"); more = false; keys = false } }
+                item { Item("Ctrl-Z", sub = "Suspend", icon = Ic.Pause, tint = T.c.muted, modifier = morph(lc.spec)) { sendKey("\u001a"); more = false; keys = false } }
+                item { Section("Show", morph(lc.spec)) }
                 item {
                     val cur = if (fontSp > 0) fontSp else 9.2f
-                    Item("字号", trailing = String.format("%.0f", cur), icon = Ic.Text, modifier = morph(lc.spec)) {
+                    Item("Text size", trailing = String.format("%.0f", cur), icon = Ic.Text, modifier = morph(lc.spec)) {
                         fontSp = if (cur >= 15f) 7f else cur + 1f
                     }
                 }
                 item {
-                    Item("列宽", sub = if (colsWanted == 0) "适配表盘" else "$colsWanted 列，可左右拖动", icon = Ic.Expand, modifier = morph(lc.spec)) {
+                    Item("Columns", sub = if (colsWanted == 0) "Fit the dial" else "$colsWanted columns, drag sideways", icon = Ic.Expand, modifier = morph(lc.spec)) {
                         colsWanted = when (colsWanted) { 0 -> 60; 60 -> 80; 80 -> 120; else -> 0 }
                         if (args.cols == 0) app.prefs.termCols = colsWanted
                     }
                 }
                 item { Section("", morph(lc.spec)) }
                 item {
-                    Item(if (confirmKill) "再点一次确认关闭" else "关闭这个终端", sub = "里面的程序会结束", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
-                        if (!confirmKill) confirmKill = true else store.act("关闭终端") { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)); nav.back() }
+                    Item(if (confirmKill) "Tap again to close it" else "Close this terminal", sub = "What runs in it ends", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
+                        if (!confirmKill) confirmKill = true else store.act("Close the terminal") { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)); nav.back() }
                     }
                 }
-                item { Item("返回终端", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { more = false; keys = false; confirmKill = false } }
+                item { Item("Back to the terminal", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { more = false; keys = false; confirmKill = false } }
             }
         }
     }

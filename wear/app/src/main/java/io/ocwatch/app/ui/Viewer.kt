@@ -170,7 +170,7 @@ fun ZoomableImage(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Ic.Pencil, null, Modifier.size(11.dp), tint = T.c.text)
-            Text(" 标记", style = T.t.tiny, color = T.c.text)
+            Text(" marked", style = T.t.tiny, color = T.c.text)
         }
     }
 }
@@ -195,9 +195,9 @@ fun ImageScreen(uri: String) {
                     .firstOrNull { it.startsWith("url=") }?.let { pctDecode(it.removePrefix("url=")) }
                 val from = page ?: uri.takeIf { it.startsWith("/") || it.startsWith("file://") }?.let { pcPath(it, null, null) }
                 val what = when {
-                    page != null -> "网页"
-                    from != null -> "《${from.substringAfterLast('/')}》"
-                    else -> "这张图片"
+                    page != null -> "Web"
+                    from != null -> from.substringAfterLast('/')
+                    else -> "This picture"
                 }
                 nav.go("mark", MarkArgs(b, what, app.store.lastSessionId, source = from))
             }) else null,
@@ -239,16 +239,16 @@ fun PagesScreen(a: PagesArgs) {
         ) {
             if (a.pages > 1) {
                 Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = page > 1) { turn(-1) }, contentAlignment = Alignment.Center) {
-                    Icon(Ic.Back, "上一页", Modifier.size(12.dp), tint = if (page > 1) T.c.text else T.c.faint)
+                    Icon(Ic.Back, "Back", Modifier.size(12.dp), tint = if (page > 1) T.c.text else T.c.faint)
                 }
                 Text("$page / ${a.pages}", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 4.dp))
                 Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = page < a.pages) { turn(1) }, contentAlignment = Alignment.Center) {
-                    Icon(Ic.Forward, "下一页", Modifier.size(12.dp), tint = if (page < a.pages) T.c.text else T.c.faint)
+                    Icon(Ic.Forward, "Next", Modifier.size(12.dp), tint = if (page < a.pages) T.c.text else T.c.faint)
                 }
             }
             Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = bmp != null) {
-                bmp?.let { b -> nav.go("mark", MarkArgs(b, "《${a.path.substringAfterLast('/')}》第 $page 页", app.store.lastSessionId, source = a.path)) }
-            }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "标记这一页", Modifier.size(11.dp), tint = T.c.text) }
+                bmp?.let { b -> nav.go("mark", MarkArgs(b, "${a.path.substringAfterLast('/')}, page $page", app.store.lastSessionId, source = a.path)) }
+            }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "Mark this page", Modifier.size(11.dp), tint = T.c.text) }
         }
     }
 }

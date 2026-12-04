@@ -91,8 +91,8 @@ fun isExplainerFile(p: String): Boolean = p.endsWith(".explainer.json", ignoreCa
  */
 suspend fun loadExplainer(app: App, path: String, fresh: Boolean = false): ExplainerDoc {
     if (!fresh) ScreenCache.get<ExplainerDoc>("explainer:$path")?.let { return it }
-    val r = app.api.get("/watch/explainer", mapOf("path" to path)).obj ?: throw IllegalStateException("读不到这个讲解")
-    val manifest = r["manifest"].obj ?: throw IllegalStateException("讲解文件格式不对")
+    val r = app.api.get("/watch/explainer", mapOf("path" to path)).obj ?: throw IllegalStateException("Cannot read this explainer")
+    val manifest = r["manifest"].obj ?: throw IllegalStateException("This explainer's format is wrong")
     val frames = r["frames"].obj.orEmpty().mapValues { (it.value as? JsonPrimitive)?.content ?: "" }
     val doc = parseExplainer(manifest, parentOf(path), frames, r["version"].text)
     ScreenCache.put("explainer:$path", doc)
@@ -114,7 +114,7 @@ fun parseExplainer(o: JsonObject, dir: String, frames: Map<String, String> = emp
         ExplainerVariant((v["values"] as? JsonObject).orEmpty().mapValues { (it.value as? JsonPrimitive)?.content ?: "" }, steps(v["steps"] as? JsonArray))
     }?.filter { it.steps.isNotEmpty() }
         ?: listOf(ExplainerVariant(emptyMap(), steps(o["steps"] as? JsonArray))) // a single sequence without switches
-    if (variants.isEmpty() || variants.all { it.steps.isEmpty() }) throw IllegalStateException("这个讲解没有画面")
+    if (variants.isEmpty() || variants.all { it.steps.isEmpty() }) throw IllegalStateException("This explainer has no pictures")
     return ExplainerDoc(o["title"].text, o["badge"].text, controls.filter { it.options.size > 1 }, variants, version)
 }
 
@@ -194,12 +194,12 @@ fun ExplainerCard(path: String, alt: String, modifier: Modifier = Modifier) {
         ) {
             if (bmp != null) Image(bmp, alt.ifEmpty { d.title }, Modifier.fillMaxSize().then(if (fv.current) Modifier else Modifier.alpha(0.35f)), contentScale = ContentScale.Fit)
             when {
-                fv.failed -> Text("画面没加载出来 · 点按重试", style = T.t.tiny, color = T.c.muted, modifier = Modifier.clip(CircleShape).clickable { fv.retry() }.padding(horizontal = 8.dp, vertical = 4.dp))
+                fv.failed -> Text("The picture did not load · tap to try again", style = T.t.tiny, color = T.c.muted, modifier = Modifier.clip(CircleShape).clickable { fv.retry() }.padding(horizontal = 8.dp, vertical = 4.dp))
                 !fv.current -> Dots()
             }
             // A quiet sign that the frame opens full screen (to zoom into the numbers).
             Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).size(18.dp).clip(CircleShape).background(Color(0xB0151518)), contentAlignment = Alignment.Center) {
-                Icon(Ic.Expand, "全屏", Modifier.size(10.dp), tint = T.c.muted)
+                Icon(Ic.Expand, "Full screen", Modifier.size(10.dp), tint = T.c.muted)
             }
         }
         for (c in d.controls) ExplainerSwitch(c, place.values[c.id] ?: v.values[c.id] ?: c.options.first().first, Modifier.padding(top = 6.dp)) {
@@ -267,14 +267,14 @@ private fun ExplainerSwitch(c: ExplainerControl, selected: String, modifier: Mod
 @Composable
 private fun Stepper(step: Int, count: Int, modifier: Modifier = Modifier, onStep: (Int) -> Unit) {
     Row(modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
-        StepArrow(Ic.Back, "上一步", step > 0) { onStep(step - 1) }
+        StepArrow(Ic.Back, "Back", step > 0) { onStep(step - 1) }
         if (count <= 9) Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
             for (i in 0 until count) {
                 val w by animateDpAsState(if (i == step) 14.dp else 5.dp, label = "dot")
                 Box(Modifier.size(width = w, height = 5.dp).clip(CircleShape).background(if (i == step) T.c.accent else T.c.faint).clickable { onStep(i) })
             }
         } else Text("${step + 1} / $count", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 8.dp))
-        StepArrow(Ic.Forward, "下一步", step < count - 1) { onStep(step + 1) }
+        StepArrow(Ic.Forward, "Next", step < count - 1) { onStep(step + 1) }
     }
 }
 
@@ -302,7 +302,7 @@ fun ExplainerScreen(path: String) {
     val app = LocalApp.current
     val nav = LocalNav.current
     val ctx = LocalContext.current
-    Loaded("explainer:$path", "讲解", load = { loadExplainer(app, path, fresh = true) }) { d, reload ->
+    Loaded("explainer:$path", "Explainer", load = { loadExplainer(app, path, fresh = true) }) { d, reload ->
         val place = remember(path) { ExplainerPlace.of(path) }
         val v = place.variant(d)
         val steps = v.steps
@@ -325,11 +325,11 @@ fun ExplainerScreen(path: String) {
                 onLongPress = bmp?.let { b -> { Haptics.click(ctx); quoteImage(app, frame.frame, b, origin = frame.frame) } },
             )
             if (fv.failed) Text(
-                "画面没加载出来 · 点按重试", style = T.t.tiny, color = T.c.muted,
+                "The picture did not load · tap to try again", style = T.t.tiny, color = T.c.muted,
                 modifier = Modifier.align(Alignment.Center).clip(CircleShape).background(Color(0xE6151518)).clickable { fv.retry() }.padding(horizontal = 10.dp, vertical = 5.dp),
             )
             ChromeLock(chrome)
-            ChromeNote(frame.caption.substringBefore('\n').trim().ifEmpty { "第 ${step + 1} 步" }, "${frame.frame}", chrome)
+            ChromeNote(frame.caption.substringBefore('\n').trim().ifEmpty { "Step ${step + 1}" }, "${frame.frame}", chrome)
             if (!zoomed && chrome.shown) {
                 // The step's name at the top; a tap opens the whole caption over the frame (and closes it again).
                 val head = frame.caption.substringBefore('\n').trim()
@@ -350,11 +350,11 @@ fun ExplainerScreen(path: String) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = step > 0) { go(step - 1) }, contentAlignment = Alignment.Center) {
-                        Icon(Ic.Back, "上一步", Modifier.size(12.dp), tint = if (step > 0) T.c.text else T.c.faint)
+                        Icon(Ic.Back, "Back", Modifier.size(12.dp), tint = if (step > 0) T.c.text else T.c.faint)
                     }
                     Text("${step + 1} / ${steps.size}", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 4.dp))
                     Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = step < steps.lastIndex) { go(step + 1) }, contentAlignment = Alignment.Center) {
-                        Icon(Ic.Forward, "下一步", Modifier.size(12.dp), tint = if (step < steps.lastIndex) T.c.text else T.c.faint)
+                        Icon(Ic.Forward, "Next", Modifier.size(12.dp), tint = if (step < steps.lastIndex) T.c.text else T.c.faint)
                     }
                     // Each switch cycles through its options: one tap shows the other variant at the same step.
                     for (c in d.controls) {
@@ -372,9 +372,9 @@ fun ExplainerScreen(path: String) {
                         bmp?.let { b ->
                             // The frame of this step is a file on the PC: the agent can look at it whole.
                             val from = place.variant(d).steps.getOrNull(step)?.frame
-                            nav.go("mark", MarkArgs(b, "《${d.title.ifEmpty { "讲解" }}》第 ${step + 1} 步", app.store.lastSessionId, source = from))
+                            nav.go("mark", MarkArgs(b, "${d.title.ifEmpty { "Explainer" }}, step ${step + 1}", app.store.lastSessionId, source = from))
                         }
-                    }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "标记这一步", Modifier.size(11.dp), tint = T.c.text) }
+                    }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "Mark this step", Modifier.size(11.dp), tint = T.c.text) }
                 }
             }
         }

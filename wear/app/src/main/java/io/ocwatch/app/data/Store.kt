@@ -199,17 +199,17 @@ class Store(val api: Api, val link: Link) {
     fun describe(e: Throwable, label: String = ""): String {
         val base = when (e) {
             is ApiException -> when (e.status) {
-                0 -> "未连接到电脑"
-                401 -> "这块手表还没有在电脑上批准"
-                403 -> if (e.code == "private_address") e.message ?: "这个地址指向电脑本机或内网" else "电脑拒绝了这个连接"
-                502 -> if (e.code == "tailnet_unreachable") "连不上电脑（Tailscale 路径不通）" else "电脑上的 OpenCode 没有响应"
-                else -> e.message ?: "请求失败 (${e.status})"
+                0 -> "Not connected to the PC"
+                401 -> "This watch has not been approved on the PC yet"
+                403 -> if (e.code == "private_address") e.message ?: "That address points at the PC itself or a local network" else "The PC refused the connection"
+                502 -> if (e.code == "tailnet_unreachable") "No way through to the PC (no Tailscale path)" else "OpenCode on the PC is not answering"
+                else -> e.message ?: "Request failed (${e.status})"
             }
-            is java.net.SocketTimeoutException -> "电脑响应超时"
-            is java.io.IOException -> "网络中断"
+            is java.net.SocketTimeoutException -> "The PC took too long"
+            is java.io.IOException -> "Network dropped"
             else -> e.message ?: e.toString()
         }
-        return if (label.isEmpty()) base else "$label：$base"
+        return if (label.isEmpty()) base else "$label: $base"
     }
 
     // ----------------------------------------------------------- connection
@@ -233,7 +233,7 @@ class Store(val api: Api, val link: Link) {
                     val status = api.get("/watch/status")
                     hostName = status["host"].text
                     serverVersion = status.path("opencode", "version").text
-                    if (status["opencode"].obj == null) throw ApiException(502, "opencode_unreachable", "电脑上的 OpenCode 服务没有运行")
+                    if (status["opencode"].obj == null) throw ApiException(502, "opencode_unreachable", "OpenCode is not running on the PC")
                     // Subscribe first, then take the snapshot: anything that happens while the snapshot is read
                     // waits in the stream's buffer and is applied after it, so nothing falls in between.
                     var synced = false
@@ -688,7 +688,7 @@ class Store(val api: Api, val link: Link) {
                         p.status = "completed"; p.done = true; p.ended = System.currentTimeMillis()
                     }
                     "failed" -> {
-                        p.error = d.path("error", "message").text.ifEmpty { d["error"].text.ifEmpty { "失败" } }
+                        p.error = d.path("error", "message").text.ifEmpty { d["error"].text.ifEmpty { "Failed" } }
                         p.content = d["content"].arr
                         p.status = "error"; p.done = true; p.ended = System.currentTimeMillis()
                     }
@@ -715,8 +715,8 @@ class Store(val api: Api, val link: Link) {
             type == "session.model.queue" -> {
                 val t = transcripts[sid] ?: return
                 t.queue = when (d["status"].text) {
-                    "queued", "waiting" -> "排队中"
-                    "prefilling" -> "载入上下文"
+                    "queued", "waiting" -> "Queued"
+                    "prefilling" -> "Loading context"
                     else -> ""
                 }
             }
@@ -797,7 +797,7 @@ class Store(val api: Api, val link: Link) {
     suspend fun createSession(directory: String?): String {
         val body = if (directory.isNullOrEmpty()) jsonOf("metadata" to mapOf("client" to "watch"))
         else jsonOf("location" to mapOf("directory" to directory), "metadata" to mapOf("client" to "watch"))
-        val j = api.post("/api/session", body)["data"].obj ?: throw ApiException(500, "", "创建会话失败")
+        val j = api.post("/api/session", body)["data"].obj ?: throw ApiException(500, "", "Could not start a session")
         if (session(j["id"].text) == null) place(j)
         return j["id"].text
     }
