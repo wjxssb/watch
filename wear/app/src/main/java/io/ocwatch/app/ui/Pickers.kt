@@ -94,7 +94,7 @@ fun ModelsScreen(target: Any?) {
     val draft = target as? Draft
     val current = sid?.let { store.session(it) }
     var filter by remember { mutableStateOf("") }
-    val search = rememberTextInput(empty = true) { filter = it }
+    val search = rememberTextInput(empty = true, live = true) { filter = it }
     // The conversation's own folder (asked of the PC when it is not among the recent ones), else the draft's.
     Loaded("models$sid:${draft?.sessionId}:${draft?.directory}", "Model", load = { store.api.data("/api/model", store.api.loc(pickerDir(store, sid ?: draft?.sessionId, draft))).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
         fun pick(m: JsonObject, variant: String) {
@@ -188,7 +188,7 @@ fun CommandsScreen(draft: Draft) {
     val store = LocalApp.current.store
     val nav = LocalNav.current
     var filter by remember { mutableStateOf("") }
-    val search = rememberTextInput(empty = true) { filter = it }
+    val search = rememberTextInput(empty = true, live = true) { filter = it }
     // The conversation's own workspace (asked of the PC if need be; an error rather than another project's commands).
     Loaded("commands:${draft.sessionId}:${draft.directory}", "Commands", load = {
         val loc = store.api.loc(pickerDir(store, draft.sessionId, draft))
@@ -232,7 +232,7 @@ fun AttachScreen(draft: Draft) {
     var agents by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var base by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
-    val search = rememberTextInput(empty = true) { query = it }
+    val search = rememberTextInput(empty = true, live = true) { query = it }
     // The conversation's own folder (an existing conversation), else the new conversation's chosen folder.
     var dir by remember(draft) { mutableStateOf(draft.sessionId?.let { sessionDir(it) } ?: draft.directory.ifEmpty { null }) }
     // An existing conversation not among the recent ones: its folder is asked of the PC first, and nothing that
@@ -381,7 +381,7 @@ fun SearchScreen() {
     val store = LocalApp.current.store
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<io.ocwatch.app.data.SessionInfo>?>(null) }
-    val input = rememberTextInput(empty = true) { query = it }
+    val input = rememberTextInput(empty = true, live = true) { query = it }
     LaunchedEffect(Unit) { input("Search sessions", null) }
     LaunchedEffect(query) {
         // Emptied: the screen goes back to asking for a word, with no stale list under it.

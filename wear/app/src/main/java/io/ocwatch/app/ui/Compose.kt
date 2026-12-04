@@ -380,7 +380,7 @@ fun ComposeScreen(args: ComposeArgs) {
     val sending = args.sending
     // The sheet is opened on the whole draft and gives the whole of it back: what comes back IS the message, not
     // something to add to it — adding it turned "hello" into "hello hello world" (Codex on #1).
-    val input = rememberTextInput(empty = true) { text -> d.text = text }
+    val input = rememberTextInput(empty = true, live = true) { text -> d.text = text }
 
     LaunchedEffect(Unit) {
         // A new conversation's folder follows where the wearer is, until the draft holds something (or the folder
