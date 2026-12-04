@@ -14,11 +14,6 @@ type Hands = { sock: Socket; buf: Buffer; waiting: Waiting[]; idle?: ReturnType<
 
 const byKey = new Map<string, Hands>()
 
-/** The pointer actions that must share one connection (a button held from one request to the next). */
-export function holdsHands(body: any): boolean {
-  return body?.op === "pointer" && (body.action === "down" || body.action === "move" || body.action === "up")
-}
-
 function open(key: string, socketPath: string): Hands {
   const sock = connect(socketPath)
   const h: Hands = { sock, buf: Buffer.alloc(0), waiting: [], closed: false, end: () => {} }
@@ -55,16 +50,6 @@ function open(key: string, socketPath: string): Hands {
   return h
 }
 
-/**
- * Whether [device] has a held connection for [card] now: its keys, text and other pointer actions then go on it too,
- * in order with the mouse (the feed refuses input from another connection while this one holds a button, so Escape
- * could not cancel a drag).
- */
-export function hasHands(device: string, card: unknown): boolean {
-  const h = byKey.get(`${device}\u0000${String(card ?? "")}`)
-  return !!h && !h.closed
-}
-
 /** The ops that may go on a held connection (one JSON line back, no bytes after it). */
 export const HANDS_OPS = new Set(["pointer", "key", "text"])
 
@@ -90,32 +75,91 @@ export function handsCall(device: string, request: Record<string, unknown>, time
   })
 }
 
-// ------------------------------------------------------------------ order across the two ways in
-// A watch's input to a window comes over its live socket (live.ts, queued there and put on in order) or, when that
-// socket is not up, as requests (docs.ts). A request for the window waits until what the socket queued for it is done,
-// so nothing overtakes a click the socket took earlier (also after that socket went).
+// ------------------------------------------------------------------ one input line per watch and window
+// A watch's input to a window comes over its live socket (live.ts) or, when that socket is not up, as requests
+// (docs.ts). Both go into one line per watch and window, put on one at a time, each once the one before is done, in
+// the order they came: nothing overtakes a click taken earlier, whichever way it came, across reconnects too. Input
+// taken is done even after the watch left the window; withdrawing the watch's access empties its lines.
+// A button's press or release (what makes a double-click) goes on as far after the last one as it was made, up to
+// INPUT_GAP_MS, counted from when that one was done (the feed may take a while over a press, staging its window: the
+// clicks after it are not squeezed together). Moves, keys and text go on as they come; a move with a newer move right
+// behind it is skipped (answered), so a drag never falls behind.
 
-const lanes = new Map<string, Set<() => Promise<void>>>()
+/** The longest pause kept between two button presses/releases that arrived together (a double-click's are closer). */
+export const INPUT_GAP_MS = 600
 
-/** [drained] resolves once everything queued for [device]'s window [card] is done; returns the way to stop tracking. */
-export function trackLane(device: string, card: string, drained: () => Promise<void>): () => void {
-  const key = `${device}\u0000${card}`
-  let set = lanes.get(key)
-  if (!set) lanes.set(key, (set = new Set()))
-  set.add(drained)
-  return () => {
-    set!.delete(drained)
-    if (set!.size === 0 && lanes.get(key) === set) lanes.delete(key)
+/**
+ * How long a button press/release made at [made] (the watch's clock) waits before going on, the last one having been
+ * made at [lastMade] and done at [lastDone] (here, at [now]): as far after it as it was made, up to INPUT_GAP_MS.
+ */
+export function buttonWait(made: number, lastMade: number, lastDone: number, now: number): number {
+  return Math.max(0, lastDone + Math.min(INPUT_GAP_MS, Math.max(0, made - lastMade)) - now)
+}
+
+type Item = { body: Record<string, unknown>; made: number; answer: (reply: any) => void }
+type Lane = { key: string; device: string; queue: Item[]; pumping: boolean; dead: boolean; lastButtonMade?: number; lastButtonDone: number; waiters: (() => void)[] }
+const lanes = new Map<string, Lane>()
+
+function laneOf(device: string, card: unknown): Lane {
+  const key = `${device}\u0000${String(card ?? "")}`
+  let lane = lanes.get(key)
+  if (!lane) lanes.set(key, (lane = { key, device, queue: [], pumping: false, dead: false, lastButtonDone: 0, waiters: [] }))
+  return lane
+}
+
+/**
+ * Puts [body] (a pointer action, a key, text) for its window in [device]'s line; [answer] gets the feed's reply, or
+ * {ok: false, error} when it could not be done. [made]: when the watch made it (its clock; NaN: not known, not paced).
+ */
+export function laneInput(device: string, body: Record<string, unknown>, made: number, answer: (reply: any) => void, socketPath: string) {
+  const lane = laneOf(device, body.card)
+  lane.queue.push({ body, made, answer })
+  if (!lane.pumping) void pump(lane, socketPath)
+}
+
+/** The same, waiting for its reply (a request). */
+export function laneCall(device: string, body: Record<string, unknown>, socketPath: string): Promise<any> {
+  return new Promise((answer) => laneInput(device, body, NaN, answer, socketPath))
+}
+
+async function pump(lane: Lane, socketPath: string) {
+  lane.pumping = true
+  try {
+    while (lane.queue.length && !lane.dead) {
+      const { body, made, answer } = lane.queue.shift()!
+      const isMove = (b: any) => b?.op === "pointer" && b.action === "move"
+      if (isMove(body) && isMove(lane.queue[0]?.body)) { answer({ ok: true, skipped: true }); continue }
+      const button = body.op === "pointer" && (body.action === "down" || body.action === "up" || body.action === "click")
+      if (button && Number.isFinite(made) && lane.lastButtonMade !== undefined) {
+        const wait = buttonWait(made, lane.lastButtonMade, lane.lastButtonDone, Date.now())
+        if (wait > 0) await Bun.sleep(wait)
+      }
+      if (lane.dead) { answer({ ok: false, error: "device_gone" }); break }
+      try {
+        answer(await handsCall(lane.device, body, 20_000, socketPath))
+      } catch (err) {
+        answer({ ok: false, error: String((err as Error)?.message ?? err) })
+      }
+      if (button && Number.isFinite(made)) { lane.lastButtonMade = made; lane.lastButtonDone = Date.now() }
+    }
+  } finally {
+    lane.pumping = false
+    if (lane.dead) for (const item of lane.queue.splice(0)) item.answer({ ok: false, error: "device_gone" })
+    if (!lane.queue.length) {
+      for (const r of lane.waiters.splice(0)) r()
+      // An idle line is forgotten (its pacing too: the next click starts afresh).
+      if (lanes.get(lane.key) === lane) lanes.delete(lane.key)
+    }
   }
 }
 
-/** Waits until the input queued for [device]'s window [card] is done (false: still not after [timeoutMs]). */
+/** Waits until the input in [device]'s line for window [card] is done (false: still not after [timeoutMs]). */
 export async function laneDrained(device: string, card: unknown, timeoutMs: number): Promise<boolean> {
-  const set = lanes.get(`${device}\u0000${String(card ?? "")}`)
-  if (!set?.size) return true
+  const lane = lanes.get(`${device}\u0000${String(card ?? "")}`)
+  if (!lane || (!lane.pumping && !lane.queue.length)) return true
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<false>((r) => (timer = setTimeout(() => r(false), timeoutMs)))
-  const done = Promise.all([...set].map((d) => d())).then(() => true as const)
+  const done = new Promise<true>((r) => lane.waiters.push(() => r(true)))
   try {
     return await Promise.race([done, late])
   } finally {
@@ -125,5 +169,11 @@ export async function laneDrained(device: string, card: unknown, timeoutMs: numb
 
 /** Closes every held connection of [device] (its access withdrawn): what they held is let go of. */
 export function dropHands(device: string) {
+  // Its lines first (nothing queued goes on, nor anything still waiting to), then its connections.
+  for (const [key, lane] of lanes) if (key.startsWith(`${device}\u0000`)) {
+    lane.dead = true
+    if (!lane.pumping) for (const item of lane.queue.splice(0)) item.answer({ ok: false, error: "device_gone" })
+    lanes.delete(key)
+  }
   for (const [key, h] of byKey) if (key.startsWith(`${device}\u0000`)) h.end(new Error("device_gone"))
 }

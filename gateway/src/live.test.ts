@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { OggPackets, RtpFrames, buttonWait, isKey } from "./live"
+import { OggPackets, RtpFrames, isKey } from "./live"
+import { buttonWait } from "./hands"
 
 async function ffmpeg(args: string[]): Promise<Uint8Array> {
   const p = Bun.spawn(["ffmpeg", "-hide_banner", "-loglevel", "error", ...args], { stdout: "pipe", stderr: "pipe" })
