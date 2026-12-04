@@ -10,7 +10,7 @@ import kotlin.math.min
 
 /**
  * The PC's whole desktop on the round screen, operated from the watch. The view is zoomed and moved on the watch
- * itself (no round trip): Ctrl + wheel or the bezel zooms around the pointer, Ctrl + drag or two fingers move it, a
+ * itself (no round trip): the bezel zooms around the dial's middle, two fingers move it, a
  * pinch zooms around the fingers. The pointer is the watch's own, in desktop coordinates, sent as absolute positions,
  * so the watch always knows where it is (the zoom follows it): a paired mouse moves it, a finger puts it where it
  * touches (tap = click, long press = right click, drag = drag).
@@ -27,6 +27,8 @@ class Desktop(private val conn: NvConnection, private val streamW: Int, private 
     /** Counts every move of the pointer or the view (and every button change): what draws the pointer ring reads it,
      *  so the ring follows without the screen around it being composed again. */
     val moves = androidx.compose.runtime.mutableIntStateOf(0)
+    /** A mouse has been used on this stream (the pointer ring shows from then on, whatever the device list says). */
+    val mouseSeen = androidx.compose.runtime.mutableStateOf(false)
     /** A mouse button (or a finger's press) is held on the PC now. */
     val held: Boolean get() = mouseButtons != 0 || pressed
     /** Where the pointer is on the dial now (screen pixels). */
@@ -54,7 +56,8 @@ class Desktop(private val conn: NvConnection, private val streamW: Int, private 
         clamp(); changed()
     }
 
-    fun zoomAtPointer(factor: Float) = zoomAt(factor, screenX(u), screenY(v))
+    /** The watch's own zoom (the bezel): around the middle of the dial, whatever the mouse is doing. */
+    fun zoomAtCentre(factor: Float) = zoomAt(factor, cx, cy)
 
     fun pan(dx: Float, dy: Float) { tx += dx; ty += dy; clamp(); changed() }
 
@@ -75,17 +78,6 @@ class Desktop(private val conn: NvConnection, private val streamW: Int, private 
     fun pointTo(x: Float, y: Float) {
         u = toU(x).coerceIn(0f, 1f); v = toV(y).coerceIn(0f, 1f)
         sendPointer()
-    }
-
-    /** A mouse's relative move, in screen pixels: the pointer moves as far on the dial whatever the zoom. */
-    fun moveBy(dx: Float, dy: Float) {
-        u = (u + dx / (baseW * zoom)).coerceIn(0f, 1f); v = (v + dy / (baseH * zoom)).coerceIn(0f, 1f)
-        sendPointer()
-        // The pointer stays in view: the picture follows it when it reaches the dial's edge.
-        val r = min(cx, cy) * 0.82f
-        val sx = screenX(u) - cx; val sy = screenY(v) - cy
-        val d = hypot(sx, sy)
-        if (zoom > 1f && d > r) pan(-sx * (1 - r / d), -sy * (1 - r / d))
     }
 
     fun button(b: Byte, down: Boolean) { if (down) conn.sendMouseButtonDown(b) else conn.sendMouseButtonUp(b) }
@@ -146,34 +138,39 @@ class Desktop(private val conn: NvConnection, private val streamW: Int, private 
 
     // ---- a paired mouse ---------------------------------------------------------------------------------------------
     private var mouseButtons = 0
-    private var panning = false
 
-    /** A captured mouse: moves the pointer; with Ctrl held, a drag moves the view and the wheel zooms at the pointer. */
-    fun mouse(e: MotionEvent, ctrl: Boolean): Boolean {
-        val dx = e.getAxisValue(MotionEvent.AXIS_RELATIVE_X); val dy = e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
-        val b = e.buttonState
+    /**
+     * A captured mouse, as at the PC: it moves the pointer, its buttons and its wheel are the PC's, Ctrl + wheel and
+     * Ctrl + drag included (a page zooms, a selection grows on the PC; never the view here, 2026-12-04, the user:
+     * the two were confused). The view is zoomed and moved by the watch's own ways only: the bezel, two fingers.
+     */
+    fun mouse(e: MotionEvent): Boolean {
+        mouseSeen.value = true
         if (e.actionMasked == MotionEvent.ACTION_SCROLL) {
             val w = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
-            if (ctrl) { if (w != 0f) zoomAtPointer(if (w > 0) 1.25f else 0.8f) }
-            else {
-                if (w != 0f) conn.sendMouseHighResScroll((w * 120).toInt().toShort())
-                val h = e.getAxisValue(MotionEvent.AXIS_HSCROLL)
-                if (h != 0f) conn.sendMouseHighResHScroll((h * 120).toInt().toShort())
-            }
+            if (w != 0f) conn.sendMouseHighResScroll((w * 120).toInt().toShort())
+            val h = e.getAxisValue(MotionEvent.AXIS_HSCROLL)
+            if (h != 0f) conn.sendMouseHighResHScroll((h * 120).toInt().toShort())
             return true
         }
-        val left = b and MotionEvent.BUTTON_PRIMARY != 0
-        if (ctrl && left && mouseButtons and MotionEvent.BUTTON_PRIMARY == 0) panning = true
-        if (panning) {
-            // The left button of a Ctrl-drag moves the view: it never reaches the PC. Other buttons still do.
-            if (dx != 0f || dy != 0f) pan(dx, dy)
-            if (!left) panning = false
-            forwardButtons(b and MotionEvent.BUTTON_PRIMARY.inv() or (mouseButtons and MotionEvent.BUTTON_PRIMARY))
-            return true
-        }
-        if (dx != 0f || dy != 0f) moveBy(dx, dy)
-        forwardButtons(b)
+        val dx = e.getAxisValue(MotionEvent.AXIS_RELATIVE_X); val dy = e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
+        if (dx != 0f || dy != 0f) mouseMove(dx, dy)
+        forwardButtons(e.buttonState)
         return true
+    }
+
+    /**
+     * A mouse's own move (device counts), in the PC's terms: as far across the desktop as on a 1920-wide screen at the
+     * PC, whatever the zoom here, with a gentle acceleration as a desktop gives (slow = pixel-exact, a flick crosses
+     * the screen). The view here never moves with it (the user, 2026-12-04: zoom and pan are the watch's touch, the
+     * mouse is only the PC's): zoomed in, the pointer may leave the part in view, as it would leave a magnifier.
+     */
+    private fun mouseMove(dx: Float, dy: Float) {
+        val speed = hypot(dx, dy)
+        val gain = 1f + ((speed - ACCEL_FROM) * ACCEL).coerceIn(0f, ACCEL_MAX)
+        val refH = REF_W * streamH / streamW
+        u = (u + dx * gain / REF_W).coerceIn(0f, 1f); v = (v + dy * gain / refH).coerceIn(0f, 1f)
+        sendPointer()
     }
 
     /** Button changes to the PC, at the watch's pointer (put there first, the first time). */
@@ -200,6 +197,12 @@ class Desktop(private val conn: NvConnection, private val streamW: Int, private 
 
     companion object {
         private const val SLOP = 12f
+        /** The desktop width a mouse count is measured against (a PC's usual screen). */
+        private const val REF_W = 1920f
+        /** Acceleration: counts per event below which a move is 1:1, the gain per count above, and its cap (+). */
+        private const val ACCEL_FROM = 3f
+        private const val ACCEL = 0.07f
+        private const val ACCEL_MAX = 1.3f
         private val MOUSE = listOf(
             MotionEvent.BUTTON_PRIMARY to MouseButtonPacket.BUTTON_LEFT,
             MotionEvent.BUTTON_SECONDARY to MouseButtonPacket.BUTTON_RIGHT,

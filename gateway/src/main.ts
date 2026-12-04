@@ -18,6 +18,7 @@ import { stat } from "node:fs/promises"
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto"
 import type { Server, ServerWebSocket } from "bun"
 import { handleDocs } from "./docs"
+import { dropHands } from "./hands"
 import { liveSocket, liveCount, type LiveData } from "./live"
 import { gameRoute } from "./game"
 import { animatedThumbnail, convert } from "./thumb"
@@ -618,6 +619,7 @@ function trackLive(deviceId: string, close: () => void): () => void {
   }
 }
 function closeDeviceConnections(deviceId: string) {
+  dropHands(deviceId) // a mouse button it held on a window is let go of
   const set = liveByDevice.get(deviceId)
   liveByDevice.delete(deviceId)
   for (const close of set ?? []) {
@@ -1387,7 +1389,7 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     const res = await handleDocs(req, url, () => {
       const u = getUpstream()
       return { port: u.port, auth: upstreamAuth(u) }
-    })
+    }, device.id)
     if (res) return res
   }
 

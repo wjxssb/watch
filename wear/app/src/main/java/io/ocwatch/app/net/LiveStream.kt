@@ -60,6 +60,42 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     var audioError by mutableStateOf<String?>(null); private set
     var gone by mutableStateOf(false); private set
     var connected by mutableStateOf(false); private set
+    /** The newest input the window refused over this socket ("" none yet) and a count that changes with each. */
+    var inputRefused by mutableStateOf(""); private set
+    var inputRefusals by mutableStateOf(0); private set
+    @Volatile private var inputN = 0L
+    /** The newest input answered (they are answered in order). */
+    @Volatile private var inputDone = 0L
+
+    /**
+     * Input to the window (a pointer action, a key, text) over this socket: in order, at once, never waiting for an
+     * answer (the PC then gets clicks as far apart as they were made). False when the socket is not up: then the
+     * caller sends it the other way (a request of its own).
+     */
+    fun input(body: JsonObject, madeAt: Long): Boolean {
+        val w = ws ?: return false
+        if (!connected || closed) return false
+        val n = inputN + 1
+        val sent = w.send(JsonObject(mapOf("input" to JsonObject(body + mapOf("n" to kotlinx.serialization.json.JsonPrimitive(n), "t" to kotlinx.serialization.json.JsonPrimitive(madeAt))))).toString())
+        if (sent) inputN = n
+        return sent
+    }
+
+    /**
+     * Waits until every input sent over the socket has been answered, or the socket went: what goes another way
+     * afterwards (a page's back, reload) never overtakes a click still being done. The gateway answers each input
+     * within 20 s of starting it. False: still not done after [timeoutMs] (a long line of slow inputs); what was to
+     * follow must then not go, or it would overtake them.
+     */
+    suspend fun inputSettled(timeoutMs: Long = 60_000): Boolean {
+        val until = SystemClock.uptimeMillis() + timeoutMs
+        while (inputDone < inputN && connected && !closed) {
+            if (SystemClock.uptimeMillis() >= until) return false
+            kotlinx.coroutines.delay(10)
+        }
+        return true
+    }
+
     /** The PC's quality step for this link (0: full; higher: it had to send less to keep up), from the picture's description. */
     var step by mutableStateOf(0); private set
     /** When sound last played (uptime ms): something is playing, keep the screen on. */
@@ -281,6 +317,8 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                 if (closed || !alive) return@post
                 // The count of failures goes back to zero only once a picture came through again (below): a connection
                 // that opens and fails again and again still ends in still pictures.
+                // Inputs are numbered and answered per connection: a new one starts with nothing outstanding.
+                inputN = 0L; inputDone = 0L
                 connected = true; everOpen = true
                 if (!dark && hasSurface) videoRequest?.let { webSocket.send(it) }
                 if (audioOn) webSocket.send("""{"audio":true}""")
@@ -335,6 +373,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             if (!alive) return@post
             alive = false
             current = null; ws = null; connected = false; described = false; window = 0L
+            inputDone = inputN   // its unanswered inputs are never awaited (they are the gateway's to finish)
             // Ended on purpose by the PC (the window closed, another screen took over, the watch was unpaired): not
             // again. Anything else, a plain close included, is an interruption (the watch's own closes never get here:
             // their listener is no longer alive).
@@ -346,6 +385,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             if (!alive) return@post
             alive = false
             current = null; ws = null; connected = false; described = false; window = 0L
+            inputDone = inputN   // its unanswered inputs are never awaited (they are the gateway's to finish)
             // An old gateway has no live windows: still pictures, as before.
             if (response?.code == 404 || response?.code == 400) { videoError = "The PC cannot send a live picture"; return@post }
             scheduleReconnect()
@@ -361,6 +401,10 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
             }
             "error" -> if (m["what"].text == "audio") audioError = m["error"].text.ifEmpty { "No sound" } else videoTrouble(m["error"].text.ifEmpty { "The live picture failed" })
             "gone" -> { gone = true; close() }
+            "input" -> {
+                inputDone = maxOf(inputDone, m["n"].long)
+                if (m["error"] != null) { inputRefused = m["error"].text.ifEmpty { "The window did not take it" }; inputRefusals++ }
+            }
         }
     }
 

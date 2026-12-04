@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { OggPackets, RtpFrames, isKey } from "./live"
+import { buttonWait } from "./hands"
 
 async function ffmpeg(args: string[]): Promise<Uint8Array> {
   const p = Bun.spawn(["ffmpeg", "-hide_banner", "-loglevel", "error", ...args], { stdout: "pipe", stderr: "pipe" })
@@ -68,4 +69,17 @@ test("Ogg Opus pages give the header, the tags, then sound packets", async () =>
   // One second of 20 ms frames.
   expect(packets.length - 2).toBeGreaterThanOrEqual(49)
   expect(packets.length - 2).toBeLessThanOrEqual(51)
+})
+
+test("button presses that arrive bunched keep the spacing they were made with (a double-click stays one)", () => {
+  // Made 80 ms apart, the last one done just now: this one waits the 80 ms.
+  expect(buttonWait(1080, 1000, 5000, 5000)).toBe(80)
+  // The feed took a while over the last one (done 300 ms after it arrived): still 80 ms after it was done.
+  expect(buttonWait(1080, 1000, 5300, 5300)).toBe(80)
+  // Arriving later than its spacing: at once.
+  expect(buttonWait(1080, 1000, 5000, 5200)).toBe(0)
+  // A long pause between them is not kept beyond 0.6 s (nothing hangs on it).
+  expect(buttonWait(9000, 1000, 5000, 5000)).toBe(600)
+  // A clock that went backwards: no wait.
+  expect(buttonWait(900, 1000, 5000, 5000)).toBe(0)
 })

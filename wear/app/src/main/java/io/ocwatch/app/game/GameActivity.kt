@@ -142,7 +142,6 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
     private var deviceListener: InputManager.InputDeviceListener? = null
     /** The whole desktop (zoom, pan, pointer on the watch) rather than a game (controller, picture fitted). */
     private var desktop: Desktop? = null
-    private var ctrlHeld = false
     @Volatile private var imeUp = false          // the system keyboard is up now (window insets)
     @Volatile private var imeClosedAt = 0L       // when it last went down
     private var typing by mutableStateOf(false)  // the text field (and the system keyboard) is open over the stream
@@ -208,7 +207,7 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
         surface = SurfaceView(this).apply {
             holder.addCallback(this@GameActivity)
             // A mouse paired with the watch is held by the stream (relative moves, like a game expects).
-            setOnCapturedPointerListener { _, e -> desktop?.mouse(e, ctrlHeld) ?: pads.captured(e) }
+            setOnCapturedPointerListener { _, e -> desktop?.mouse(e) ?: pads.captured(e) }
             isFocusable = true
             isFocusableInTouchMode = true
         }
@@ -439,8 +438,8 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
             // A keyboard or a mouse with the watch: the pointer's place, one small ring of the same size at any zoom
             // (the PC's own arrow shrinks with the picture). Locked or not: it is the pointer, not a tool.
-            val deskInput by io.ocwatch.app.ui.rememberDeskInput()
-            if (deskInput && !starting) io.ocwatch.app.ui.PointerRing({ dk.moves.intValue; dk.pointerOnScreen() }, { dk.moves.intValue; dk.held })
+            val deskInput by io.ocwatch.app.ui.rememberDeskInput(onRemoved = { dk.mouseSeen.value = false })
+            if ((deskInput || dk.mouseSeen.value) && !starting) io.ocwatch.app.ui.PointerRing({ dk.moves.intValue; dk.pointerOnScreen() }, { dk.moves.intValue; dk.held })
             // Unlocked: the chosen numbers, one thin green line at the top (out of the picture's way), and under it what
             // the PC or the stream has to say, small. Locked: none of it, the picture is all picture.
             // The signal dots lead, at the very top (narrow there, but they are small; the bottom capsule is full).
@@ -637,24 +636,23 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
     // ---- input: everything from a paired device goes to the PC; the watch's own buttons and touch stay here --------
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // Ctrl is the PC's too (Ctrl+C), and also turns the mouse into the view's zoom and pan on the desktop.
-        if (event.keyCode == KeyEvent.KEYCODE_CTRL_LEFT || event.keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) ctrlHeld = event.action == KeyEvent.ACTION_DOWN
+        // Every key is the PC's, as at its own keyboard (Ctrl too: Ctrl + wheel zooms there, never the view here).
         return (started && pads.key(event)) || super.dispatchKeyEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         val dk = desktop
         if (started && dk != null) {
-            // The bezel or crown zooms the desktop around the pointer.
+            // The bezel or crown zooms the picture around the dial's middle (the watch's own way; the mouse never zooms).
             if (ev.isFromSource(android.view.InputDevice.SOURCE_ROTARY_ENCODER) && ev.actionMasked == MotionEvent.ACTION_SCROLL) {
                 val r = -ev.getAxisValue(MotionEvent.AXIS_SCROLL)
-                if (r != 0f) dk.zoomAtPointer(if (r > 0) 1.15f else 1 / 1.15f)
+                if (r != 0f) dk.zoomAtCentre(if (r > 0) 1.15f else 1 / 1.15f)
                 return true
             }
             // A mouse the stream does not hold (capture refused): its wheel, and its pointer where it hovers.
             if (ev.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) {
-                if (ev.actionMasked == MotionEvent.ACTION_SCROLL) return dk.mouse(ev, ctrlHeld)
-                if (ev.actionMasked == MotionEvent.ACTION_HOVER_MOVE) { dk.pointTo(ev.x, ev.y); return true }
+                if (ev.actionMasked == MotionEvent.ACTION_SCROLL) return dk.mouse(ev)
+                if (ev.actionMasked == MotionEvent.ACTION_HOVER_MOVE) { dk.mouseSeen.value = true; dk.pointTo(ev.x, ev.y); return true }
             }
         }
         return (started && pads.motion(ev)) || super.dispatchGenericMotionEvent(ev)
