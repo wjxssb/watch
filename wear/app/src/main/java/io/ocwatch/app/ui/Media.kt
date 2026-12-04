@@ -327,6 +327,19 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
         }
         onDispose { runCatching { player.release() } }
     }
+    // Leaving the app (Home, the watch face) stops the picture and the sound: the screen going away does not
+    // take the composition with it, so it used to play on in the background and come back further along
+    // (Codex on #1). What was playing is not resumed by itself: the wearer presses play.
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(owner, ready) {
+        val watch = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && ready) {
+                runCatching { if (player.isPlaying) { player.pause(); playing = false } }
+            }
+        }
+        owner.lifecycle.addObserver(watch)
+        onDispose { owner.lifecycle.removeObserver(watch) }
+    }
     // A film holds the screen on while it runs; sound alone does not need the dial lit. Held by name, so the
     // conversation's own hold letting go does not put the film out (Codex on #1, round 5).
     DisposableEffect(playing && video) {
