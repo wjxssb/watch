@@ -1,6 +1,7 @@
 package io.ocwatch.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -72,6 +73,8 @@ class Chrome(shown: Boolean) {
 }
 
 private const val PEEK_MS = 2600L
+/** What goes out of the lock's place takes this long; what comes in waits for it. */
+internal const val LOCK_SWAP_MS = 140
 
 /** The screen's chrome, starting with the tools [shown] or not; the lock fades [PEEK_MS] after the last touch. */
 @Composable
@@ -126,7 +129,9 @@ fun BoxScope.ChromeLock(c: Chrome, modifier: Modifier = Modifier, whenShown: Boo
     AnimatedVisibility(
         // [whenShown] false: the screen's own tool bar carries the lock while the tools are out.
         if (c.shown) whenShown else c.peek, modifier.align(Alignment.TopCenter).padding(top = 10.dp),
-        enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 0.8f),
+        // A screen's own tool bar may stand where the lock does: the lock comes once that has gone (and goes as fast).
+        enter = fadeIn(tween(180, delayMillis = LOCK_SWAP_MS)) + scaleIn(tween(180, delayMillis = LOCK_SWAP_MS), initialScale = 0.8f),
+        exit = fadeOut(tween(LOCK_SWAP_MS)) + scaleOut(tween(LOCK_SWAP_MS), targetScale = 0.8f),
     ) {
         Box(
             Modifier.size(22.dp).clip(CircleShape).background(if (c.shown) Color(0xE62E2E35) else T.c.accent)

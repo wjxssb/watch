@@ -460,13 +460,15 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
                 }
             }
             // Locked: only the lock, for a moment after a touch.
+            // (The lock and the tool capsule share the bottom: the one coming waits for the one going, never both at once.)
             AnimatedVisibility(!chrome.shown && chrome.peek && !starting, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
-                enter = fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.8f), exit = fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.8f)) {
+                enter = fadeIn(tween(180, delayMillis = SWAP_MS)) + androidx.compose.animation.scaleIn(tween(180, delayMillis = SWAP_MS), initialScale = 0.8f),
+                exit = fadeOut(tween(SWAP_MS)) + androidx.compose.animation.scaleOut(tween(SWAP_MS), targetScale = 0.8f)) {
                 Box(Modifier.size(26.dp).clip(CircleShape).background(ACCENT).clickable(onClickLabel = "Show tools") { io.ocwatch.app.ui.Haptics.click(this@GameActivity); chrome.toggle() },
                     contentAlignment = Alignment.Center) { Icon(Ic.Lock, null, Modifier.size(13.dp), tint = ON_ACCENT) }
             }
             // Unlocked: one slim capsule at the bottom edge: lock · ⋯ · keyboard · back to the whole view · the way out.
-            AnimatedVisibility(chrome.shown && !starting, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(chrome.shown && !starting, Modifier.align(Alignment.BottomCenter), enter = fadeIn(tween(180, delayMillis = SWAP_MS)), exit = fadeOut(tween(SWAP_MS))) {
                 Row(Modifier.padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     Tool(Ic.Unlock, "Lock") { chrome.toggle() }
@@ -861,5 +863,7 @@ private fun glRenderer(ctx: Context): String {
 }
 
 private val NV_GREEN = Color(0xFF76B900)
+/** How long the lock or the tool capsule takes to go before the other comes in their shared place. */
+private const val SWAP_MS = 140
 private val ACCENT = Color(0xFFFAB283)
 private val ON_ACCENT = Color(0xFF2A1607)
