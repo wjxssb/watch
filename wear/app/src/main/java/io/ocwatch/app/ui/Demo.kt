@@ -77,7 +77,6 @@ private fun DemoSignal(arg: String) {
                 .background(androidx.compose.ui.graphics.Color(0xF0151518)).padding(horizontal = 3.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            androidx.compose.foundation.layout.Box(Modifier.padding(4.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { SignalDots(lvl) }
             for (ic in listOf(Ic.Unlock, Ic.More, Ic.Keyboard, Ic.Back)) androidx.compose.foundation.layout.Box(Modifier.padding(6.dp)) {
                 androidx.wear.compose.material3.Icon(ic, null, Modifier.size(14.dp), tint = androidx.compose.ui.graphics.Color(0xFFEDE7E0))
             }

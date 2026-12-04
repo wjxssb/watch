@@ -443,9 +443,13 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             if (deskInput && !starting) io.ocwatch.app.ui.PointerRing({ dk.moves.intValue; dk.pointerOnScreen() }, { dk.moves.intValue; dk.held })
             // Unlocked: the chosen numbers, one thin green line at the top (out of the picture's way), and under it what
             // the PC or the stream has to say, small. Locked: none of it, the picture is all picture.
-            AnimatedVisibility(chrome.shown && !starting, Modifier.align(Alignment.TopCenter).padding(top = 16.dp), enter = fadeIn(), exit = fadeOut()) {
+            // The signal dots lead, at the very top (narrow there, but they are small; the bottom capsule is full).
+            AnimatedVisibility(chrome.shown && !starting, Modifier.align(Alignment.TopCenter).padding(top = 9.dp), enter = fadeIn(), exit = fadeOut()) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (shown.isNotEmpty()) StatsLine()
+                    Box(Modifier.clip(CircleShape).background(Color(0xB3151518)).padding(horizontal = 6.dp, vertical = 3.dp)) {
+                        io.ocwatch.app.ui.SignalDots(io.ocwatch.app.ui.rememberSteadyLevel(linkLevel(perf, poor)))
+                    }
+                    if (shown.isNotEmpty()) StatsLine(Modifier.padding(top = 2.dp))
                     val note = when {
                         status.isNotEmpty() -> status
                         pcUnsure -> "PC not answering · game state unknown"
@@ -465,9 +469,6 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
             AnimatedVisibility(chrome.shown && !starting, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
                 Row(Modifier.padding(bottom = 8.dp).height(30.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    // How well the stream comes through: four dots (tap: the numbers behind them, in ⋯).
-                    Box(Modifier.size(width = 26.dp, height = 26.dp).clip(CircleShape).clickable(onClickLabel = "Stream numbers") { io.ocwatch.app.ui.Haptics.tick(this@GameActivity); menuOpen = true },
-                        contentAlignment = Alignment.Center) { io.ocwatch.app.ui.SignalDots(io.ocwatch.app.ui.rememberSteadyLevel(linkLevel(perf, poor))) }
                     Tool(Ic.Unlock, "Lock") { chrome.toggle() }
                     Tool(Ic.More, "More") { menuOpen = true }
                     Tool(Ic.Keyboard, "Keyboard") { typing = true }
@@ -507,12 +508,12 @@ class GameActivity : ComponentActivity(), NvConnectionListener, PerfOverlayListe
 
     /** The chosen numbers in one line, as a game overlay shows them: green, small, nothing else. */
     @Composable
-    private fun StatsLine() {
+    private fun StatsLine(modifier: Modifier = Modifier) {
         val p = perf
         val parts = METRICS.filter { it.key in shown }.map { m -> if (p == null) "–" else m.value(p) }
         Text(parts.joinToString("  "), maxLines = 1, style = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = NV_GREEN,
             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-            shadow = androidx.compose.ui.graphics.Shadow(Color.Black, blurRadius = 4f)))
+            shadow = androidx.compose.ui.graphics.Shadow(Color.Black, blurRadius = 4f)), modifier = modifier)
     }
 
     /**
