@@ -202,6 +202,15 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     /** The region last asked for (it shows once its first frame is decoded). */
     fun requestedRegion(): Region? = requested
 
+    /**
+     * Which part of the window a frame on the surface shows, by the frame's own time (SurfaceTexture.getTimestamp,
+     * nanoseconds): the view places each frame where its part belongs in the very draw that shows it. Placing it by
+     * [shown] instead (a state the main thread learns a frame or more later) drew the new part where the old one had
+     * been: after every drag the picture jumped and left the last place behind (2026-12-04, the user).
+     */
+    fun regionOfFrame(timestampNs: Long): Region? = placements.floorEntry(timestampNs)?.value
+    private val placements = java.util.concurrent.ConcurrentSkipListMap<Long, Region>()
+
     fun setAudio(on: Boolean) {
         if (audioOn == on) return
         audioOn = on
@@ -408,6 +417,11 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                     override fun onInputBufferAvailable(mc: MediaCodec, index: Int) { if (mc === codec) { inputs.addLast(index); pumpInput() } }
                     override fun onOutputBufferAvailable(mc: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                         if (mc !== codec) return
+                        // Told before the frame reaches the surface: the view must know its part when it draws it.
+                        if (!firstOut && info.size > 0) {
+                            placements[info.presentationTimeUs * 1000] = meta
+                            while (placements.size > 8) placements.pollFirstEntry()
+                        }
                         runCatching { mc.releaseOutputBuffer(index, info.size > 0) }
                         if (!firstOut && info.size > 0) {
                             firstOut = true

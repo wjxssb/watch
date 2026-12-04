@@ -22,6 +22,7 @@ import { liveSocket, liveCount, type LiveData } from "./live"
 import { gameRoute } from "./game"
 import { animatedThumbnail, convert } from "./thumb"
 import { mediaRoute, MEDIA_DIR } from "./media"
+import { desktopRoute } from "./desktop"
 
 export const VERSION = "0.1.0"
 
@@ -1358,6 +1359,12 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     const bytes = new Uint8Array(await req.arrayBuffer())
     if (bytes.byteLength === 0 || bytes.byteLength > config.thumbMaxBytes) return json({ error: "unsupported" }, 400)
     return thumbnail({ bytes }, size)
+  }
+
+  // The windows open on the PC's desktop (desktop.ts): every one, for 工作台.
+  if (path.startsWith("/watch/desktop/")) {
+    const r = await desktopRoute(path, req)
+    if (r) return r
   }
 
   // Game streaming through Sunshine on this PC (game.ts): status, pairing PIN, game/model mode.
