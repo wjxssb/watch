@@ -1478,6 +1478,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     LaunchedEffect(live, sound) { live.setAudio(sound) }
     val liveOk = live.shown != null && live.videoError == null && !live.stale
     if (live.gone && status.isEmpty()) status = "The window closed"
+    // A request that got no answer while the live picture kept (or got back) its connection: once the picture's link
+    // has held for a while, the link is fine again (the next failing request says otherwise), never poor for good.
+    LaunchedEffect(linkDown, live.connected) { if (linkDown && live.connected) { delay(8000); linkDown = false } }
     // How well the window comes through, for the signal dots in the unlocked tools (a live picture being connected
     // again, or a request that got no answer, is the lowest level; never words over the window).
     val linkLevel = when {
