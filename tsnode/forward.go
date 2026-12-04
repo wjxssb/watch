@@ -158,6 +158,7 @@ func (t *tcpRelay) Close() error {
 }
 
 func (t *tcpRelay) run() {
+	defer guard("tcp relay")
 	for {
 		c, err := t.ln.Accept()
 		if err != nil {
@@ -167,6 +168,7 @@ func (t *tcpRelay) run() {
 			return
 		}
 		go func() {
+			defer guard("tcp flow")
 			defer t.untrack(c)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			up, err := dialPeer(ctx, "tcp", t.to)
@@ -176,8 +178,8 @@ func (t *tcpRelay) run() {
 			}
 			defer t.untrack(up)
 			done := make(chan struct{}, 2)
-			go func() { io.Copy(up, c); closeWrite(up); done <- struct{}{} }()
-			go func() { io.Copy(c, up); closeWrite(c); done <- struct{}{} }()
+			go func() { defer func() { done <- struct{}{} }(); defer guard("tcp copy"); io.Copy(up, c); closeWrite(up) }()
+			go func() { defer func() { done <- struct{}{} }(); defer guard("tcp copy"); io.Copy(c, up); closeWrite(c) }()
 			<-done
 			<-done
 		}()
@@ -212,6 +214,7 @@ func (r *udpRelay) Close() error {
 }
 
 func (r *udpRelay) run() {
+	defer guard("udp relay")
 	buf := make([]byte, 65536)
 	for {
 		nb, from, err := r.pc.ReadFrom(buf)
@@ -240,6 +243,7 @@ func (r *udpRelay) run() {
 			up = c
 			// Replies to this client port, until the flow is closed (relay stopped) or the PC stops answering.
 			go func(up net.Conn, back net.Addr, key string) {
+				defer guard("udp replies")
 				b := make([]byte, 65536)
 				for {
 					up.SetReadDeadline(time.Now().Add(2 * time.Minute))
