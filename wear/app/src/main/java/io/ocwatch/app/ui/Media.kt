@@ -93,7 +93,7 @@ fun clockOf(seconds: Double, zero: Boolean = false): String {
     val s = total % 60
     val m = (total / 60) % 60
     val h = total / 3600
-    return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%d:%02d", m, s)
+    return if (h > 0) String.format(java.util.Locale.ROOT, "%d:%02d:%02d", h, m, s) else String.format(java.util.Locale.ROOT, "%d:%02d", m, s)
 }
 
 /** A moment as a mark names it: 0:12.4 — the tenth is what tells one frame from the next. */
@@ -106,7 +106,10 @@ fun stampOf(seconds: Double): String {
 
 /** The picture of one moment, from the file itself: a film's own frame, or the sound around it drawn as a wave. */
 fun mediaFrame(path: String, seconds: Double, size: Int = 640): String =
-    "gw:/watch/media?op=frame&t=" + String.format("%.2f", seconds.coerceAtLeast(0.0)) + "&size=$size&path=" + pctEncode(path)
+    // Locale.ROOT: on a watch set to a language that writes 12,45 the PC would be sent a moment it cannot read,
+    // and every mark would fail with a 400 (Codex on #1).
+    "gw:/watch/media?op=frame&t=" + String.format(java.util.Locale.ROOT, "%.2f", seconds.coerceAtLeast(0.0)) +
+        "&size=$size&path=" + pctEncode(path)
 
 // ------------------------------------------------------------------ what the PC says about it
 
@@ -121,6 +124,8 @@ class MediaInfo(val json: JsonObject) {
     val name: String get() = json["name"].text
     /** Why it cannot be played here ("too_long"), empty when it can. */
     val refused: String get() = json["refused"].text
+    /** Which bytes these are (the PC's inode, size and time): another version is another recording. */
+    val version: String get() = json["version"].text
 }
 
 private const val UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
@@ -137,14 +142,20 @@ fun pctEncode(s: String): String = buildString {
 fun mediaPoster(path: String, size: Int = 420): String =
     "gw:/watch/media?op=poster&size=$size&path=" + pctEncode(path)
 
-private val mediaInfos = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, MediaInfo>() {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MediaInfo>?) = size > 64
+private class Remembered(val info: MediaInfo, val at: Long)
+
+/** How long what the PC said about a recording is taken as still true: a file written again keeps its path. */
+private const val INFO_FRESH_MS = 15_000L
+
+private val mediaInfos = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, Remembered>() {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Remembered>?) = size > 64
 })
 
 suspend fun mediaInfo(app: App, path: String): MediaInfo? {
-    mediaInfos[path]?.let { return it }
+    val now = android.os.SystemClock.elapsedRealtime()
+    mediaInfos[path]?.let { if (now - it.at < INFO_FRESH_MS) return it.info }
     val j = runCatching { app.api.get("/watch/media", mapOf("op" to "info", "path" to path)).obj }.getOrNull() ?: return null
-    return MediaInfo(j).also { mediaInfos[path] = it }
+    return MediaInfo(j).also { mediaInfos[path] = Remembered(it, now) }
 }
 
 // ------------------------------------------------------------------ the copy on the watch
@@ -172,13 +183,16 @@ private fun pruneMedia(dir: java.io.File, keep: java.io.File) {
 suspend fun mediaFile(app: App, path: String, onProgress: (Float) -> Unit): java.io.File = withContext(Dispatchers.IO) {
     val ctx = app.applicationContext
     val dir = mediaDir(ctx)
-    val key = sha256Hex(path).take(24)
+    // Which bytes this is a copy of, as the PC says now: a recording written again at the same path is another
+    // recording, and playing the old copy of it would show the wearer something that is no longer there — and the
+    // frame they then mark would come from the new one (Codex on #1).
+    val info = mediaInfo(app, path)
+    val key = sha256Hex(path + "\u0000" + (info?.version ?: "")).take(24)
     val known = dir.listFiles()?.firstOrNull { it.name.startsWith(key) && !it.name.endsWith(".part") }
     if (known != null && known.length() > 0) {
         known.setLastModified(System.currentTimeMillis())
         return@withContext known
     }
-    val info = mediaInfo(app, path)
     val out = java.io.File(dir, key + if (info?.video != false) ".mp4" else ".m4a")
     onProgress(-1f)
     app.api.download("/watch/media", mapOf("op" to "play", "size" to "540", "path" to path), out) { done, total ->

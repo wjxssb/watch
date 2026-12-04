@@ -66,6 +66,48 @@ test("a picture inside a sound file is a cover, not a film", () => {
   expect(info.mime).toBe("audio/mpeg")
 })
 
+test("what is film and what is a cover, and how large the picture is seen to be", () => {
+  const probeText = (streams: unknown[], duration = "4.0") => JSON.stringify({ format: { duration }, streams })
+  // A real Motion JPEG recording is film: only the file's own "this is cover art" says otherwise (Codex on #1).
+  const mjpeg = readProbe(probeText([{ codec_type: "video", codec_name: "mjpeg", width: 640, height: 480, disposition: { attached_pic: 0 } }]), "/x/a.avi", 10)
+  expect(mjpeg?.video).toBe(true)
+  expect(mjpeg?.width).toBe(640)
+  const cover = readProbe(probeText([
+    { codec_type: "video", codec_name: "mjpeg", width: 600, height: 600, disposition: { attached_pic: 1 } },
+    { codec_type: "audio", codec_name: "mp3" },
+  ]), "/x/a.mp3", 10)
+  expect(cover?.video).toBe(false)
+  expect(cover?.audio).toBe(true)
+  // A portrait recording kept as landscape with a quarter turn is reported the way it is shown.
+  const turned = readProbe(probeText([
+    { codec_type: "video", codec_name: "h264", width: 1920, height: 1080, disposition: { attached_pic: 0 }, side_data_list: [{ rotation: -90 }] },
+  ]), "/x/a.mp4", 10)
+  expect([turned?.width, turned?.height]).toEqual([1080, 1920])
+  const tagged = readProbe(probeText([
+    { codec_type: "video", codec_name: "h264", width: 1920, height: 1080, disposition: { attached_pic: 0 }, tags: { rotate: "270" } },
+  ]), "/x/a.mov", 10)
+  expect([tagged?.width, tagged?.height]).toEqual([1080, 1920])
+  const upright = readProbe(probeText([
+    { codec_type: "video", codec_name: "h264", width: 1920, height: 1080, disposition: { attached_pic: 0 }, side_data_list: [{ rotation: 180 }] },
+  ]), "/x/a.mp4", 10)
+  expect([upright?.width, upright?.height]).toEqual([1920, 1080])
+})
+
+test("a recording says which bytes it is, so the watch never plays an older copy of it", async () => {
+  const d = dir()
+  try {
+    const clip = await makeVideo(join(d, "clip.mp4"))
+    const first = await probe(clip)
+    expect(first?.version).toMatch(/^[0-9a-f]+-[0-9a-f]+-[0-9a-f]+$/)
+    await new Promise((r) => setTimeout(r, 1100))
+    await makeVideo(clip, 3)                               // the same path, other bytes
+    const second = await probe(clip)
+    expect(second?.version).not.toBe(first?.version)
+  } finally {
+    rmSync(d, { recursive: true, force: true })
+  }
+}, 180_000)
+
 test("a recording longer than the limit is refused here, so the watch can offer the PC", () => {
   const long = readProbe(JSON.stringify({ format: { duration: String(MAX_SECONDS + 30) }, streams: [{ codec_type: "video", codec_name: "h264", width: 1920, height: 1080 }] }), "/x/long.mp4", 9)!
   expect(long.refused).toBe("too_long")

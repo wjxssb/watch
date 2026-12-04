@@ -59,6 +59,8 @@ export type MediaInfo = {
   height?: number
   bytes: number
   mime: string
+  /** Which bytes these are (inode, size, time): another version is another recording. */
+  version?: string
   /** Why it cannot be played here (the watch then offers the PC): "too_long". */
   refused?: string
 }
@@ -83,7 +85,7 @@ export async function run(cmd: string[], timeoutMs: number): Promise<Uint8Array 
 }
 
 /** What ffprobe says about a file, as the watch needs it; undefined when it is not a recording at all. */
-export function readProbe(text: string, file: string, bytes: number): MediaInfo | undefined {
+export function readProbe(text: string, file: string, bytes: number, version = ""): MediaInfo | undefined {
   let probe: any
   try {
     probe = JSON.parse(text)
@@ -91,8 +93,9 @@ export function readProbe(text: string, file: string, bytes: number): MediaInfo 
     return undefined
   }
   const streams: any[] = Array.isArray(probe?.streams) ? probe.streams : []
-  // A cover picture inside an MP3 is one "video" stream of a single frame: that is sound, not film.
-  const picture = streams.find((s) => s?.codec_type === "video" && s.disposition?.attached_pic !== 1 && s.codec_name !== "mjpeg" && s.codec_name !== "png")
+  // A cover picture inside an MP3 is one "video" stream of a single frame: that is sound, not film. It says so
+  // itself (disposition.attached_pic); the codec does not, and a real Motion JPEG recording is film (Codex on #1).
+  const picture = streams.find((s) => s?.codec_type === "video" && s.disposition?.attached_pic !== 1)
   const sound = streams.find((s) => s?.codec_type === "audio")
   if (!picture && !sound) return undefined
   const seconds = Number(probe?.format?.duration ?? picture?.duration ?? sound?.duration ?? 0)
@@ -103,11 +106,23 @@ export function readProbe(text: string, file: string, bytes: number): MediaInfo 
     video: Boolean(picture),
     audio: Boolean(sound),
     seconds: Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 10) / 10 : 0,
-    ...(picture?.width ? { width: Number(picture.width), height: Number(picture.height) } : {}),
+    // As it will be seen, not as it is stored: ffmpeg rotates by the file's own metadata (-autorotate is on by
+    // default), so a portrait recording kept as 1920x1080 with a quarter turn is 1080x1920 here too (Codex on #1).
+    ...(picture?.width ? rotated(picture) : {}),
     bytes,
     mime: (picture ? VIDEO_TYPES[ext] : AUDIO_TYPES[ext]) ?? (picture ? "video/mp4" : "audio/mpeg"),
+    ...(version ? { version } : {}),
     ...(Number.isFinite(seconds) && seconds > MAX_SECONDS ? { refused: "too_long" } : {}),
   }
+}
+
+/** The picture's size the way it is shown: a quarter or three-quarter turn swaps the sides. */
+function rotated(picture: any): { width: number; height: number } {
+  const side = (value: unknown) => Math.abs(Number(value ?? 0)) % 180
+  const tag = picture?.side_data_list?.find?.((d: any) => d?.rotation !== undefined)?.rotation
+  const turn = tag !== undefined ? side(tag) : side(picture?.tags?.rotate)
+  const width = Number(picture.width), height = Number(picture.height)
+  return turn === 90 ? { width: height, height: width } : { width, height }
 }
 
 export async function probe(file: string): Promise<MediaInfo | undefined> {
@@ -120,7 +135,10 @@ export async function probe(file: string): Promise<MediaInfo | undefined> {
   if (!st.isFile() || st.size === 0 || st.size > MAX_INPUT_BYTES) return undefined
   const out = await run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", file], 20_000)
   if (!out) return undefined
-  return readProbe(new TextDecoder().decode(out), file, st.size)
+  // Which bytes these are: the watch keeps its own copy of a recording, and a recording written again at the same
+  // path must not be played from the old one (Codex on #1).
+  const version = `${st.ino.toString(16)}-${st.size.toString(16)}-${Math.round(st.mtimeMs).toString(16)}`
+  return readProbe(new TextDecoder().decode(out), file, st.size, version)
 }
 
 // ------------------------------------------------------------------ the playable copy

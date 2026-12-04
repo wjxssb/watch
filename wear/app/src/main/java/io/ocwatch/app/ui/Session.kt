@@ -502,7 +502,10 @@ fun toolFile(e: JsonElement): Attachment {
     val mime = o["mime"].text
     val ref = o["ocw"].obj?.let { r ->
         val call = r["call"].text
-        "session=${r["session"].text}&message=${r["message"].text}&" + (if (call.isNotEmpty()) "call=${pctEncode(call)}" else "part=${r["part"].long}") + "&item=${r["item"].long}"
+        val where = if (call.isNotEmpty()) "call=${pctEncode(call)}" else "part=${r["part"].long}"
+        // A file the agent put in its answer is the part itself: it has no item in it (gateway slimMessages).
+        val item = if (r["item"] != null) "&item=${r["item"].long}" else ""
+        "session=${r["session"].text}&message=${r["message"].text}&$where$item"
     }
     val path = when {
         uri.startsWith("file://") -> pcPath(uri, null, null) // suffixes off before decoding, as for links

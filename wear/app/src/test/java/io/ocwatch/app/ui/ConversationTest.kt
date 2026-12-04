@@ -40,6 +40,25 @@ class FileKindTest {
         assertTrue(uri.contains("path=%2Fhome%2Fx%2Fa%20film.mp4"))
     }
 
+    @Test fun aFileTheAgentPutInItsAnswerCanBeOpenedAndQuoted() {
+        // A tool's result names the item inside it; the agent's own file part is the file itself, and asking for
+        // an item that is not there would find nothing (Codex on #1).
+        val own = toolFile(
+            jsonOf(
+                "type" to "file", "mime" to "application/pdf", "name" to "报告.pdf", "uri" to "",
+                "ocw" to mapOf("session" to "ses_a", "message" to "msg_b", "part" to 2),
+            ),
+        )
+        assertEquals("session=ses_a&message=msg_b&part=2", own.ref)
+        val fromTool = toolFile(
+            jsonOf(
+                "type" to "file", "mime" to "image/png", "name" to "shot.png", "uri" to "",
+                "ocw" to mapOf("session" to "ses_a", "message" to "msg_b", "part" to 2, "item" to 1),
+            ),
+        )
+        assertEquals("session=ses_a&message=msg_b&part=2&item=1", fromTool.ref)
+    }
+
     @Test fun aMarkSaysWhatItIsAPictureOf() {
         assertEquals("demo.mp4 第 0:12.4\n/home/x/demo.mp4", markSubject("demo.mp4 第 0:12.4", "/home/x/demo.mp4"))
         assertEquals("「微信」窗口", markSubject("「微信」窗口", null))

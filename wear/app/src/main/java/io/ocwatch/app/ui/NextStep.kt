@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -105,13 +106,28 @@ fun quoteNextStep(app: App, card: NextStep) {
     app.store.toast(if (draft.draft.addQuote(Quote(text, "下一步"))) "已引用这张卡" else "已引用过")
 }
 
+/**
+ * Cards whose answer is on its way. A tap takes a moment to reach the PC, and the keys stay on screen until the
+ * answer comes back as a message: without this, two taps sent two messages and started two pieces of work
+ * (Codex on #1).
+ */
+private val answering = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+
+fun answeringNextStep(part: Part): Boolean = answering[part.id] == true
+
 /** Sends the answer the wearer tapped as their own next message, marked with the card and key it came from. */
 fun answerNextStep(app: App, sessionId: String, msg: Msg, part: Part, index: Int, option: StepOption) {
+    if (answering.put(part.id, true) == true) return
     app.store.act("回答") {
-        app.store.prompt(
-            sessionId, option.message,
-            metadata = mapOf(NEXT_STEP_MARK to mapOf("messageID" to msg.id, "partID" to part.id, "option" to index)),
-        )
+        try {
+            app.store.prompt(
+                sessionId, option.message,
+                metadata = mapOf(NEXT_STEP_MARK to mapOf("messageID" to msg.id, "partID" to part.id, "option" to index)),
+            )
+        } catch (e: Throwable) {
+            answering.remove(part.id)                 // it did not go out: the keys work again
+            throw e
+        }
     }
 }
 
@@ -147,7 +163,8 @@ fun NextStepRow(t: Transcript, msg: Msg, part: Part) {
             if (card.recap.isNotEmpty()) Text(card.recap, style = T.t.small, color = T.c.text)
             if (card.ask.isNotEmpty()) Text(card.ask, style = T.t.body.copy(fontWeight = FontWeight.SemiBold), color = T.c.text)
             if (open) {
-                for ((i, o) in card.options.withIndex()) StepKey(o, first = i == 0, compact = true) {
+                val sending = answeringNextStep(part)
+                for ((i, o) in card.options.withIndex()) StepKey(o, first = i == 0, compact = true, waiting = sending) {
                     answerNextStep(app, t.sessionId, msg, part, i, o)
                 }
             } else if (card.ask.isNotEmpty() && answer != null) {
@@ -164,13 +181,14 @@ fun NextStepRow(t: Transcript, msg: Msg, part: Part) {
 
 /** One answer: the key's own words, and under them, when they differ, what a tap will say in the wearer's name. */
 @Composable
-private fun StepKey(option: StepOption, first: Boolean, compact: Boolean, onClick: () -> Unit) {
+private fun StepKey(option: StepOption, first: Boolean, compact: Boolean, waiting: Boolean = false, onClick: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     Column(
         Modifier.fillMaxWidth().heightIn(min = if (compact) 38.dp else 46.dp)
             .clip(RoundedCornerShape(if (compact) 14.dp else 20.dp))
             .background(if (first) T.c.accent else T.c.surfaceHi)
-            .clickable { Haptics.click(ctx); onClick() }
+            .alpha(if (waiting) 0.55f else 1f)
+            .clickable(enabled = !waiting) { Haptics.click(ctx); onClick() }
             .padding(horizontal = 12.dp, vertical = if (compact) 7.dp else 9.dp),
         verticalArrangement = Arrangement.Center,
     ) {
@@ -229,7 +247,8 @@ fun NextStepSheet(sessionId: String, t: Transcript, msg: Msg, part: Part, onDism
             )
         }
         items(card.options.size, key = { "o$it" }) { i ->
-            StepKey(card.options[i], first = i == 0, compact = false, modifierOf = morph(ctx.spec)) {
+            val sending = answeringNextStep(part)
+            StepKey(card.options[i], first = i == 0, compact = false, modifierOf = morph(ctx.spec), waiting = sending) {
                 answerNextStep(app, sessionId, msg, part, i, card.options[i])
             }
         }
@@ -257,6 +276,6 @@ fun liveNextStep(t: Transcript): Pair<Msg, Part>? {
 
 /** [StepKey] where the row brings its own modifier (the curved list gives each row one). */
 @Composable
-private fun StepKey(option: StepOption, first: Boolean, compact: Boolean, modifierOf: Modifier, onClick: () -> Unit) {
-    Box(modifierOf) { StepKey(option, first, compact, onClick) }
+private fun StepKey(option: StepOption, first: Boolean, compact: Boolean, modifierOf: Modifier, waiting: Boolean = false, onClick: () -> Unit) {
+    Box(modifierOf) { StepKey(option, first, compact, waiting, onClick) }
 }

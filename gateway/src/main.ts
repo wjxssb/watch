@@ -922,6 +922,14 @@ function slimMessages(body: any, sessionId: string) {
     // Tool results (a page rendered as a picture, a screenshot) carry files as data: URIs the same way.
     if (msg?.type === "assistant" && Array.isArray(msg.content)) {
       msg.content.forEach((p: any, part: number) => {
+        // The agent's own file in its answer carries its bytes as a data: URI and nothing else: without a
+        // reference the watch could neither open it nor quote it into a question (Codex on #1).
+        if (p?.type === "file" && typeof p.uri === "string" && p.uri.startsWith("data:")) {
+          p.ocw = { session: sessionId, message: msg.id, part }
+          p.size = Math.floor(((p.uri.length - p.uri.indexOf(",") - 1) * 3) / 4)
+          if (p.uri.length > INLINE_KEEP) p.uri = ""
+          return
+        }
         const items = p?.type === "tool" ? p.state?.content : undefined
         if (!Array.isArray(items)) return
         slimToolContent(items, sessionId, msg.id, p.id, part)
@@ -969,6 +977,13 @@ function pruneDir(dirPath: string) {
   } catch {}
 }
 
+/** A file part as an attachment: its bytes out of the data: URI, or the file on this machine it names. */
+function fileOfUri(c: any) {
+  const m = c.uri.match(/^data:([^;,]*)(;base64)?,/)
+  if (m) return { name: c.name, mime: c.mime || m[1], data: m[2] ? c.uri.slice(m[0].length) : Buffer.from(decodeURIComponent(c.uri.slice(m[0].length))).toString("base64") }
+  return c.uri.startsWith("file://") ? { name: c.name, mime: c.mime, source: { type: "uri", uri: c.uri } } : undefined
+}
+
 async function attachment(url: URL): Promise<Response> {
   const session = url.searchParams.get("session") ?? ""
   const message = url.searchParams.get("message") ?? ""
@@ -976,24 +991,27 @@ async function attachment(url: URL): Promise<Response> {
   const part = Number(url.searchParams.get("part") ?? "-1")
   const item = Number(url.searchParams.get("item") ?? "-1")
   const call = url.searchParams.get("call") ?? ""
-  const tool = url.searchParams.has("part") || url.searchParams.has("call")
+  // part without item: the agent's own file part, which is the file itself rather than a tool's result.
+  const own = !call && !url.searchParams.has("item") && url.searchParams.has("part")
+  const tool = !own && (url.searchParams.has("part") || url.searchParams.has("call"))
   if (!/^ses_[A-Za-z0-9]+$/.test(session) || !/^msg_[A-Za-z0-9]+$/.test(message)) return json({ error: "invalid_request" }, 400)
   if (call && !/^[A-Za-z0-9_.:-]{1,128}$/.test(call)) return json({ error: "invalid_request" }, 400)
-  if (tool ? !((call || (Number.isInteger(part) && part >= 0)) && Number.isInteger(item) && item >= 0) : !(Number.isInteger(index) && index >= 0)) return json({ error: "invalid_request" }, 400)
+  if (own ? !(Number.isInteger(part) && part >= 0)
+    : tool ? !((call || (Number.isInteger(part) && part >= 0)) && Number.isInteger(item) && item >= 0)
+      : !(Number.isInteger(index) && index >= 0)) return json({ error: "invalid_request" }, 400)
   const u = getUpstream()
   const res = await fetch(`http://127.0.0.1:${u.port}/api/session/${session}/message/${message}`, { headers: { authorization: upstreamAuth(u) }, signal: AbortSignal.timeout(20_000) })
   if (!res.ok) return json({ error: "not_found" }, res.status === 404 ? 404 : 502)
   const msg: any = ((await res.json()) as any)?.data
   let f: any
-  if (tool) {
+  if (own) {
+    const c = msg?.content?.[part]
+    if (c?.type === "file" && typeof c.uri === "string") f = fileOfUri(c)
+  } else if (tool) {
     // A tool result's file: the same fields as a pasted one, with the bytes in a data: URI.
     const owner = call && Array.isArray(msg?.content) ? msg.content.find((p: any) => p?.type === "tool" && p.id === call) : msg?.content?.[part]
     const c = owner?.state?.content?.[item]
-    if (c?.type === "file" && typeof c.uri === "string") {
-      const m = c.uri.match(/^data:([^;,]*)(;base64)?,/)
-      f = m ? { name: c.name, mime: c.mime || m[1], data: m[2] ? c.uri.slice(m[0].length) : Buffer.from(decodeURIComponent(c.uri.slice(m[0].length))).toString("base64") }
-        : c.uri.startsWith("file://") ? { name: c.name, mime: c.mime, source: { type: "uri", uri: c.uri } } : undefined
-    }
+    if (c?.type === "file" && typeof c.uri === "string") f = fileOfUri(c)
   } else f = Array.isArray(msg?.files) ? msg.files[index] : undefined
   if (!f) return json({ error: "not_found" }, 404)
   const mime = String(f.mime ?? "application/octet-stream")
