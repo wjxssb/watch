@@ -80,15 +80,20 @@ class TextEntryActivity : Activity() {
                 } else false
             }
         }
+        // Only ever seen if the keyboard does not come up at all: while it is up it covers this screen, and when it
+        // closes the text goes straight back, so there is no moment to stand here and press a second button
+        // (2026-12-04, the writer: the screen in between is one screen too many).
         val ok = TextView(this).apply {
             text = "完成"
             setTextColor(0xFF2A1607.toInt())
             textSize = 14f
             gravity = Gravity.CENTER
+            visibility = View.GONE
             background = GradientDrawable().apply { setColor(accent); cornerRadius = dp(20f).toFloat() }
             setPadding(dp(22f), dp(8f), dp(22f), dp(8f))
             setOnClickListener { field.postDelayed({ finishWithText() }, 150) }
         }
+        confirm = ok
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -102,10 +107,21 @@ class TextEntryActivity : Activity() {
             addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         })
         field.requestFocus()
+        field.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) = wordLanded()
+        })
         // On a watch, the keyboard's ✓ (and closing it) reaches this screen as "back". Back while the keyboard
         // was just showing means "done": the text goes back. Back with no keyboard up leaves without it.
         window.decorView.setOnApplyWindowInsetsListener { v, insets ->
-            if (insets.isVisible(android.view.WindowInsets.Type.ime())) imeSeenAt = System.currentTimeMillis()
+            if (insets.isVisible(android.view.WindowInsets.Type.ime())) {
+                sawKeyboard = true; imeSeenAt = System.currentTimeMillis(); confirm.visibility = View.GONE
+            } else if (sawKeyboard) {
+                // The keyboard closed, by its ✓ or by a swipe: that is the end of writing, and the text goes back
+                // by itself instead of leaving the writer on a screen whose only job is one more button.
+                typingEnded()
+            }
             v.onApplyWindowInsets(insets)
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -115,11 +131,43 @@ class TextEntryActivity : Activity() {
 
     private var imeSeenAt = 0L
     private var lostFocus = false
+    private var lostAt = 0L
+    private var sawKeyboard = false
+    private lateinit var confirm: TextView
+
+    private var waitingForWord = false
+    private val leave = Runnable { finishWithText() }
+
+    /**
+     * Writing is over and the text goes back on its own, with no second screen to confirm on. The watch keyboard
+     * keeps the word being written in its own window and hands it to the box only as it closes — sometimes after
+     * this screen has already heard the closing — so the box is not read at once: a word that lands is taken
+     * straight away, and if none lands, what is in the box goes back as it is (empty, when that is what was meant).
+     */
+    private fun typingEnded() {
+        if (done) return
+        waitingForWord = true
+        field.removeCallbacks(leave)
+        field.postDelayed(leave, 700)
+    }
+
+    private fun wordLanded() {
+        if (done || !waitingForWord) return
+        field.removeCallbacks(leave)
+        field.postDelayed(leave, 200)
+    }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) lostFocus = true
-        else if (lostFocus) { lostFocus = false; imeSeenAt = System.currentTimeMillis() }
+        if (!hasFocus) { lostFocus = true; lostAt = System.currentTimeMillis() }
+        else if (lostFocus) {
+            lostFocus = false
+            imeSeenAt = System.currentTimeMillis()
+            // Some watch keyboards are a window of their own, so this screen has no focus while one is up and
+            // never sees the insets: focus coming back is that keyboard closing. A flicker at the very start
+            // (under half a second, before any keyboard was seen) is not.
+            if (sawKeyboard || System.currentTimeMillis() - lostAt > 500) typingEnded()
+        }
     }
 
     private fun onBack() {
@@ -142,6 +190,9 @@ class TextEntryActivity : Activity() {
         super.onResume()
         // Open the keyboard at once; tapping the field reopens it if it was put away.
         field.post { showKeyboard(field) }
+        // Nothing came up after two seconds (a watch where the keyboard cannot open): then, and only then, this
+        // screen has to offer a way to finish by hand.
+        field.postDelayed({ if (!done && !sawKeyboard && !isKeyboardUp()) confirm.visibility = View.VISIBLE }, 2000)
     }
 
     private fun showKeyboard(v: View) {
