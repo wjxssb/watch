@@ -275,8 +275,9 @@ export class Live {
   private gen = 0
   private level = 0
   private dropping = false
-  /** Window input from the watch, put on in order (see message); when its last button press/release was made and done. */
-  private inputs: Promise<void> = Promise.resolve()
+  /** Window input from the watch waiting to be put on (see pump); when its last button press/release was made and done. */
+  private queued: { n: unknown; made: number; body: any }[] = []
+  private pumping = false
   private lastButtonMade?: number
   private lastButtonDone = 0
   private calmSince = Date.now()
@@ -316,6 +317,42 @@ export class Live {
     this.ws.send(out)
   }
 
+  /**
+   * Puts the window input on, one at a time, each once the one before is done, in order, each answered. A button's
+   * press or release (what makes a double-click) goes on as far after the last one as it was made, up to
+   * INPUT_GAP_MS, counted from when that one was done (the feed may take a while over a press, staging its window:
+   * the clicks after it are not squeezed together). Moves, keys and text go on as they come; a move with a newer move
+   * right behind it is skipped (answered), so a drag never falls behind. Input already taken is done even after the
+   * watch has left the window (as the requests of old were): it is on the watch's own lasting connection (hands.ts).
+   */
+  private async pump() {
+    this.pumping = true
+    try {
+      while (this.queued.length) {
+        const { n, made, body } = this.queued.shift()!
+        const move = body.op === "pointer" && body.action === "move"
+        if (move && this.queued[0]?.body?.op === "pointer" && this.queued[0].body.action === "move") {
+          this.text({ type: "input", n })
+          continue
+        }
+        const button = body.op === "pointer" && (body.action === "down" || body.action === "up" || body.action === "click")
+        if (button && Number.isFinite(made) && this.lastButtonMade !== undefined) {
+          const wait = buttonWait(made, this.lastButtonMade, this.lastButtonDone, Date.now())
+          if (wait > 0) await Bun.sleep(wait)
+        }
+        try {
+          const reply = await handsCall(this.device, { ...body, card: this.cardId }, 20_000, feedSocket())
+          this.text(reply?.ok === false ? { type: "input", n, error: String(reply.error ?? "refused"), code: reply.code } : { type: "input", n })
+        } catch (err) {
+          this.text({ type: "input", n, error: String((err as Error)?.message ?? err) })
+        }
+        if (button && Number.isFinite(made)) { this.lastButtonMade = made; this.lastButtonDone = Date.now() }
+      }
+    } finally {
+      this.pumping = false
+    }
+  }
+
   /** The watch's words. */
   message(raw: string | Buffer) {
     this.heard = Date.now()
@@ -339,32 +376,11 @@ export class Live {
         this.startVideo()
       }
     }
-    // Input to the window: sent on at once, in the order it came, each without waiting for the one before to be
-    // answered, on this watch's lasting connection for the window (hands.ts: a held button stays held between
-    // messages). So the PC gets the clicks as far apart as the hand made them, only later: a double-click stays one
-    // however slow the link. Only a refusal is told back.
-    // One at a time, each once the one before is done, in order, each answered. A button's press or release (what
-    // makes a double-click) goes on as far after the last one as it was made, up to INPUT_GAP_MS, counted from when
-    // that one was done (the feed may take a while over a press, staging its window: the clicks after it are not
-    // squeezed together). Moves, keys and text go on as they come (a drag never falls behind).
+    // Input to the window: queued and put on in order by pump().
     if (m.input && typeof m.input === "object" && HANDS_OPS.has(String(m.input.op))) {
       const { n, t, ...body } = m.input
-      const made = Number(t)
-      const button = body.op === "pointer" && (body.action === "down" || body.action === "up" || body.action === "click")
-      this.inputs = this.inputs.then(async () => {
-        if (button && Number.isFinite(made) && this.lastButtonMade !== undefined) {
-          const wait = buttonWait(made, this.lastButtonMade, this.lastButtonDone, Date.now())
-          if (wait > 0) await Bun.sleep(wait)
-        }
-        if (this.ended) return
-        try {
-          const reply = await handsCall(this.device, { ...body, card: this.cardId }, 20_000, feedSocket())
-          this.text(reply?.ok === false ? { type: "input", n, error: String(reply.error ?? "refused"), code: reply.code } : { type: "input", n })
-        } catch (err) {
-          this.text({ type: "input", n, error: String((err as Error)?.message ?? err) })
-        }
-        if (button && Number.isFinite(made)) { this.lastButtonMade = made; this.lastButtonDone = Date.now() }
-      })
+      this.queued.push({ n, made: Number(t), body })
+      if (!this.pumping) void this.pump()
     }
     if ("audio" in m) {
       if (m.audio) this.startAudio()

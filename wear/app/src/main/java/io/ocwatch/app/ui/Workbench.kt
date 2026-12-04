@@ -1550,8 +1550,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     val madeAt = body["t"].long
                     body = JsonObject(body - "t")
                     if (body["op"].text in LIVE_INPUT && live.input(body, madeAt)) continue
-                    // Going the other way: after whatever went over the socket has been done (never overtaking it).
-                    live.inputSettled()
+                    // Going the other way: after whatever went over the socket has been done (never overtaking it);
+                    // still not done after a minute, it does not go at all (said), rather than out of order.
+                    if (!live.inputSettled()) { status = "Not sent: the window is still busy with what came before"; continue }
                     runCatching { app.api.feed(body) }
                         .onSuccess { linkDown = false }
                         .onFailure { if (store.isLinkTrouble(it)) linkDown = true else status = store.describe(it) }

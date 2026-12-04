@@ -84,11 +84,16 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
     /**
      * Waits until every input sent over the socket has been answered, or the socket went: what goes another way
      * afterwards (a page's back, reload) never overtakes a click still being done. The gateway answers each input
-     * within 20 s (or ends its connection, which answers all with an error), so [timeoutMs] is only a last guard.
+     * within 20 s of starting it. False: still not done after [timeoutMs] (a long line of slow inputs); what was to
+     * follow must then not go, or it would overtake them.
      */
-    suspend fun inputSettled(timeoutMs: Long = 30_000) {
+    suspend fun inputSettled(timeoutMs: Long = 60_000): Boolean {
         val until = SystemClock.uptimeMillis() + timeoutMs
-        while (inputDone < inputN && connected && !closed && SystemClock.uptimeMillis() < until) kotlinx.coroutines.delay(10)
+        while (inputDone < inputN && connected && !closed) {
+            if (SystemClock.uptimeMillis() >= until) return false
+            kotlinx.coroutines.delay(10)
+        }
+        return true
     }
 
     /** The PC's quality step for this link (0: full; higher: it had to send less to keep up), from the picture's description. */
@@ -367,7 +372,8 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = main.post {
             if (!alive) return@post
             alive = false
-            current = null; ws = null; connected = false; inputDone = inputN   // its unanswered inputs are never awaited; described = false; window = 0L
+            current = null; ws = null; connected = false; described = false; window = 0L
+            inputDone = inputN   // its unanswered inputs are never awaited (they are the gateway's to finish)
             // Ended on purpose by the PC (the window closed, another screen took over, the watch was unpaired): not
             // again. Anything else, a plain close included, is an interruption (the watch's own closes never get here:
             // their listener is no longer alive).
@@ -378,7 +384,8 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = main.post {
             if (!alive) return@post
             alive = false
-            current = null; ws = null; connected = false; inputDone = inputN   // its unanswered inputs are never awaited; described = false; window = 0L
+            current = null; ws = null; connected = false; described = false; window = 0L
+            inputDone = inputN   // its unanswered inputs are never awaited (they are the gateway's to finish)
             // An old gateway has no live windows: still pictures, as before.
             if (response?.code == 404 || response?.code == 400) { videoError = "The PC cannot send a live picture"; return@post }
             scheduleReconnect()
