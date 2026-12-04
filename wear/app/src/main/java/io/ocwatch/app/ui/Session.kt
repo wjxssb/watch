@@ -421,9 +421,12 @@ fun SessionScreen(sessionId: String) {
         ) { if (busy) store.act("Stop") { store.interrupt(sessionId) } else nav.go("compose", Drafts.forSession(sessionId)) }
         // Reading further up while new content arrives: one tap back to the latest. It grows in and out of view
         // instead of blinking, and a mark on it says something new (or a question) is waiting below.
-        var rowsWhenLeft by remember { mutableStateOf(-1) }
-        LaunchedEffect(follow) { rowsWhenLeft = if (follow) -1 else rows.size }
-        val newBelow = card != null || (rowsWhenLeft >= 0 && rows.size > rowsWhenLeft)
+        // "New" = the end of the conversation changed since the wearer stopped following: earlier messages loaded
+        // above are not new, and words streaming into a paragraph already there are (Codex on #7).
+        var tailWhenLeft by remember { mutableStateOf<Any?>(null) }
+        LaunchedEffect(follow) { tailWhenLeft = if (follow) null else tailMark(t) }
+        val changedBelow by remember(t) { derivedStateOf { tailWhenLeft.let { it != null && tailMark(t) != it } } }
+        val newBelow = card != null || changedBelow
         val jumpPress = rememberPress(0.9f)
         androidx.compose.animation.AnimatedVisibility(
             visible = !follow && restored && !atEnd() && !sheet,
@@ -492,6 +495,11 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
         Spacer(Modifier.height(8.dp))
     }
 }
+
+/** The end of the conversation as it stands: changes when anything arrives or grows there, not when older pages load. */
+internal fun tailMark(t: Transcript): Any = t.items.lastOrNull()?.let { m ->
+    listOf(m.id, m.json, m.parts.size, m.parts.lastOrNull()?.let { listOf(it.text.length, it.inputText.length, it.status, it.done) })
+} ?: ""
 
 /** What a turn is doing at this moment, in a word and a mark. */
 internal data class Stage(val kind: String, val words: String, val icon: ImageVector?)

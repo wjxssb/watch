@@ -35,4 +35,14 @@ class ConversationMotionTest {
         assertEquals(listOf("User"), buildRows(tr, showThinking = false, verbose = false).map { it::class.simpleName })
         assertEquals(listOf("User", "Note"), buildRows(tr, showThinking = false, verbose = true).map { it::class.simpleName })
     }
+
+    @Test fun newBelowMeansTheEndChangedNotThatOlderPagesLoaded() {
+        val p = Part("text").apply { text = "Hel" }
+        val tr = t(user(), assistant(p))
+        val before = tailMark(tr)
+        tr.items.add(0, Msg("msg_old", jsonOf("id" to "msg_old", "type" to "user", "text" to "earlier")))
+        assertEquals(before, tailMark(tr))
+        p.text += "lo"
+        org.junit.Assert.assertNotEquals(before, tailMark(tr))
+    }
 }
