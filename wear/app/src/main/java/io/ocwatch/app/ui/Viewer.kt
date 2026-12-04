@@ -186,7 +186,22 @@ fun ImageScreen(uri: String) {
     // All picture; the mark tool waits behind the lock (see Chrome.kt).
     val chrome = rememberChrome(uri)
     Box(Modifier.fillMaxSize().pokesChrome(chrome)) {
-        ZoomableImage(bmp, uri, onMark = if (chrome.shown) ({ b -> nav.go("mark", MarkArgs(b, "这张图片", app.store.lastSessionId)) }) else null)
+        ZoomableImage(
+            bmp, uri,
+            onMark = if (chrome.shown) ({ b ->
+                // A picture that is a file on the PC is named by it, and a picture of a web page by its address,
+                // so the agent can open the thing itself and not only the pixels that were marked.
+                val page = uri.substringAfter("/watch/web/image?", "").split('&')
+                    .firstOrNull { it.startsWith("url=") }?.let { pctDecode(it.removePrefix("url=")) }
+                val from = page ?: uri.takeIf { it.startsWith("/") || it.startsWith("file://") }?.let { pcPath(it, null, null) }
+                val what = when {
+                    page != null -> "网页"
+                    from != null -> "《${from.substringAfterLast('/')}》"
+                    else -> "这张图片"
+                }
+                nav.go("mark", MarkArgs(b, what, app.store.lastSessionId, source = from))
+            }) else null,
+        )
         ChromeLock(chrome)
     }
 }
@@ -232,7 +247,7 @@ fun PagesScreen(a: PagesArgs) {
                 }
             }
             Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = bmp != null) {
-                bmp?.let { b -> nav.go("mark", MarkArgs(b, "《${a.path.substringAfterLast('/')}》第 $page 页", app.store.lastSessionId)) }
+                bmp?.let { b -> nav.go("mark", MarkArgs(b, "《${a.path.substringAfterLast('/')}》第 $page 页", app.store.lastSessionId, source = a.path)) }
             }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "标记这一页", Modifier.size(11.dp), tint = T.c.text) }
         }
     }

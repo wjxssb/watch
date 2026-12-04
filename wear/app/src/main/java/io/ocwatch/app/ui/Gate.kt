@@ -179,7 +179,7 @@ private fun DirectHost(app: App, onOptions: () -> Unit) {
         if (Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk", true) || Build.HARDWARE.contains("ranchu")) {
             item { Item("模拟器宿主机", sub = "10.0.2.2", icon = Ic.Computer, modifier = morph(ctx.spec)) { app.setTarget("10.0.2.2", "宿主机") } }
         }
-        item { Item("输入地址", sub = "电脑的 IP 或主机名", icon = Ic.Keyboard, modifier = morph(ctx.spec)) { input("电脑地址", null) } }
+        item { Item("输入地址", sub = "电脑的 IP 或主机名", icon = Ic.Keyboard, modifier = morph(ctx.spec)) { input("电脑地址", app.ui.targetHost.ifEmpty { null }) } }
         item { Item("其他方式", icon = Ic.Sliders, tint = T.c.muted, modifier = morph(ctx.spec), onClick = onOptions) }
     }
 }

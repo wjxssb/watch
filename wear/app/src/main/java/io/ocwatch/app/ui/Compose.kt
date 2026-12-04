@@ -378,7 +378,9 @@ fun ComposeScreen(args: ComposeArgs) {
     val busy = sid != null && store.busy.containsKey(sid)
     // The draft's own flag, not the screen's: a composer recreated mid-send is still locked.
     val sending = args.sending
-    val input = rememberTextInput { text -> d.text = if (d.text.isBlank()) text else d.text.trimEnd() + " " + text }
+    // The sheet is opened on the whole draft and gives the whole of it back: what comes back IS the message, not
+    // something to add to it — adding it turned "hello" into "hello hello world" (Codex on #1).
+    val input = rememberTextInput { text -> d.text = text }
 
     LaunchedEffect(Unit) {
         // A new conversation's folder follows where the wearer is, until the draft holds something (or the folder
@@ -489,7 +491,10 @@ fun ComposeScreen(args: ComposeArgs) {
                 Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(20.dp)).background(T.c.surfaceHi)
                     // Empty, it says where to tap: a faint accent outline around the text box.
                     .then(if (d.text.isEmpty() && !sending) Modifier.border(1.dp, T.c.accent.copy(alpha = 0.35f), RoundedCornerShape(20.dp)) else Modifier)
-                    .clickable(enabled = !sending) { input(prompt, null) },
+                    // What is already written goes with it: the sheet opens on that text with the cursor at its
+                    // end, so it can be added to, or the cursor moved to put something in or take something out.
+                    // (2026-12-04, the user: tapping the box started again from nothing.)
+                    .clickable(enabled = !sending) { input(prompt, d.text.ifEmpty { null }) },
             ) {
                 Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 30.dp, top = 7.dp, bottom = 7.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
                     // Everything gathered sits in one row (quote, pictures, files), scrolling sideways if it must:
@@ -502,7 +507,9 @@ fun ComposeScreen(args: ComposeArgs) {
                     ) {
                         // Fixed while it is being sent (removing or opening them then would change what failed or went out).
                         QuotesChip(
-                            d.quotes, Modifier.widthIn(max = 110.dp),
+                            // With pictures and files beside it the quote gives up room rather than pushing them
+                            // off the edge, where only a sliver of a picture showed (looked at 2026-12-03).
+                            d.quotes, Modifier.widthIn(max = if (d.files.isEmpty()) 110.dp else 68.dp),
                             onOpen = if (!sending) ({ nav.go("attach", d) }) else null,
                             onRemove = if (sending) null else ({ d.quotes.clear() }),
                         )
@@ -536,7 +543,8 @@ fun ComposeScreen(args: ComposeArgs) {
                 args.blocked() != null -> args.blocked()!!
                 d.shell -> "命令模式"
                 busy -> if (d.delivery == "queue") "排队：这一轮结束后处理" else "立即插入当前这一轮"
-                sid == null -> listOfNotNull(shortPath(d.directory).ifEmpty { "~" }, d.model?.second, d.agent).joinToString(" · ")
+                // The folder on its own as "~" reads as a stray mark under the keys; it is said in words instead.
+                sid == null -> listOfNotNull(shortPath(d.directory).let { if (it.isEmpty() || it == "~") "主目录" else it }, d.model?.second, d.agent).joinToString(" · ")
                 d.model != null || d.agent != null -> "先设 " + listOfNotNull(d.model?.second, d.agent).joinToString(" · ")
                 else -> ""
             }

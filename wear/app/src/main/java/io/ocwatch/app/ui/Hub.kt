@@ -44,7 +44,7 @@ fun HubScreen() {
         item { Heading("全部功能", modifier = morph(ctx.spec)) }
         item {
             Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RoundAction(Ic.Terminal, label = "终端") { nav.go("terminals") }
+                RoundAction(Ic.Windows, label = "工作台") { nav.go("workbench") }
                 RoundAction(Ic.Computer, label = "电脑") { nav.go("computer") }
                 RoundAction(Ic.Bolt, label = "运行中") { nav.go("running", "") }
             }
@@ -143,8 +143,7 @@ fun ComputerScreen() {
                 )
             }
             item { Section("操作", morph(ctx.spec)) }
-            item { Item("打开终端", icon = Ic.Terminal, modifier = morph(ctx.spec)) { nav.go("terminals") } }
-            item { Item("工作台", icon = Ic.Windows, modifier = morph(ctx.spec)) { nav.go("workbench") } }
+            item { Item("工作台", sub = "文件 · 应用 · 网页 · 终端", icon = Ic.Windows, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("workbench") } }
         }
     }
 }

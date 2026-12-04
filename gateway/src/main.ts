@@ -20,6 +20,8 @@ import type { Server, ServerWebSocket } from "bun"
 import { handleDocs } from "./docs"
 import { liveSocket, liveCount, type LiveData } from "./live"
 import { gameRoute } from "./game"
+import { animatedThumbnail, convert } from "./thumb"
+import { mediaRoute, MEDIA_DIR } from "./media"
 
 export const VERSION = "0.1.0"
 
@@ -825,23 +827,19 @@ const IMAGE_TYPES: Record<string, string> = {
 
 // Returns a JPEG no larger than `size` px on its long edge. The watch decodes
 // a 480 px image far faster than a full screenshot and it travels in one or two
-// packets over a relayed tailnet path.
+// packets over a relayed tailnet path. A GIF or animated WebP comes back as an
+// animated WebP (thumb.ts), or as this still when that cannot be made.
 async function thumbnail(source: { path?: string; bytes?: Uint8Array }, size: number): Promise<Response> {
+  const headers = { "cache-control": "private, max-age=3600" }
+  const animated = await animatedThumbnail(source, size)
+  if (animated) return new Response(animated, { headers: { ...headers, "content-type": "image/webp" } })
   const arg = source.path ? `${source.path}[0]` : "-"
-  const proc = Bun.spawn(
+  const out = await convert(
     ["convert", arg, "-auto-orient", "-background", "#101014", "-flatten", "-resize", `${size}x${size}>`, "-quality", "82", "jpeg:-"],
-    { stdin: source.bytes ? "pipe" : "ignore", stdout: "pipe", stderr: "ignore" },
+    source.path ? undefined : source.bytes,
   )
-  if (source.bytes && proc.stdin) {
-    ;(proc.stdin as any).write(source.bytes)
-    ;(proc.stdin as any).end()
-  }
-  const timer = setTimeout(() => proc.kill(), 15_000)
-  const out = await new Response(proc.stdout).arrayBuffer()
-  const code = await proc.exited
-  clearTimeout(timer)
-  if (code !== 0 || out.byteLength === 0) return json({ error: "thumbnail_failed" }, 422)
-  return new Response(out, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=3600" } })
+  if (!out) return json({ error: "thumbnail_failed" }, 422)
+  return new Response(out, { headers: { ...headers, "content-type": "image/jpeg" } })
 }
 
 /** Whether a file starts like a picture (PNG, JPEG, GIF, WebP, BMP). */
@@ -924,6 +922,14 @@ function slimMessages(body: any, sessionId: string) {
     // Tool results (a page rendered as a picture, a screenshot) carry files as data: URIs the same way.
     if (msg?.type === "assistant" && Array.isArray(msg.content)) {
       msg.content.forEach((p: any, part: number) => {
+        // The agent's own file in its answer carries its bytes as a data: URI and nothing else: without a
+        // reference the watch could neither open it nor quote it into a question (Codex on #1).
+        if (p?.type === "file" && typeof p.uri === "string" && p.uri.startsWith("data:")) {
+          p.ocw = { session: sessionId, message: msg.id, part }
+          p.size = Math.floor(((p.uri.length - p.uri.indexOf(",") - 1) * 3) / 4)
+          if (p.uri.length > INLINE_KEEP) p.uri = ""
+          return
+        }
         const items = p?.type === "tool" ? p.state?.content : undefined
         if (!Array.isArray(items)) return
         slimToolContent(items, sessionId, msg.id, p.id, part)
@@ -948,6 +954,10 @@ const EXT_BY_MIME: Record<string, string> = {
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+  // Recordings: a saved copy must keep an extension ffprobe and the watch can go by (media.ts).
+  "video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm", "video/x-matroska": ".mkv",
+  "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac", "audio/wav": ".wav", "audio/x-wav": ".wav",
+  "audio/ogg": ".ogg", "audio/opus": ".opus", "audio/flac": ".flac", "audio/webm": ".weba",
 }
 
 /** Saved attachments and marks are a cache: files not opened for a week are removed (checked at most hourly). */
@@ -967,6 +977,13 @@ function pruneDir(dirPath: string) {
   } catch {}
 }
 
+/** A file part as an attachment: its bytes out of the data: URI, or the file on this machine it names. */
+function fileOfUri(c: any) {
+  const m = c.uri.match(/^data:([^;,]*)(;base64)?,/)
+  if (m) return { name: c.name, mime: c.mime || m[1], data: m[2] ? c.uri.slice(m[0].length) : Buffer.from(decodeURIComponent(c.uri.slice(m[0].length))).toString("base64") }
+  return c.uri.startsWith("file://") ? { name: c.name, mime: c.mime, source: { type: "uri", uri: c.uri } } : undefined
+}
+
 async function attachment(url: URL): Promise<Response> {
   const session = url.searchParams.get("session") ?? ""
   const message = url.searchParams.get("message") ?? ""
@@ -974,24 +991,27 @@ async function attachment(url: URL): Promise<Response> {
   const part = Number(url.searchParams.get("part") ?? "-1")
   const item = Number(url.searchParams.get("item") ?? "-1")
   const call = url.searchParams.get("call") ?? ""
-  const tool = url.searchParams.has("part") || url.searchParams.has("call")
+  // part without item: the agent's own file part, which is the file itself rather than a tool's result.
+  const own = !call && !url.searchParams.has("item") && url.searchParams.has("part")
+  const tool = !own && (url.searchParams.has("part") || url.searchParams.has("call"))
   if (!/^ses_[A-Za-z0-9]+$/.test(session) || !/^msg_[A-Za-z0-9]+$/.test(message)) return json({ error: "invalid_request" }, 400)
   if (call && !/^[A-Za-z0-9_.:-]{1,128}$/.test(call)) return json({ error: "invalid_request" }, 400)
-  if (tool ? !((call || (Number.isInteger(part) && part >= 0)) && Number.isInteger(item) && item >= 0) : !(Number.isInteger(index) && index >= 0)) return json({ error: "invalid_request" }, 400)
+  if (own ? !(Number.isInteger(part) && part >= 0)
+    : tool ? !((call || (Number.isInteger(part) && part >= 0)) && Number.isInteger(item) && item >= 0)
+      : !(Number.isInteger(index) && index >= 0)) return json({ error: "invalid_request" }, 400)
   const u = getUpstream()
   const res = await fetch(`http://127.0.0.1:${u.port}/api/session/${session}/message/${message}`, { headers: { authorization: upstreamAuth(u) }, signal: AbortSignal.timeout(20_000) })
   if (!res.ok) return json({ error: "not_found" }, res.status === 404 ? 404 : 502)
   const msg: any = ((await res.json()) as any)?.data
   let f: any
-  if (tool) {
+  if (own) {
+    const c = msg?.content?.[part]
+    if (c?.type === "file" && typeof c.uri === "string") f = fileOfUri(c)
+  } else if (tool) {
     // A tool result's file: the same fields as a pasted one, with the bytes in a data: URI.
     const owner = call && Array.isArray(msg?.content) ? msg.content.find((p: any) => p?.type === "tool" && p.id === call) : msg?.content?.[part]
     const c = owner?.state?.content?.[item]
-    if (c?.type === "file" && typeof c.uri === "string") {
-      const m = c.uri.match(/^data:([^;,]*)(;base64)?,/)
-      f = m ? { name: c.name, mime: c.mime || m[1], data: m[2] ? c.uri.slice(m[0].length) : Buffer.from(decodeURIComponent(c.uri.slice(m[0].length))).toString("base64") }
-        : c.uri.startsWith("file://") ? { name: c.name, mime: c.mime, source: { type: "uri", uri: c.uri } } : undefined
-    }
+    if (c?.type === "file" && typeof c.uri === "string") f = fileOfUri(c)
   } else f = Array.isArray(msg?.files) ? msg.files[index] : undefined
   if (!f) return json({ error: "not_found" }, 404)
   const mime = String(f.mime ?? "application/octet-stream")
@@ -1321,6 +1341,14 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     }
     return thumbnail({ path: file }, size)
   }
+  // A recording on this machine: what it is, a still (or its sound drawn), and one small playable copy (media.ts).
+  if (path === "/watch/media" && req.method === "GET") {
+    server.timeout(req, 0) // a transcode of a long clip takes longer than the default request budget
+    pruneDir(MEDIA_DIR)
+    const res = await mediaRoute(url)
+    if (res) return res
+  }
+
   // Thumbnail of posted image bytes (data: URIs inside messages).
   // An OpenCode step-by-step explainer, read whole (the text reader truncates long lines) with a version for
   // the manifest and each frame, so the watch can tell a regenerated explainer from the one it has.

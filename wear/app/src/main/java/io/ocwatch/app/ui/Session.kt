@@ -6,6 +6,18 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.DisposableEffect
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.painter.Painter
+import kotlin.math.roundToInt
 import android.util.Base64
 import android.util.LruCache
 import androidx.compose.foundation.Image
@@ -13,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -74,7 +87,9 @@ import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.path
 import io.ocwatch.app.net.text
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -92,6 +107,9 @@ private fun rowVersion(r: TRow, open: Boolean, t: Transcript): Any = when (r) {
     is TRow.Say -> r.part.text
     is TRow.Think -> listOf(open, r.part.text, r.part.done)
     is TRow.Tools -> listOf(open, r.parts.map { listOf(it.name, it.status, it.inputText, it.input, it.content, it.error, it.metadata) })
+    is TRow.Files -> r.parts.map { it.input }
+    // The card changes when it is answered, which is a message of its own arriving after it.
+    is TRow.Card -> listOf(r.part.input, r.part.status, t.items.lastOrNull()?.id, t.items.size)
     is TRow.Note -> listOf(r.msg.json, r.msg.type == "shell" &&      // a shell result waiting in the inbox adds its actions
         t.inbox.any { isShellResult(it) && it.path("payload", "metadata", "shellID").text == r.msg.json["shellID"].text })
     is TRow.Failure -> r.msg.json
@@ -103,6 +121,10 @@ sealed class TRow(val key: String) {
     class Block(val msg: Msg, val block: MdBlock, i: Int, n: Int) : TRow("b" + msg.id + i + "-" + n)
     class Think(val msg: Msg, val part: Part, i: Int) : TRow("r" + msg.id + i)
     class Tools(val msg: Msg, val parts: List<Part>, i: Int) : TRow("x" + msg.id + i)
+    /** Files the answer itself carries: pictures, films, recordings, documents. */
+    class Files(val msg: Msg, val parts: List<Part>, i: Int) : TRow("f" + msg.id + i)
+    /** The card the agent leaves at the end of a turn (`next_step`): a recap, a question, its answers. */
+    class Card(val msg: Msg, val part: Part) : TRow("c" + msg.id + part.id)
     class Note(val msg: Msg) : TRow("n" + msg.id)
     class Failure(val msg: Msg) : TRow("e" + msg.id)
 }
@@ -116,7 +138,7 @@ private fun blocksOf(p: Part): List<MdBlock> {
     return markdownBlocks(text).also { blockCache[p] = text to it }
 }
 
-private fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean): List<TRow> {
+internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean): List<TRow> {
     val rows = ArrayList<TRow>()
     for (m in t.items) {
         when (m.type) {
@@ -129,12 +151,27 @@ private fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean): L
                     when (p.kind) {
                         "text" -> if (p.text.isBlank()) { if (!p.done) rows.add(TRow.Say(m, p, i)) } else blocksOf(p).forEachIndexed { n, b -> rows.add(TRow.Block(m, b, i, n)) }
                         "reasoning" -> if (showThinking || !p.done) rows.add(TRow.Think(m, p, i))
+                        // Files the answer carries (a picture it made, a recording it took) belong in the
+                        // transcript where they were put, not behind a tool line.
+                        "file" -> {
+                            val start = i
+                            val group = ArrayList<Part>()
+                            while (i < parts.size && parts[i].kind == "file") { group.add(parts[i]); i++ }
+                            i--
+                            rows.add(TRow.Files(m, group, start))
+                        }
                         "tool" -> {
                             val start = i
                             val group = ArrayList<Part>()
                             while (i < parts.size && parts[i].kind == "tool") { group.add(parts[i]); i++ }
                             i--
-                            rows.add(TRow.Tools(m, group, start))
+                            // The card left at the end of a turn is the card itself, never one more tool line —
+                            // unless the call failed, which the card has nothing to say about: a failed one stays
+                            // an ordinary tool line, with its error and its details (Codex on #1, round 2).
+                            val card = { p: Part -> p.name == NEXT_STEP && p.status != "error" && p.error.isEmpty() }
+                            val rest = group.filterNot(card)
+                            if (rest.isNotEmpty()) rows.add(TRow.Tools(m, rest, start))
+                            for (p in group) if (card(p)) rows.add(TRow.Card(m, p))
                         }
                     }
                     i++
@@ -148,6 +185,9 @@ private fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean): L
     }
     return rows
 }
+
+/** Files of one tool result shown in the transcript; past these only their number is said. */
+private const val TOOL_FILES_SHOWN = 3
 
 // ------------------------------------------------------------------- screen
 
@@ -197,6 +237,12 @@ fun SessionScreen(sessionId: String) {
     val busy = store.busy.containsKey(sessionId)
     val permission = store.permissions.firstOrNull { it["sessionID"].text == sessionId }
     val form = store.forms.firstOrNull { it["sessionID"].text == sessionId }
+    // The card the agent left at the end of its newest answer, while nothing has answered it yet. It is a row of
+    // the conversation like any other, never a sheet over it: a wearer who opens the conversation to read it was
+    // pushed into a full-screen question and lost the place they were reading (2026-12-04, the user). Only a
+    // permission or a form, which hold the agent up until they are answered, take the dial.
+    val card = if (busy) null else liveNextStep(t)
+    val sheet = permission != null || form != null
     val state = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
     // Where the wearer was reading, kept per conversation: coming back from a link, a file or the terminal,
@@ -256,10 +302,20 @@ fun SessionScreen(sessionId: String) {
         if (restored) placed = true
     }
     LaunchedEffect(t) {
-        snapshotFlow { t.items.lastOrNull()?.parts?.lastOrNull()?.let { it.text.length + it.inputText.length } ?: 0 }.collectLatest {
-            // Never while a finger or the bezel is moving the list: that would snatch the scroll away.
-            if (follow && restored && t.loaded && !state.isScrollInProgress) runCatching { state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
-        }
+        // conflate, not collectLatest: a paragraph that streams faster than the wait would cancel the wait every
+        // time and the view would never follow at all (Codex on #1). Here each turn does its work and then sleeps,
+        // and the newest length is waiting when it wakes.
+        snapshotFlow { t.items.lastOrNull()?.parts?.lastOrNull()?.let { it.text.length + it.inputText.length } ?: 0 }
+            .conflate()
+            .collect {
+                // Never while a finger or the bezel is moving the list: that would snatch the scroll away. The end
+                // is kept in view, not chased: while it is already on screen the view stands still, so a block that
+                // grows word by word can be read instead of jumping (2026-12-04, the user).
+                if (follow && restored && t.loaded && !state.isScrollInProgress && !atEnd()) {
+                    runCatching { state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
+                }
+                delay(STREAM_SCROLL_MS)
+            }
     }
 
     val title = info?.title?.ifEmpty { "新会话" } ?: "会话"
@@ -306,6 +362,10 @@ fun SessionScreen(sessionId: String) {
                         is TRow.Say -> AssistantText(r.part)
                         is TRow.Think -> ThinkRow(r.part, expanded.contains(r.key)) { if (!expanded.remove(r.key)) expanded.add(r.key) }
                         is TRow.Tools -> ToolGroup(r, expanded.contains(r.key), onToggle = { if (!expanded.remove(r.key)) expanded.add(r.key) }) { p -> nav.go("tool", p) }
+                        is TRow.Files -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (p in r.parts) AttachmentView(remember(p.input) { messageFile(p) }, large = true)
+                        }
+                        is TRow.Card -> NextStepRow(t, r.msg, r.part)
                         is TRow.Note -> if (r.msg.type == "shell") ShellCard(t, r.msg) { nav.go("note", r.msg) } else NoteRow(r.msg) { nav.go("note", r.msg) }
                         is TRow.Failure -> ErrorCard(r.msg.json.path("error", "message").text.ifEmpty { "模型请求失败" })
                     }
@@ -335,15 +395,21 @@ fun SessionScreen(sessionId: String) {
         RimPosition(state, keys = rimRows, gap = 7.dp, earlier = t.olderCursor != null)
         // Reply (or Stop while it works) appears when the wearer reaches the end, like the edge button did.
         FloatingAction(
-            if (busy) "停止" else "回复", if (busy) Ic.Stop else Ic.Reply, visible = atEnd() && permission == null && form == null,
+            if (busy) "停止" else "回复", if (busy) Ic.Stop else Ic.Reply, visible = atEnd() && !sheet,
             container = if (busy) T.c.red else T.c.accent, content = if (busy) Color(0xFF2A0B0E) else T.c.onAccent,
         ) { if (busy) store.act("停止") { store.interrupt(sessionId) } else nav.go("compose", Drafts.forSession(sessionId)) }
         // Reading further up while new content arrives: one tap back to the latest.
-        if (!follow && restored && !atEnd() && permission == null && form == null) Box(
+        if (!follow && restored && !atEnd() && !sheet) Box(
             Modifier.align(Alignment.BottomCenter).offset(x = 56.dp).padding(bottom = 26.dp).size(30.dp).clip(CircleShape).background(T.c.surfaceHi)
                 .clickable { Haptics.tick(ctx); follow = true; scope.launch { runCatching { state.animateScrollToItem(rows.size + 1) } } },
             contentAlignment = Alignment.Center,
-        ) { Icon(Ic.ArrowDown, "回到最新", Modifier.size(16.dp), tint = T.c.accent) }
+        ) {
+            Icon(Ic.ArrowDown, if (card != null) "下面有一个问题" else "回到最新", Modifier.size(16.dp), tint = T.c.accent)
+            // A question waiting at the end is worth a mark on the way down to it.
+            if (card != null) Box(
+                Modifier.align(Alignment.TopEnd).padding(2.dp).size(7.dp).clip(CircleShape).background(T.c.accent),
+            )
+        }
         if (permission != null) PermissionSheet(permission)
         else if (form != null) FormSheet(form)
     }
@@ -396,12 +462,16 @@ class Attachment(
     val name: String,
     val mime: String,
     val size: Long,
-    val image: Boolean,
+    val kind: FileKind,
     val thumb: String?, // what to draw small
     val zoom: String?, // what to open full size
     val path: String?, // a file on the PC
     val ref: String?, // query for /watch/attachment when the bytes live in the message
-)
+) {
+    val image: Boolean get() = kind == FileKind.Image
+    /** A film or a recording of sound: it is played, not looked at. */
+    val media: Boolean get() = kind == FileKind.Video || kind == FileKind.Audio
+}
 
 fun attachmentsOf(j: JsonObject): List<Attachment> = j["files"].arr.mapNotNull { it.obj }.map { f ->
     val mime = f["mime"].text
@@ -413,19 +483,38 @@ fun attachmentsOf(j: JsonObject): List<Attachment> = j["files"].arr.mapNotNull {
     }
     val data = f["data"].text
     val ref = f["ocw"].obj?.let { "session=${it["session"].text}&message=${it["message"].text}&index=${it["index"].long}" }
-    val image = isImageUri(src, mime) || (path != null && isImageUri(path))
+    val name = f["name"].text.takeIf { it.isNotEmpty() && it != "clipboard" } ?: path?.substringAfterLast('/') ?: ""
+    val kind = fileKindOf(listOf(src, path.orEmpty(), name).firstOrNull { it.isNotEmpty() }.orEmpty(), mime)
+    val image = kind == FileKind.Image
     val inline = if (data.isNotEmpty() && image) "data:${mime.ifEmpty { "image/png" }};base64,$data" else null
     Attachment(
-        name = f["name"].text.takeIf { it.isNotEmpty() && it != "clipboard" } ?: path?.substringAfterLast('/') ?: if (image) "图片" else "附件",
+        name = name.ifEmpty { defaultName(kind) },
         mime = mime,
         size = f["size"].long,
-        image = image,
+        kind = kind,
         // The bytes kept in the message are what was sent; the original file may have changed since.
-        thumb = if (!image) null else ref?.let { "gw:/watch/attachment?$it&size=420" } ?: path ?: inline,
+        thumb = pictureFor(kind, path, ref?.let { "gw:/watch/attachment?$it&size=420" } ?: inline),
         zoom = if (!image) null else ref?.let { "gw:/watch/attachment?$it&size=1200" } ?: path ?: inline,
         path = path,
         ref = ref,
     )
+}
+
+private fun defaultName(kind: FileKind) = when (kind) {
+    FileKind.Image -> "图片"
+    FileKind.Video -> "视频"
+    FileKind.Audio -> "音频"
+    FileKind.Doc -> "文件"
+}
+
+/**
+ * The small picture that stands for a file: a picture itself, a frame of a film, the wave of a recording. A film
+ * or a recording whose bytes live only inside the message has none until it is saved on the PC.
+ */
+private fun pictureFor(kind: FileKind, path: String?, inlineOrRef: String?): String? = when (kind) {
+    FileKind.Image -> inlineOrRef ?: path
+    FileKind.Video, FileKind.Audio -> path?.let { mediaPoster(it) }
+    FileKind.Doc -> null
 }
 
 /** A file in a tool's result, as an attachment: its bytes may have come along, or wait on the PC (`ocw`). */
@@ -435,76 +524,168 @@ fun toolFile(e: JsonElement): Attachment {
     val mime = o["mime"].text
     val ref = o["ocw"].obj?.let { r ->
         val call = r["call"].text
-        "session=${r["session"].text}&message=${r["message"].text}&" + (if (call.isNotEmpty()) "call=${android.net.Uri.encode(call)}" else "part=${r["part"].long}") + "&item=${r["item"].long}"
+        val where = if (call.isNotEmpty()) "call=${pctEncode(call)}" else "part=${r["part"].long}"
+        // A file the agent put in its answer is the part itself: it has no item in it (gateway slimMessages).
+        val item = if (r["item"] != null) "&item=${r["item"].long}" else ""
+        "session=${r["session"].text}&message=${r["message"].text}&$where$item"
     }
     val path = when {
         uri.startsWith("file://") -> pcPath(uri, null, null) // suffixes off before decoding, as for links
         uri.startsWith("/") -> uri
         else -> null
     }
-    val image = mime.startsWith("image/") || isImageUri(uri)
-    val direct = uri.takeIf { it.isNotEmpty() }
+    val name = o["name"].text.ifEmpty { path?.substringAfterLast('/').orEmpty() }
+    val kind = fileKindOf(listOf(uri, path.orEmpty(), name).firstOrNull { it.isNotEmpty() }.orEmpty(), mime)
+    val direct = uri.takeIf { it.isNotEmpty() && !it.startsWith("file://") }
     return Attachment(
-        name = o["name"].text.ifEmpty { path?.substringAfterLast('/') ?: if (image) "图片" else "文件" },
+        name = name.ifEmpty { defaultName(kind) },
         mime = mime,
         size = o["size"].long,
-        image = image,
-        thumb = if (!image) null else ref?.let { "gw:/watch/attachment?$it&size=420" } ?: direct,
-        zoom = if (!image) null else ref?.let { "gw:/watch/attachment?$it&size=1200" } ?: direct,
+        kind = kind,
+        thumb = pictureFor(kind, path, ref?.let { "gw:/watch/attachment?$it&size=420" } ?: direct),
+        zoom = if (kind != FileKind.Image) null else ref?.let { "gw:/watch/attachment?$it&size=1200" } ?: direct ?: path,
         path = path,
         ref = ref,
     )
 }
 
-/** Opens a non-picture attachment the way a link to it would open: documents page by page, others as files. */
+/** A file of an answer's own (an assistant "file" part), as an attachment. */
+fun messageFile(p: Part): Attachment = toolFile(p.input ?: JsonObject(emptyMap()))
+
+/**
+ * Opens a file from a message the way it is meant to be met: a picture full screen, a film or a recording in the
+ * player, a document page by page, anything else as a file. Bytes that live only inside the message are saved on
+ * the PC first, so every one of those ways has a real file to work with.
+ */
 fun openAttachment(app: App, nav: Nav, a: Attachment) {
     when {
         a.image && a.zoom != null -> nav.go("image", a.zoom)
+        // The bytes the message carries come first: the file beside it may have been written again or deleted
+        // since, and then the wearer would watch another recording than the one in the conversation (Codex on #1,
+        // round 3). A recording that is only a path on the PC is played from there, as before.
+        a.media && a.path != null && a.ref == null -> nav.go("media", MediaArgs(a.path, a.name, a.kind))
         a.ref != null -> app.store.act("打开附件") {
             val q = a.ref.split('&').associate { it.substringBefore('=') to android.net.Uri.decode(it.substringAfter('=')) }
             val r = app.api.get("/watch/attachment", q + ("save" to "1"))
             val p = r["path"].text
-            if (p.isEmpty()) app.store.toast("打不开这个附件") else { SavedCopies.put(p, a.path); nav.go("open", OpenArgs(p, copyOf = a.path)) }
+            when {
+                p.isEmpty() -> app.store.toast("打不开这个附件")
+                a.media -> { SavedCopies.put(p, a.path); nav.go("media", MediaArgs(p, a.name, a.kind)) }
+                else -> { SavedCopies.put(p, a.path); nav.go("open", OpenArgs(p, copyOf = a.path)) }
+            }
         }
         a.path != null -> nav.go("open", OpenArgs(a.path))
         else -> app.store.toast("这个附件没有可打开的内容")
     }
 }
 
-private fun attachmentIcon(a: Attachment): ImageVector = when {
+fun attachmentIcon(a: Attachment): ImageVector = when {
+    a.kind == FileKind.Video -> Ic.Play
+    a.kind == FileKind.Audio -> Ic.Volume
+    a.kind == FileKind.Image -> Ic.Image
     a.mime.contains("pdf") || a.name.endsWith(".pdf", true) -> Ic.Book
+    a.mime.contains("sheet") || a.mime.contains("csv") || a.name.endsWith(".xlsx", true) || a.name.endsWith(".csv", true) -> Ic.Chart
+    a.mime.contains("zip") || a.name.endsWith(".zip", true) || a.name.endsWith(".tar", true) || a.name.endsWith(".gz", true) -> Ic.Stack
+    a.mime.contains("presentation") || a.name.endsWith(".pptx", true) -> Ic.Windows
+    a.mime.contains("word") || a.name.endsWith(".docx", true) -> Ic.Book
     a.mime.startsWith("text/") -> Ic.Text
-    a.mime.contains("sheet") || a.mime.contains("csv") -> Ic.Chart
     else -> Ic.File
 }
 
-/** A file in a message: a tappable picture, or a chip that opens the document. */
+private fun attachmentTint(a: Attachment): androidx.compose.ui.graphics.Color = when (attachmentIcon(a)) {
+    Ic.Book -> Color(0xFFE06C75)
+    Ic.Chart -> Color(0xFF7FD88F)
+    Ic.Stack -> Color(0xFFE5C07B)
+    else -> Color(0xFF5C9CF5)
+}
+
+/** What the PC says about a recording (how long it runs, how it is shaped), asked once and kept. */
+@Composable
+private fun rememberMedia(a: Attachment): MediaInfo? {
+    val app = LocalApp.current
+    val info by produceState<MediaInfo?>(null, a.path, a.kind) {
+        if (a.media && a.path != null) value = mediaInfo(app, a.path)
+    }
+    return info
+}
+
+/**
+ * A file in a message, shown as what it is: a picture (animated ones animate), a film as a frame of itself with
+ * its length and a play key, a recording as its own wave with a play key, anything else as a line that says what
+ * it is and how large, opening in the reader the app already has. Long-press puts the file into the next message.
+ */
 @Composable
 fun AttachmentView(a: Attachment, modifier: Modifier = Modifier, large: Boolean = false) {
     val app = LocalApp.current
     val nav = LocalNav.current
     val ctx = LocalContext.current
-    if (a.image && a.thumb != null) {
-        RemoteImage(
+    val open = { Haptics.tick(ctx); openAttachment(app, nav, a) }
+    val quote = { Haptics.click(ctx); quoteAttachment(app, a) }
+    when {
+        a.image && a.thumb != null -> RemoteImage(
             a.thumb, modifier.fillMaxWidth().heightIn(max = if (large) 220.dp else 120.dp).clip(RoundedCornerShape(10.dp)),
             size = if (large) 900 else 420, zoomUri = a.zoom, origin = a.path,
         )
-    } else Row(
-        // Tap opens it; long-press quotes the whole file into the message being gathered.
-        modifier.clip(RoundedCornerShape(12.dp)).background(T.c.bg.copy(alpha = 0.35f)).combinedClickable(
-            onClick = { Haptics.tick(ctx); openAttachment(app, nav, a) },
-            onLongClick = { Haptics.click(ctx); quoteAttachment(app, a) },
-        )
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val pdf = attachmentIcon(a) == Ic.Book
-        Icon(attachmentIcon(a), null, Modifier.size(16.dp), tint = if (pdf) T.c.red else T.c.blue)
-        Spacer(Modifier.width(6.dp))
-        Column(Modifier.weight(1f, fill = false)) {
-            Text(a.name, style = T.t.small, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val meta = listOfNotNull(a.mime.substringAfterLast('/').uppercase().takeIf { it.isNotEmpty() && it.length <= 8 }, a.size.takeIf { it > 0 }?.let { compactBytes(it) })
-            if (meta.isNotEmpty()) Text(meta.joinToString(" · "), style = T.t.tiny, color = T.c.muted, maxLines = 1)
+        a.kind == FileKind.Video -> {
+            val info = rememberMedia(a)
+            // As wide as the row and as tall as the film itself, within reason: a card on the dial, not a wall.
+            val ratio = if (info != null && info.width > 0 && info.height > 0) (info.width.toFloat() / info.height).coerceIn(0.8f, 2.0f) else 16f / 9f
+            Box(
+                // A tall card on a round dial needs a little room at the sides, or its corners meet the curve.
+                modifier.fillMaxWidth().padding(horizontal = if (large) 5.dp else 0.dp).aspectRatio(ratio)
+                    .clip(RoundedCornerShape(12.dp)).background(T.c.surfaceHi)
+                    .combinedClickable(onClick = open, onLongClick = quote),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (a.thumb != null) RemoteImage(a.thumb, Modifier.fillMaxSize(), size = if (large) 720 else 480, scale = ContentScale.Crop, interactive = false)
+                Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xB3101014)), contentAlignment = Alignment.Center) {
+                    Icon(Ic.Play, "播放", Modifier.size(18.dp).offset(x = 1.dp), tint = Color.White)
+                }
+                val length = clockOf(info?.seconds ?: 0.0)
+                if (length.isNotEmpty()) Text(
+                    length, style = T.t.tiny, color = Color.White,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xB3101014)).padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+                if (a.thumb == null) Text(
+                    a.name, style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
+        a.kind == FileKind.Audio -> Row(
+            modifier.fillMaxWidth().padding(horizontal = if (large) 5.dp else 0.dp).clip(RoundedCornerShape(12.dp)).background(T.c.surfaceHi)
+                .combinedClickable(onClick = open, onLongClick = quote).padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(32.dp).clip(CircleShape).background(T.c.accent), contentAlignment = Alignment.Center) {
+                Icon(Ic.Play, "播放", Modifier.size(15.dp).offset(x = 1.dp), tint = T.c.onAccent)
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(a.name, style = T.t.small, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (a.thumb != null) RemoteImage(a.thumb, Modifier.fillMaxWidth().height(16.dp).padding(top = 2.dp), size = 360, scale = ContentScale.FillBounds, interactive = false)
+            }
+            val length = clockOf(rememberMedia(a)?.seconds ?: 0.0)
+            if (length.isNotEmpty()) {
+                Spacer(Modifier.width(6.dp))
+                Text(length, style = T.t.tiny, color = T.c.muted, maxLines = 1)
+            }
+        }
+        else -> Row(
+            // Tap opens it; long-press quotes the whole file into the message being gathered.
+            modifier.clip(RoundedCornerShape(12.dp)).background(T.c.bg.copy(alpha = 0.35f))
+                .combinedClickable(onClick = open, onLongClick = quote)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(attachmentIcon(a), null, Modifier.size(16.dp), tint = attachmentTint(a))
+            Spacer(Modifier.width(6.dp))
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(a.name, style = T.t.small, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val meta = listOfNotNull(a.mime.substringAfterLast('/').uppercase().takeIf { it.isNotEmpty() && it.length <= 8 }, a.size.takeIf { it > 0 }?.let { compactBytes(it) })
+                if (meta.isNotEmpty()) Text(meta.joinToString(" · "), style = T.t.tiny, color = T.c.muted, maxLines = 1)
+            }
         }
     }
 }
@@ -549,6 +730,12 @@ private fun AssistantText(part: Part) {
     }
 }
 
+/** How often the view follows a stream at most: four times a second is enough to keep the end in sight. */
+private const val STREAM_SCROLL_MS = 250L
+
+/** How much of a thought still being written is shown: enough to read, little enough to stand still. */
+private const val THINKING_TAIL = 220
+
 @Composable
 private fun ThinkRow(part: Part, open: Boolean, onToggle: () -> Unit) {
     val secs = if (part.ended > part.started && part.started > 0) (part.ended - part.started) / 1000 else 0
@@ -560,7 +747,11 @@ private fun ThinkRow(part: Part, open: Boolean, onToggle: () -> Unit) {
             if (!part.done) { Spacer(Modifier.width(6.dp)); Dots(T.c.purple) }
         }
         if (open || !part.done) {
-            val text = if (open) part.text else part.text.takeLast(160).let { if (part.text.length > 160) "…$it" else it }
+            // While it is still thinking, the newest lines only, open or not: the whole of a thought that grows
+            // word by word made the row grow without end, which pulled the conversation down on every word and
+            // could not be read (2026-12-04, the user). All of it is there once the thought is done.
+            val tail = part.text.takeLast(THINKING_TAIL).let { if (part.text.length > THINKING_TAIL) "…$it" else it }
+            val text = if (open && part.done) part.text else tail
             if (text.isNotBlank()) Text(text.trim(), style = T.t.small.copy(fontStyle = FontStyle.Italic), color = T.c.muted, modifier = Modifier.padding(start = 18.dp, top = 2.dp))
         }
     }
@@ -643,7 +834,7 @@ private fun ToolGroup(row: TRow.Tools, open: Boolean, onToggle: () -> Unit, onOp
 }
 
 @Composable
-private fun ToolLine(p: Part, onClick: () -> Unit) {
+internal fun ToolLine(p: Part, onClick: () -> Unit) {
     val nav = LocalNav.current
     val look = toolLook(p)
     val color = when (p.status) { "error" -> T.c.red; "completed" -> T.c.muted; else -> T.c.accent }
@@ -666,10 +857,14 @@ private fun ToolLine(p: Part, onClick: () -> Unit) {
             Text(look.detail.replace('\n', ' '), style = T.t.monoSmall, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (!p.done) { Spacer(Modifier.width(5.dp)); Dots() }
         }
-        val images = p.content.filter { it["type"].text == "file" }.map { toolFile(it) }.filter { it.image && it.thumb != null }
-        for (img in images.take(2)) {
-            RemoteImage(img.thumb!!, Modifier.padding(top = 5.dp).fillMaxWidth().heightIn(max = 120.dp).clip(RoundedCornerShape(8.dp)), zoomUri = img.zoom, origin = img.path)
-        }
+        // Everything the tool brought back: pictures as pictures, films and recordings playable, the rest as
+        // a line that opens it. Past a handful only their number is said, so one call cannot fill the dial.
+        val files = remember(p.content) { p.content.filter { it["type"].text == "file" }.map { toolFile(it) } }
+        for (f in files.take(TOOL_FILES_SHOWN)) AttachmentView(f, Modifier.padding(top = 5.dp))
+        if (files.size > TOOL_FILES_SHOWN) Text(
+            "还有 ${files.size - TOOL_FILES_SHOWN} 个文件", style = T.t.tiny, color = T.c.faint,
+            modifier = Modifier.padding(start = 18.dp, top = 3.dp),
+        )
         // A failed tool says so in one short line; the tool page has the whole message.
         if (p.status == "error" && p.error.isNotEmpty()) Text(
             errorLine(p.error), style = T.t.tiny, color = T.c.red.copy(alpha = 0.8f),
@@ -821,16 +1016,38 @@ fun isImageUri(uri: String, mime: String = ""): Boolean {
     return p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") || p.endsWith(".webp") || p.endsWith(".gif") || p.endsWith(".bmp")
 }
 
+/**
+ * A picture as loaded: its still (the first frame of an animation) and, for a GIF or animated WebP, the encoded
+ * bytes each view plays from (drawables are never cached: every view decodes and drops its own).
+ */
+class Picture(val still: ImageBitmap, val animation: ByteArray?)
+
 /** Decoded pictures, bounded by memory rather than count: a document page is far larger than a thumbnail. */
-private val imageCache = object : LruCache<String, ImageBitmap>(28 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
+private val imageCache = object : LruCache<String, Picture>(28 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Picture): Int = value.still.width * value.still.height * 4 + (value.animation?.size ?: 0)
 }
 
-suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? =
-    try { loadImageOrThrow(app, uri, size) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+/** Long edge an animation is played at: each frame is decoded live at this size, so it stays near the dial's. */
+private const val ANIMATION_EDGE = 480
+/** Larger encoded animations are shown still (the gateway sends at most 1.5 MB; an inline one is under 400 KB). */
+private const val ANIMATION_MAX_BYTES = 3_000_000
+
+/** A GIF (one frame or many: ImageDecoder tells), or a WebP whose VP8X header marks it animated / carries ANIM. */
+fun isAnimatedImage(b: ByteArray): Boolean {
+    fun s(at: Int) = if (b.size >= at + 4) String(b, at, 4, Charsets.ISO_8859_1) else ""
+    if (s(0) == "GIF8") return true
+    return s(0) == "RIFF" && s(8) == "WEBP" && s(12) == "VP8X" && b.size > 20 && ((b[20].toInt() and 0x02) != 0 || s(30) == "ANIM")
+}
+
+suspend fun loadImage(app: App, uri: String, size: Int = 420): ImageBitmap? = loadPicture(app, uri, size)?.still
+
+suspend fun loadPicture(app: App, uri: String, size: Int = 420): Picture? =
+    try { loadPictureOrThrow(app, uri, size) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
 
 /** [loadImage], telling why it failed (an [io.ocwatch.app.net.ApiException] carries the HTTP status). */
-suspend fun loadImageOrThrow(app: App, uri: String, size: Int = 420): ImageBitmap? = withContext(Dispatchers.IO) {
+suspend fun loadImageOrThrow(app: App, uri: String, size: Int = 420): ImageBitmap? = loadPictureOrThrow(app, uri, size)?.still
+
+suspend fun loadPictureOrThrow(app: App, uri: String, size: Int = 420): Picture? = withContext(Dispatchers.IO) {
     // Long URIs (inline pictures) are keyed by a SHA-256 of the whole URI: distinct URIs never share a bitmap.
     val key = if (uri.length > 200) "sha256:" + sha256Hex(uri) else uri
     imageCache.get("$key@$size")?.let { return@withContext it }
@@ -853,9 +1070,58 @@ suspend fun loadImageOrThrow(app: App, uri: String, size: Int = 420): ImageBitma
         var sample = 1
         while (opts.outWidth / sample > size * 2 || opts.outHeight / sample > size * 2) sample *= 2
         BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply { inSampleSize = sample })
-    }?.asImageBitmap()
-    if (bmp != null) imageCache.put("$key@$size", bmp)
-    bmp
+    }?.asImageBitmap() ?: return@withContext null
+    val pic = Picture(bmp, bytes.takeIf { it.size <= ANIMATION_MAX_BYTES && isAnimatedImage(it) })
+    imageCache.put("$key@$size", pic)
+    pic
+}
+
+/** An animation decoded at no more than [size] (and [ANIMATION_EDGE]) on its long edge; null for a single frame. */
+private fun decodeAnimation(bytes: ByteArray, size: Int): AnimatedImageDrawable? {
+    val edge = minOf(size, ANIMATION_EDGE)
+    val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+        val w = info.size.width
+        val h = info.size.height
+        val scale = edge.toFloat() / maxOf(w, h, 1)
+        if (scale < 1f) decoder.setTargetSize(maxOf(1, (w * scale).roundToInt()), maxOf(1, (h * scale).roundToInt()))
+    }
+    return d as? AnimatedImageDrawable
+}
+
+/** Draws an [AnimatedImageDrawable] in Compose: each frame it announces redraws the painter. */
+private class AnimationPainter(private val d: AnimatedImageDrawable) : Painter() {
+    private var frame by mutableIntStateOf(0)
+    private val main = Handler(Looper.getMainLooper())
+    // Held here: a drawable keeps its callback only weakly.
+    private val callback = object : Drawable.Callback {
+        override fun invalidateDrawable(who: Drawable) { frame++ }
+        override fun scheduleDrawable(who: Drawable, what: Runnable, `when`: Long) { main.postAtTime(what, `when`) }
+        override fun unscheduleDrawable(who: Drawable, what: Runnable) { main.removeCallbacks(what) }
+    }
+    override val intrinsicSize: Size get() = Size(d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+    fun start() { d.callback = callback; d.start() }
+    fun stop() { d.stop(); d.callback = null }
+    override fun DrawScope.onDraw() {
+        frame // read, so a new frame draws again
+        d.setBounds(0, 0, size.width.roundToInt(), size.height.roundToInt())
+        drawIntoCanvas { d.draw(it.nativeCanvas) }
+    }
+}
+
+/** The animation in [bytes], playing while on screen and stopped when it leaves; null until decoded (or if it cannot be). */
+@Composable
+private fun rememberAnimation(bytes: ByteArray?, size: Int): Painter? {
+    if (bytes == null) return null
+    val drawable by produceState<AnimatedImageDrawable?>(null, bytes, size) {
+        value = withContext(Dispatchers.IO) { runCatching { decodeAnimation(bytes, size) }.getOrNull() }
+    }
+    val d = drawable ?: return null
+    val painter = remember(d) { AnimationPainter(d) }
+    DisposableEffect(painter) {
+        painter.start()
+        onDispose { painter.stop() }
+    }
+    return painter
 }
 
 /**
@@ -959,21 +1225,32 @@ fun quoteAttachment(app: App, a: Attachment) {
 }
 
 @Composable
-fun RemoteImage(uri: String, modifier: Modifier = Modifier, size: Int = 420, scale: ContentScale = ContentScale.Fit, zoomUri: String? = null, origin: String? = null) {
+fun RemoteImage(
+    uri: String,
+    modifier: Modifier = Modifier,
+    size: Int = 420,
+    scale: ContentScale = ContentScale.Fit,
+    zoomUri: String? = null,
+    origin: String? = null,
+    /** False where the picture is part of another screen (a film's still, a voice note's wave): it is not opened by itself. */
+    interactive: Boolean = true,
+) {
     val app = LocalApp.current
     val nav = LocalNav.current
-    val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, size) }
-    val b = bmp
+    val pic by produceState<Picture?>(null, uri) { value = loadPicture(app, uri, size) }
+    val p = pic
     val ctx = LocalContext.current
-    // Tap to look closely; long-press to quote the picture in the message being gathered.
-    if (b != null) Image(
-        b, null,
-        modifier.combinedClickable(
+    // A GIF or animated WebP plays; until it is decoded (or if it cannot be) its first frame shows.
+    val animation = rememberAnimation(p?.animation, size)
+    // Tap to look closely; long-press to quote the picture (its first frame, for an animation) in the message being gathered.
+    if (p != null) {
+        val clicks = if (!interactive) modifier else modifier.combinedClickable(
             onClick = { nav.go("image", zoomUri ?: uri) },
-            onLongClick = { Haptics.click(ctx); quoteImage(app, zoomUri ?: uri, b, origin) },
-        ),
-        contentScale = scale,
-    )
+            onLongClick = { Haptics.click(ctx); quoteImage(app, zoomUri ?: uri, p.still, origin) },
+        )
+        if (animation != null) Image(animation, null, clicks, contentScale = scale)
+        else Image(p.still, null, clicks, contentScale = scale)
+    }
     else Box(modifier.height(40.dp).background(T.c.surfaceHi), contentAlignment = Alignment.Center) { Icon(Ic.Image, null, Modifier.size(16.dp), tint = T.c.faint) }
 }
 

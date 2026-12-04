@@ -85,6 +85,19 @@ fun rememberChrome(key: Any?, shown: Boolean = false): Chrome {
     return c
 }
 
+/**
+ * Who wants the dial lit. The screen stays on while any of them does, so one letting go does not put it out from
+ * under another: a film went dark the moment the agent finished working, because both set the same flag
+ * (Codex on #1, round 5).
+ */
+object ScreenAwake {
+    private val reasons = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    fun hold(view: android.view.View, reason: String, on: Boolean) {
+        if (on) reasons.add(reason) else reasons.remove(reason)
+        view.keepScreenOn = reasons.isNotEmpty()
+    }
+}
+
 /** A full-screen work surface (marking, a terminal): no clock over it. */
 @Composable
 fun NoClock() {

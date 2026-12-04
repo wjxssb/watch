@@ -45,6 +45,16 @@ class SessionInfo(json: JsonObject) {
     val updated: Long get() = maxOf(json.path("time", "updated").long, json.path("time", "idle").long, json.path("time", "created").long)
     val outcome: String get() = json["outcome"].text
     val cost: Double get() = json["cost"].double
+
+    /**
+     * A session a tool runs for itself, not a conversation: one in tool-owned state on the PC (~/.local/share,
+     * ~/.local/state, never a user project), or the engineering-memory probe that comes and goes every half hour.
+     */
+    val machine: Boolean get() = title == "Memory probe" || MACHINE_DIR.containsMatchIn(directory)
+
+    private companion object {
+        val MACHINE_DIR = Regex("(^|/)\\.local/(share|state)(/|$)")
+    }
 }
 
 /** One piece of an assistant message. */
@@ -137,7 +147,35 @@ class Store(val api: Api, val link: Link) {
         while (transcripts.size > keepTranscripts) transcripts.remove(transcripts.keys.first())
         return t
     }
-    fun session(id: String): SessionInfo? = sessions.firstOrNull { it.id == id }
+    /**
+     * Machine sessions ([SessionInfo.machine]) never join [sessions] (the conversation list); the few seen lately
+     * are kept here so one opened by id (a notification, a link) still has its title and folder.
+     */
+    private val offList = object : LinkedHashMap<String, SessionInfo>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SessionInfo>?) = size > 16
+    }
+
+    fun session(id: String): SessionInfo? = sessions.firstOrNull { it.id == id } ?: offList[id]
+
+    /** The conversations among [list]; the machine sessions in it go to [offList]. */
+    private fun conversations(list: List<SessionInfo>): List<SessionInfo> {
+        list.filter { it.machine }.forEach { offList[it.id] = it }
+        return list.filterNot { it.machine }
+    }
+
+    /** Puts a session read afresh where it belongs: updated in place, added to the list, or kept off it. */
+    private fun place(j: JsonObject) {
+        val id = j["id"].text
+        val info = SessionInfo(j)
+        if (info.machine) {
+            sessions.removeAll { it.id == id }
+            offList[id]?.let { it.json = j } ?: offList.put(id, info)
+            return
+        }
+        offList.remove(id)
+        val existing = sessions.firstOrNull { it.id == id }
+        if (existing != null) existing.json = j else sessions.add(0, info)
+    }
 
     fun toast(message: String) {
         toasts.tryEmit(message)
@@ -246,6 +284,7 @@ class Store(val api: Api, val link: Link) {
     fun reset() {
         disconnect()
         sessions.clear()
+        offList.clear()
         sessionsLoaded = false
         busy.clear()
         permissions.clear()
@@ -426,7 +465,7 @@ class Store(val api: Api, val link: Link) {
         val r = api.get("/api/session", mapOf("limit" to "40", "order" to "desc", "search" to search?.ifBlank { null }))
         val list = r["data"].arr.mapNotNull { it.obj }.map { SessionInfo(it) }
         sessions.clear()
-        sessions.addAll(list)
+        sessions.addAll(conversations(list))
         sessionsCursor = r.path("cursor", "next").text.ifEmpty { null }.takeIf { list.size >= 40 }
         sessionsLoaded = true
     }
@@ -436,14 +475,13 @@ class Store(val api: Api, val link: Link) {
         val r = api.get("/api/session", mapOf("limit" to "40", "cursor" to cur))
         val list = r["data"].arr.mapNotNull { it.obj }.map { SessionInfo(it) }
         val known = sessions.map { it.id }.toSet()
-        sessions.addAll(list.filter { it.id !in known })
+        sessions.addAll(conversations(list).filter { it.id !in known })
         sessionsCursor = r.path("cursor", "next").text.ifEmpty { null }.takeIf { list.isNotEmpty() }
     }
 
     private suspend fun refreshSession(id: String) {
         val j = runCatching { api.data("/api/session/$id").obj }.getOrNull() ?: return
-        val existing = session(id)
-        if (existing != null) existing.json = j else sessions.add(0, SessionInfo(j))
+        place(j)
     }
 
     // ------------------------------------------------------------ transcripts
@@ -451,6 +489,8 @@ class Store(val api: Api, val link: Link) {
     suspend fun loadTranscript(t: Transcript, force: Boolean = false) {
         if (t.loading || (t.loaded && !force)) return
         t.loading = true
+        // Opened by id while not in the list (a machine session, or one past the pages read): learn its title and folder.
+        if (session(t.sessionId) == null) scope.launch { refreshSession(t.sessionId) }
         try {
             fetchTail(t)
             t.loaded = true
@@ -527,6 +567,9 @@ class Store(val api: Api, val link: Link) {
                     ended = c.path("time", "completed").long
                     done = status == "completed" || status == "error"
                 }
+                // A file the answer itself carries (a picture, a recording, a document), beside the ones a tool
+                // returns: kept whole, so the transcript can show it where it belongs.
+                "file" -> Part("file").apply { input = c; text = c["name"].text; done = true }
                 "reasoning" -> Part("reasoning").apply {
                     text = c["text"].text
                     started = c.path("time", "created").long
@@ -692,7 +735,8 @@ class Store(val api: Api, val link: Link) {
                     scope.launch { refreshContext(t) }
                 }
                 scope.launch { refreshSession(sid) }
-                if (wasBusy && type != "session.idle") alerts.tryEmit(Alert.Finished(sid, type.endsWith("succeeded")))
+                // A machine session finishing is no news for the wearer (no buzz, no notification).
+                if (wasBusy && type != "session.idle" && offList[sid] == null) alerts.tryEmit(Alert.Finished(sid, type.endsWith("succeeded")))
             }
             type == "session.usage.updated" -> Unit
             type.startsWith("session.inbox.") -> {
@@ -710,10 +754,11 @@ class Store(val api: Api, val link: Link) {
             }
             type == "session.created" -> scope.launch { refreshSession(sid) }
             type == "session.renamed" -> session(sid)?.let { s ->
-                s.json = JsonObject(s.json + ("title" to kotlinx.serialization.json.JsonPrimitive(d["title"].text)))
+                place(JsonObject(s.json + ("title" to kotlinx.serialization.json.JsonPrimitive(d["title"].text))))
             }
             type == "session.deleted" -> {
                 sessions.removeAll { it.id == sid }
+                offList.remove(sid)
                 transcripts.remove(sid)
             }
             type == "session.updated" || type == "session.moved" || type.startsWith("session.model.") ||
@@ -753,12 +798,19 @@ class Store(val api: Api, val link: Link) {
         val body = if (directory.isNullOrEmpty()) jsonOf("metadata" to mapOf("client" to "watch"))
         else jsonOf("location" to mapOf("directory" to directory), "metadata" to mapOf("client" to "watch"))
         val j = api.post("/api/session", body)["data"].obj ?: throw ApiException(500, "", "创建会话失败")
-        val s = SessionInfo(j)
-        if (session(s.id) == null) sessions.add(0, s)
-        return s.id
+        if (session(j["id"].text) == null) place(j)
+        return j["id"].text
     }
 
-    suspend fun prompt(sessionId: String, text: String, delivery: String? = null, files: List<JsonObject> = emptyList(), agents: List<String> = emptyList()) {
+    suspend fun prompt(
+        sessionId: String,
+        text: String,
+        delivery: String? = null,
+        files: List<JsonObject> = emptyList(),
+        agents: List<String> = emptyList(),
+        /** Extra marks on the message: which card a tapped answer came from, and so on. */
+        metadata: Map<String, Any?> = emptyMap(),
+    ) {
         api.post(
             "/api/session/$sessionId/prompt",
             jsonOf(
@@ -766,7 +818,7 @@ class Store(val api: Api, val link: Link) {
                 "delivery" to delivery,
                 "files" to files.ifEmpty { null },
                 "agents" to agents.map { mapOf("name" to it) }.ifEmpty { null },
-                "metadata" to mapOf("opencode.interactive" to mapOf("client" to "watch", "sessionID" to sessionId)),
+                "metadata" to (mapOf<String, Any?>("opencode.interactive" to mapOf("client" to "watch", "sessionID" to sessionId)) + metadata),
             ),
         )
         busy[sessionId] = busy[sessionId] ?: "busy"

@@ -50,10 +50,16 @@ import kotlin.math.min
  * What the wearer is looking at, frozen, to mark up for the agent: circle something with a finger, or drag a
  * box. Done puts the marked picture into a message with each mark's place in words, ready to send.
  *
- * [subject] says what the picture is ("「微信」窗口", "《报告.pdf》第 3 页"); [sessionId] is the conversation
- * it goes to (a new one when null).
+ * [subject] says what the picture is ("「微信」窗口", "《报告.pdf》第 3 页", "demo.mp4 第 0:12.4"), [source] where
+ * it came from on the PC when there is such a file; [sessionId] is the conversation it goes to (a new one when
+ * null). Both travel with the picture: a marked frame without its moment, or a page without its document, is a
+ * picture of nothing in particular, and the agent cannot go back to the thing itself.
  */
-class MarkArgs(val image: ImageBitmap, val subject: String, val sessionId: String?)
+class MarkArgs(val image: ImageBitmap, val subject: String, val sessionId: String?, val source: String? = null)
+
+/** What the agent is told a mark is a picture of: the subject, and under it the file it came from. */
+fun markSubject(subject: String, source: String?): String =
+    if (source.isNullOrEmpty() || subject.contains(source)) subject else "$subject\n$source"
 
 private val INK = Color(0xFFFF6B5E)
 
@@ -86,10 +92,12 @@ fun MarkScreen(a: MarkArgs) {
                 val path = app.api.postBytes("/watch/mark", bytes).let { io.ocwatch.app.net.LenientJson.parseToJsonElement(String(it)) }
                     .let { (it as? kotlinx.serialization.json.JsonObject)?.get("path") as? JsonPrimitive }?.content
                     ?: throw IllegalStateException("没有保存成功")
-                // Just the marked picture, like any attached image; the wearer's own words go with it.
+                // The marked picture, like any attached image, and above it what it is a picture of: the window,
+                // the page, the moment of the recording — with the file it came from, so the agent can open it.
                 val draft = Drafts.forSession(a.sessionId)
                 draft.followFolder(here)
                 draft.draft.addFile(path)
+                if (a.subject.isNotEmpty()) draft.draft.addQuote(Quote(markSubject(a.subject, a.source), "标记"))
                 nav.back()
                 nav.go("compose", draft)
             } catch (e: kotlinx.coroutines.CancellationException) {

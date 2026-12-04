@@ -512,7 +512,7 @@ fun AppsEditScreen(sessionId: String) {
     val ctx = LocalContext.current
     val pins = remember { AppPins(ctx) }
     var filter by remember { mutableStateOf("") }
-    val search = rememberTextInput { filter = it }
+    val search = rememberTextInput { filter = it }      // opened with the words already searched for (below)
     var quality by remember { mutableStateOf(GameQuality.saved(ctx).ordinal) }
     Loaded("appsEdit", "选择应用", load = { desktopApps(app) }) { all, _ ->
         val keys = allKeys(all)

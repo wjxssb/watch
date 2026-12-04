@@ -73,6 +73,8 @@ class MainActivity : ComponentActivity() {
             name == "compose" && raw.startsWith("!") -> io.ocwatch.app.ui.ComposeArgs(raw.drop(1).substringBefore('|'), raw.substringAfter('|'), shell = true).also { it.prompted = true }
             name == "compose" -> io.ocwatch.app.ui.ComposeArgs(null, raw).also { it.prompted = true }
             name == "cardClose" -> io.ocwatch.app.ui.CardClose(raw, "微信", fromCard = false)
+            // "media <path>" opens the player on a file of this PC, for looking at it while it is worked on.
+            name == "media" -> io.ocwatch.app.ui.MediaArgs(raw)
             name == "textb64" -> io.ocwatch.app.ui.TextArgs("公式测试", String(android.util.Base64.decode(raw, android.util.Base64.DEFAULT)))
             else -> raw
         }
