@@ -21,6 +21,7 @@ import { handleDocs } from "./docs"
 import { liveSocket, liveCount, type LiveData } from "./live"
 import { gameRoute } from "./game"
 import { animatedThumbnail, convert } from "./thumb"
+import { mediaRoute, MEDIA_DIR } from "./media"
 
 export const VERSION = "0.1.0"
 
@@ -945,6 +946,10 @@ const EXT_BY_MIME: Record<string, string> = {
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+  // Recordings: a saved copy must keep an extension ffprobe and the watch can go by (media.ts).
+  "video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm", "video/x-matroska": ".mkv",
+  "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac", "audio/wav": ".wav", "audio/x-wav": ".wav",
+  "audio/ogg": ".ogg", "audio/opus": ".opus", "audio/flac": ".flac", "audio/webm": ".weba",
 }
 
 /** Saved attachments and marks are a cache: files not opened for a week are removed (checked at most hourly). */
@@ -1318,6 +1323,14 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     }
     return thumbnail({ path: file }, size)
   }
+  // A recording on this machine: what it is, a still (or its sound drawn), and one small playable copy (media.ts).
+  if (path === "/watch/media" && req.method === "GET") {
+    server.timeout(req, 0) // a transcode of a long clip takes longer than the default request budget
+    pruneDir(MEDIA_DIR)
+    const res = await mediaRoute(url)
+    if (res) return res
+  }
+
   // Thumbnail of posted image bytes (data: URIs inside messages).
   // An OpenCode step-by-step explainer, read whole (the text reader truncates long lines) with a version for
   // the manifest and each frame, so the watch can tell a regenerated explainer from the one it has.

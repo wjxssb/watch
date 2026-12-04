@@ -1,0 +1,230 @@
+// Video and sound from this machine, for the watch.
+//
+// A conversation can carry a recording: a screen capture the agent made, a clip the wearer attached, a voice
+// note. The watch cannot decode arbitrary codecs or containers, and a 4K ProRes file would never travel over a
+// relayed tailnet link, so the gateway asks ffmpeg for one small playable copy — H.264 baseline and AAC in an
+// MP4 whose index sits at the front — keeps it in a cache beside the attachments, and hands it out whole. The
+// watch saves it and plays it with its own hardware decoder, so it can scrub, pause and hear it.
+//
+//   GET /watch/media?path=<file>&op=info            what it is: picture or sound only, how long, how large
+//   GET /watch/media?path=<file>&op=poster&size=N   a still from the film, or the sound drawn as a wave
+//   GET /watch/media?path=<file>&op=play&size=N     the playable copy (video/mp4 or audio/mp4)
+//
+// Anything longer than [MAX_SECONDS] is refused with `too_long`: the watch then offers to open it on the PC
+// instead of making the wearer wait for a transcode and a download that would not end.
+
+import { existsSync, mkdirSync, renameSync, statSync } from "node:fs"
+import { extname, join } from "node:path"
+import { createHash } from "node:crypto"
+
+/** Long edge of the playable copy: the dial is 438 px, and a little more than that keeps a zoom sharp. */
+export const MAX_EDGE = 540
+/** Recordings longer than this are not transcoded: the watch offers the PC instead. */
+export const MAX_SECONDS = 10 * 60
+/** A source this large is not even probed (a disk image named .mov). */
+export const MAX_INPUT_BYTES = 8 * 1024 * 1024 * 1024
+
+export const VIDEO_TYPES: Record<string, string> = {
+  ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo", ".wmv": "video/x-ms-wmv", ".flv": "video/x-flv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg",
+  ".ts": "video/mp2t", ".3gp": "video/3gpp", ".ogv": "video/ogg",
+}
+
+export const AUDIO_TYPES: Record<string, string> = {
+  ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".wav": "audio/wav", ".flac": "audio/flac",
+  ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/opus", ".wma": "audio/x-ms-wma", ".amr": "audio/amr",
+  ".aiff": "audio/aiff", ".aif": "audio/aiff", ".mka": "audio/x-matroska",
+}
+
+/** "video", "audio" or undefined, by the name alone (the probe has the last word). */
+export function mediaKindOf(file: string, mime = ""): "video" | "audio" | undefined {
+  if (mime.startsWith("video/")) return "video"
+  if (mime.startsWith("audio/")) return "audio"
+  const ext = extname(file).toLowerCase()
+  if (VIDEO_TYPES[ext]) return "video"
+  if (AUDIO_TYPES[ext]) return "audio"
+  return undefined
+}
+
+export type MediaInfo = {
+  path: string
+  name: string
+  /** It has pictures as well as sound. */
+  video: boolean
+  audio: boolean
+  seconds: number
+  width?: number
+  height?: number
+  bytes: number
+  mime: string
+  /** Why it cannot be played here (the watch then offers the PC): "too_long". */
+  refused?: string
+}
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } })
+}
+
+/** Runs a command and gives back its stdout; undefined when it failed or took too long. */
+export async function run(cmd: string[], timeoutMs: number): Promise<Uint8Array | undefined> {
+  const proc = Bun.spawn(cmd, { stdin: "ignore", stdout: "pipe", stderr: "ignore" })
+  const timer = setTimeout(() => proc.kill(9), timeoutMs)
+  try {
+    const out = new Uint8Array(await new Response(proc.stdout).arrayBuffer())
+    const code = await proc.exited
+    return code === 0 ? out : undefined
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** What ffprobe says about a file, as the watch needs it; undefined when it is not a recording at all. */
+export function readProbe(text: string, file: string, bytes: number): MediaInfo | undefined {
+  let probe: any
+  try {
+    probe = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  const streams: any[] = Array.isArray(probe?.streams) ? probe.streams : []
+  // A cover picture inside an MP3 is one "video" stream of a single frame: that is sound, not film.
+  const picture = streams.find((s) => s?.codec_type === "video" && s.disposition?.attached_pic !== 1 && s.codec_name !== "mjpeg" && s.codec_name !== "png")
+  const sound = streams.find((s) => s?.codec_type === "audio")
+  if (!picture && !sound) return undefined
+  const seconds = Number(probe?.format?.duration ?? picture?.duration ?? sound?.duration ?? 0)
+  const ext = extname(file).toLowerCase()
+  return {
+    path: file,
+    name: file.substring(file.lastIndexOf("/") + 1),
+    video: Boolean(picture),
+    audio: Boolean(sound),
+    seconds: Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 10) / 10 : 0,
+    ...(picture?.width ? { width: Number(picture.width), height: Number(picture.height) } : {}),
+    bytes,
+    mime: (picture ? VIDEO_TYPES[ext] : AUDIO_TYPES[ext]) ?? (picture ? "video/mp4" : "audio/mpeg"),
+    ...(Number.isFinite(seconds) && seconds > MAX_SECONDS ? { refused: "too_long" } : {}),
+  }
+}
+
+export async function probe(file: string): Promise<MediaInfo | undefined> {
+  let st
+  try {
+    st = statSync(file)
+  } catch {
+    return undefined
+  }
+  if (!st.isFile() || st.size === 0 || st.size > MAX_INPUT_BYTES) return undefined
+  const out = await run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", file], 20_000)
+  if (!out) return undefined
+  return readProbe(new TextDecoder().decode(out), file, st.size)
+}
+
+// ------------------------------------------------------------------ the playable copy
+
+const MEDIA_DIR = join(process.env.XDG_CACHE_HOME || join(process.env.HOME ?? "/tmp", ".cache"), "opencode-watch", "media")
+
+/** One name for one file in one shape: any change to the bytes (or the size asked for) is another name. */
+export function cacheName(file: string, size: number, st: { ino: number; size: number; mtimeMs: number }, video: boolean): string {
+  const key = createHash("sha256").update(`${file}\0${st.ino}-${st.size}-${st.mtimeMs}\0${size}`).digest("hex").slice(0, 24)
+  return `${key}${video ? ".mp4" : ".m4a"}`
+}
+
+/**
+ * ffmpeg's command for the playable copy. Baseline H.264 and AAC are what every Wear OS decoder has;
+ * `+faststart` puts the index first, so playing can begin while the rest is still being saved; even
+ * dimensions are required by the encoder. The pictures are capped at `edge` on their long side.
+ */
+export function playCommand(file: string, out: string, edge: number, video: boolean): string[] {
+  const common = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", file]
+  if (!video) {
+    return [...common, "-vn", "-c:a", "aac", "-b:a", "72k", "-ac", "1", "-ar", "44100", "-movflags", "+faststart", "-f", "mp4", out]
+  }
+  return [
+    ...common,
+    "-map", "0:v:0", "-map", "0:a:0?",
+    "-vf", `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease:flags=bicubic,scale=trunc(iw/2)*2:trunc(ih/2)*2`,
+    "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1", "-preset", "veryfast", "-crf", "30",
+    "-maxrate", "900k", "-bufsize", "1800k", "-r", "24", "-g", "48", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-b:a", "72k", "-ac", "1", "-ar", "44100",
+    "-movflags", "+faststart", "-f", "mp4", out,
+  ]
+}
+
+/** Transcodes under way, by their cache name: a second watch (or a second tap) waits for the first one's work. */
+const making = new Map<string, Promise<string | undefined>>()
+
+/** The playable copy of [info], made if it is not in the cache yet; undefined when ffmpeg could not make one. */
+export async function playable(info: MediaInfo, size: number): Promise<string | undefined> {
+  const st = statSync(info.path)
+  const edge = Math.min(MAX_EDGE, Math.max(160, size))
+  const name = cacheName(info.path, edge, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs }, info.video)
+  const out = join(MEDIA_DIR, name)
+  if (existsSync(out)) return out
+  const already = making.get(name)
+  if (already) return already
+  // A whole minute of film takes a few seconds to encode; the watch waits with its download ring showing.
+  const work = (async () => {
+    mkdirSync(MEDIA_DIR, { recursive: true, mode: 0o700 })
+    const temp = `${out}.${process.pid}.part`
+    const ok = await run(playCommand(info.path, temp, edge, info.video), 10 * 60_000)
+    if (!ok || !existsSync(temp)) return undefined
+    renameSync(temp, out)
+    return out
+  })().finally(() => making.delete(name))
+  making.set(name, work)
+  return work
+}
+
+/** A still from the middle of the opening of a film, or the sound drawn as one wave: what the row shows. */
+export async function poster(info: MediaInfo, size: number): Promise<Response> {
+  const edge = Math.min(1024, Math.max(96, size))
+  if (!info.video) {
+    const width = edge
+    const height = Math.max(40, Math.round(edge * 0.32))
+    const wave = await run([
+      "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", info.path,
+      "-filter_complex", `showwavespic=s=${width}x${height}:colors=0xFAB283:split_channels=0`,
+      "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1",
+    ], 45_000)
+    if (!wave) return json({ error: "poster_failed" }, 422)
+    return new Response(wave, { headers: { "content-type": "image/png", "cache-control": "private, max-age=3600" } })
+  }
+  // A recording often opens on black; a tenth of the way in is a frame that says something.
+  const at = Math.max(0, Math.min(info.seconds * 0.1, 10))
+  const still = await run([
+    "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", at.toFixed(2), "-i", info.path,
+    "-frames:v", "1", "-vf", `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease`,
+    "-q:v", "4", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1",
+  ], 45_000)
+  if (!still) return json({ error: "poster_failed" }, 422)
+  return new Response(still, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=3600" } })
+}
+
+/** Handles /watch/media. Returns undefined for other paths. */
+export async function mediaRoute(url: URL): Promise<Response | undefined> {
+  if (url.pathname !== "/watch/media") return undefined
+  const file = url.searchParams.get("path") ?? ""
+  const op = url.searchParams.get("op") ?? "info"
+  const size = Number(url.searchParams.get("size") ?? "480") || 480
+  if (!file.startsWith("/")) return json({ error: "invalid_request" }, 400)
+  if (!existsSync(file)) return json({ error: "not_found" }, 404)
+  const info = await probe(file)
+  if (!info) return json({ error: "unsupported" }, 400)
+  if (op === "info") return json(info)
+  if (op === "poster") return poster(info, size)
+  if (op !== "play") return json({ error: "invalid_request" }, 400)
+  if (info.refused) return json({ error: info.refused, seconds: info.seconds }, 413)
+  const out = await playable(info, size)
+  if (!out) return json({ error: "transcode_failed" }, 422)
+  return new Response(Bun.file(out), {
+    headers: {
+      "content-type": info.video ? "video/mp4" : "audio/mp4",
+      "content-length": String(statSync(out).size),
+      "cache-control": "private, max-age=3600",
+    },
+  })
+}
+
+export { MEDIA_DIR }
