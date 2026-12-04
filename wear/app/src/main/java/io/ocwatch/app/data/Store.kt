@@ -196,6 +196,13 @@ class Store(val api: Api, val link: Link) {
         }
     }
 
+    /** The request never got through or got no answer (the link, not the PC saying no): shown as signal, not words. */
+    fun isLinkTrouble(e: Throwable): Boolean = when (e) {
+        is ApiException -> e.status == 0 || (e.status == 502 && e.code == "tailnet_unreachable")
+        is java.io.IOException -> true      // a timeout included
+        else -> false
+    }
+
     fun describe(e: Throwable, label: String = ""): String {
         val base = when (e) {
             is ApiException -> when (e.status) {

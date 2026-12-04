@@ -1404,6 +1404,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     var kind by remember(cardId) { mutableStateOf("") }
     var pageUrl by remember(cardId) { mutableStateOf("") }
     var status by remember(cardId) { mutableStateOf("") }
+    /** The last request to the PC failed on the way (no answer, the link gone): said by the signal dots, not in words. */
+    var linkDown by remember(cardId) { mutableStateOf(false) }
+    /** A paired mouse's place on the dial and whether a button is held (read only where the ring is drawn). */
+    val mouseAt = remember(cardId) { mutableStateOf<Offset?>(null) }
+    val mouseDown = remember(cardId) { mutableStateOf(false) }
     var zoom by remember(cardId) { mutableFloatStateOf(1f) }
     var pan by remember(cardId) { mutableStateOf(Offset.Zero) }
     var menu by remember { mutableStateOf(false) }
@@ -1473,10 +1478,17 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     LaunchedEffect(live, sound) { live.setAudio(sound) }
     val liveOk = live.shown != null && live.videoError == null && !live.stale
     if (live.gone && status.isEmpty()) status = "The window closed"
-    // The live picture stands still while its connection is being made again: said, not hidden.
-    LaunchedEffect(liveOk, live.connected) {
-        val again = "The live picture is reconnecting…"
-        if (liveOk && !live.connected && !live.gone) { delay(1500); status = again } else if (status == again) status = ""
+    // A request that got no answer while the live picture kept (or got back) its connection: once the picture's link
+    // has held for a while, the link is fine again (the next failing request says otherwise), never poor for good.
+    LaunchedEffect(linkDown, live.connected) { if (linkDown && live.connected) { delay(8000); linkDown = false } }
+    // How well the window comes through, for the signal dots in the unlocked tools (a live picture being connected
+    // again, or a request that got no answer, is the lowest level; never words over the window).
+    val linkLevel = when {
+        linkDown -> 1
+        live.videoError != null -> 4                                  // still pictures, and they come
+        !live.connected -> if (live.shown == null && !live.stale) 0 else 1
+        live.stale -> 1
+        else -> 4 - live.step.coerceIn(0, 2)                          // the PC's quality step for this link
     }
     // A video playing (frames keep coming, or sound): the screen stays on, as in a video player; a still page lets it
     // sleep as usual. (Held by the picture's own view, so it never touches the app's other reasons to stay awake.)
@@ -1489,8 +1501,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // Once it has appeared, it has been said (an interruption does not bring it back).
     val statusFree = status.isEmpty()
     // (Not keyed on [volumeHinted]: marking it shown must not end the four seconds it is shown for.)
-    LaunchedEffect(live, sound, looking, statusFree) {
-        if (!sound || !looking || !statusFree || volumeHinted) return@LaunchedEffect
+    // Only unlocked (where it is shown, in the tools): locked, nothing is said over the window.
+    LaunchedEffect(live, sound, looking, statusFree, chrome.shown) {
+        if (!sound || !looking || !statusFree || volumeHinted || !chrome.shown) return@LaunchedEffect
         try {
             while (isActive) {
                 delay(2000)
@@ -1517,7 +1530,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // leaving closes it, and it ends once everything in it went out.
     val ops = remember(cardId) {
         kotlinx.coroutines.channels.Channel<JsonObject>(kotlinx.coroutines.channels.Channel.UNLIMITED).also { ch ->
-            store.scope.launch { for (body in ch) runCatching { app.api.feed(body) }.onFailure { status = store.describe(it) } }
+            store.scope.launch {
+                for (body in ch) runCatching { app.api.feed(body) }
+                    .onSuccess { linkDown = false }
+                    .onFailure { if (store.isLinkTrouble(it)) linkDown = true else status = store.describe(it) }
+            }
         }
     }
     // A mouse click waiting a moment to become a double click: anything else sent to the window sends it first.
@@ -1564,11 +1581,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 stamp = meta["stamp"].long.takeIf { it > 0 } ?: stamp
                 meta["size"].arr.getOrNull(1).long.toInt().takeIf { it > 0 }?.let { cardHeight = it }
                 meta["size"].arr.getOrNull(0).long.toInt().takeIf { it > 0 }?.let { stillW = it }
-                status = ""
+                status = ""; linkDown = false
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                status = store.describe(e)
+                if (store.isLinkTrouble(e)) linkDown = true else status = store.describe(e)
                 if ((e as? ApiException)?.code in setOf("NO_CARD", "GONE", "UNKNOWN_CARD")) { status = "The window closed"; break }
                 delay(2500)
             }
@@ -1759,6 +1776,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                             val ev = awaitPointerEvent(P)
                             val ch = ev.changes.firstOrNull() ?: continue
                             if (ch.type != androidx.compose.ui.input.pointer.PointerType.Mouse) continue
+                            mouseAt.value = ch.position
                             when (ev.type) {
                                 androidx.compose.ui.input.pointer.PointerEventType.Scroll -> {
                                     val dy = ch.scrollDelta.y; val dx = ch.scrollDelta.x
@@ -1774,10 +1792,12 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                     ev.changes.forEach { it.consume() }
                                     // Follow it until the button is let go: a click where it stayed, a drag where it moved.
                                     val path = mutableListOf(start)
+                                    mouseDown.value = true
                                     while (true) {
                                         val e2 = awaitPointerEvent(P)
                                         val c2 = e2.changes.firstOrNull() ?: break
                                         e2.changes.forEach { it.consume() }
+                                        mouseAt.value = c2.position; mouseDown.value = e2.buttons.isPrimaryPressed || e2.buttons.isSecondaryPressed || e2.buttons.isTertiaryPressed
                                         if (e2.type == androidx.compose.ui.input.pointer.PointerEventType.Move && (c2.position - path.last()).getDistance() > 6f) path += c2.position
                                         if (!e2.buttons.isPrimaryPressed && !e2.buttons.isSecondaryPressed && !e2.buttons.isTertiaryPressed) { if ((c2.position - path.last()).getDistance() > 1f) path += c2.position; break }
                                     }
@@ -2025,13 +2045,18 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 drawCircle(accent, radius = 10.dp.toPx(), center = pts.last(), style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
                 drawCircle(accent, radius = 3.dp.toPx(), center = pts.first())
             }
+            // A keyboard or a mouse with the watch: the mouse's place, one small ring of the same size at any zoom.
+            val deskInput by rememberDeskInput()
+            if (deskInput) PointerRing({ mouseAt.value }, { mouseDown.value })
         }
         val hideTools = !chrome.shown
         if (!hideTools) TopFade()
         // Locked: only the lock (when it is up), and what went wrong if anything did.
         ChromeLock(chrome, whenShown = false) { shown -> app.prefs.cardLock = !shown; lockHint++ }
-        if (hideTools && shownStatus.isNotEmpty()) Text(
-            shownStatus, style = T.t.tiny, color = T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        // Locked: only what the wearer must know now (the window closed, an operation refused); how the link is doing
+        // and hints wait for the tools.
+        if (hideTools && status.isNotEmpty()) Text(
+            status, style = T.t.tiny, color = T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 36.dp, start = 40.dp, end = 40.dp).clip(CircleShape).background(Color(0xE6151518)).padding(horizontal = 8.dp, vertical = 2.dp),
         )
         // Unlocked: the lock, marking, and the window's name (or what just changed), in one dark capsule.
@@ -2079,7 +2104,9 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             }
             val text = hint.ifEmpty { shownStatus.ifEmpty { title.ifEmpty { "Windows" } } }
             val tone = if (hint.isNotEmpty()) (if (locked) T.c.accent else T.c.text) else if (shownStatus.isEmpty()) T.c.text else T.c.yellow
-            Text(text, style = T.t.tiny.copy(fontWeight = if (hint.isNotEmpty()) FontWeight.SemiBold else null), color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text, style = T.t.tiny.copy(fontWeight = if (hint.isNotEmpty()) FontWeight.SemiBold else null), color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Spacer(Modifier.width(5.dp))
+            SignalDots(rememberSteadyLevel(linkLevel))
         }
         }
         // One slim capsule at the bottom edge, like the page viewer and the mark tools: more · type · back (unlocked only).

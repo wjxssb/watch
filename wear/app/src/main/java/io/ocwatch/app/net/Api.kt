@@ -270,7 +270,10 @@ class Api(private val link: Link) {
             }
             val o = runCatching { LenientJson.parseToJsonElement(res.body.string()) }.getOrNull() as? JsonObject ?: JsonObject(emptyMap())
             if (o["ok"].bool == false || !res.isSuccessful) {
-                throw ApiException(res.code, o["code"].text, when (o["code"].text) {
+                // The watch's own Tailscale node answers 502 {"error":"tailnet_unreachable"} when the PC cannot be
+                // reached at all: that is the code, as on every other request (it is the link, not the window).
+                val code = o["code"].text.ifEmpty { o["error"].text.takeIf { it == "tailnet_unreachable" } ?: "" }
+                throw ApiException(res.code, code, when (code) {
                     "NO_FEED" -> "The window service is not running on the PC"
                     "RUNNING" -> "That app is already running"
                     else -> o["error"].text.ifEmpty { "The window did not take it" }

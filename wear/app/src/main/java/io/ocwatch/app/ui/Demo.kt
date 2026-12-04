@@ -4,7 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,8 +45,48 @@ fun DemoScreen(arg: String) {
         "convo" -> DemoConvo(dir)
         "wb" -> DemoWorkbench(dir)
         "think" -> DemoThink()
+        "signal" -> DemoSignal(dir)
     }
 }
+
+/**
+ * The signal dots and the pointer ring over a made-up picture: the game's tool capsule (unlocked) at the bottom, the
+ * window view's at the top, and all five levels in a row. `signal:<level>` picks the capsules' level (default 2).
+ */
+@Composable
+private fun DemoSignal(arg: String) {
+    val lvl = arg.toIntOrNull() ?: 2
+    androidx.compose.foundation.layout.Box(
+        Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(androidx.compose.ui.graphics.Color(0xFF3A6EA5), androidx.compose.ui.graphics.Color(0xFFE8D9B0), androidx.compose.ui.graphics.Color(0xFF2B4A2A)))),
+    ) {
+        Row(
+            Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = 8.dp, start = 40.dp, end = 40.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                .background(androidx.compose.ui.graphics.Color(0xE6151518)).padding(start = 9.dp, end = 9.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text("Firefox", style = T.t.tiny, color = T.c.text, maxLines = 1)
+            androidx.compose.foundation.layout.Spacer(Modifier.padding(start = 5.dp))
+            SignalDots(lvl)
+        }
+        Column(Modifier.align(androidx.compose.ui.Alignment.Center), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+            Row(Modifier.clip(androidx.compose.foundation.shape.CircleShape).background(androidx.compose.ui.graphics.Color(0xF0151518)).padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (l in 0..4) SignalDots(l) }
+        }
+        Row(
+            Modifier.align(androidx.compose.ui.Alignment.BottomCenter).padding(bottom = 8.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                .background(androidx.compose.ui.graphics.Color(0xF0151518)).padding(horizontal = 3.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            for (ic in listOf(Ic.Unlock, Ic.More, Ic.Keyboard, Ic.Back)) androidx.compose.foundation.layout.Box(Modifier.padding(6.dp)) {
+                androidx.wear.compose.material3.Icon(ic, null, Modifier.size(14.dp), tint = androidx.compose.ui.graphics.Color(0xFFEDE7E0))
+            }
+        }
+        PointerRing({ androidx.compose.ui.geometry.Offset(300f, 150f) })
+        PointerRing({ androidx.compose.ui.geometry.Offset(120f, 300f) }, { true })
+    }
+}
+
+
 
 private fun filePart(uri: String, mime: String, name: String): Part =
     Part("file").apply { input = jsonOf("type" to "file", "uri" to uri, "mime" to mime, "name" to name); done = true }

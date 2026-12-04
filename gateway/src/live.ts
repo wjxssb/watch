@@ -11,7 +11,7 @@
 //   {"ping": n}                                                          still here (every few seconds)
 // To the watch:
 //   text {"type": "card", "size": [w, h], "title", "url"?}              the window (again whenever it changes)
-//   text {"type": "video", "gen", "out": [w, h], "crop": [x, y, w, h], "size": [w, h]}   a new picture stream
+//   text {"type": "video", "gen", "out": [w, h], "crop": [x, y, w, h], "size": [w, h], "step"}   a new picture stream
 //   text {"type": "audio", "head": base64 OpusHead, "rate", "channels"}  the sound's decoder setup
 //   text {"type": "error", "what": "video" | "audio", "error"}           a stream could not run
 //   text {"type": "gone"}                                                the window closed
@@ -465,7 +465,8 @@ export class Live {
       "format=yuv420p",
     ]
     const gen = (this.gen = (this.gen + 1) & 0xffff)
-    const meta = { type: "video", gen, out: [ow, oh], crop: [cx, cy, cw, ch], size: [W, H] }
+    // step: the quality step this link is on (0 full; higher after the link fell behind), for the watch's signal dots.
+    const meta = { type: "video", gen, out: [ow, oh], crop: [cx, cy, cw, ch], size: [W, H], step: this.level }
     void (async () => {
       // ffmpeg sends RTP to a socket of this process on the loopback: each frame's end is marked.
       let source: number | undefined
