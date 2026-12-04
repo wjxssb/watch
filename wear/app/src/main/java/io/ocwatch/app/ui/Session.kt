@@ -87,6 +87,7 @@ import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.path
 import io.ocwatch.app.net.text
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -302,7 +303,12 @@ fun SessionScreen(sessionId: String) {
     LaunchedEffect(t) {
         snapshotFlow { t.items.lastOrNull()?.parts?.lastOrNull()?.let { it.text.length + it.inputText.length } ?: 0 }.collectLatest {
             // Never while a finger or the bezel is moving the list: that would snatch the scroll away.
-            if (follow && restored && t.loaded && !state.isScrollInProgress) runCatching { state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
+            if (!(follow && restored && t.loaded) || state.isScrollInProgress) return@collectLatest
+            // The end is kept in view, not chased: while the end is already on screen the view stands still, so a
+            // block that grows word by word can be read instead of jumping (2026-12-04, the user).
+            if (atEnd()) return@collectLatest
+            delay(STREAM_SCROLL_MS)
+            if (follow && !state.isScrollInProgress && !atEnd()) runCatching { state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
         }
     }
 
@@ -718,6 +724,12 @@ private fun AssistantText(part: Part) {
     }
 }
 
+/** How often the view follows a stream at most: four times a second is enough to keep the end in sight. */
+private const val STREAM_SCROLL_MS = 250L
+
+/** How much of a thought still being written is shown: enough to read, little enough to stand still. */
+private const val THINKING_TAIL = 220
+
 @Composable
 private fun ThinkRow(part: Part, open: Boolean, onToggle: () -> Unit) {
     val secs = if (part.ended > part.started && part.started > 0) (part.ended - part.started) / 1000 else 0
@@ -729,7 +741,11 @@ private fun ThinkRow(part: Part, open: Boolean, onToggle: () -> Unit) {
             if (!part.done) { Spacer(Modifier.width(6.dp)); Dots(T.c.purple) }
         }
         if (open || !part.done) {
-            val text = if (open) part.text else part.text.takeLast(160).let { if (part.text.length > 160) "…$it" else it }
+            // While it is still thinking, the newest lines only, open or not: the whole of a thought that grows
+            // word by word made the row grow without end, which pulled the conversation down on every word and
+            // could not be read (2026-12-04, the user). All of it is there once the thought is done.
+            val tail = part.text.takeLast(THINKING_TAIL).let { if (part.text.length > THINKING_TAIL) "…$it" else it }
+            val text = if (open && part.done) part.text else tail
             if (text.isNotBlank()) Text(text.trim(), style = T.t.small.copy(fontStyle = FontStyle.Italic), color = T.c.muted, modifier = Modifier.padding(start = 18.dp, top = 2.dp))
         }
     }

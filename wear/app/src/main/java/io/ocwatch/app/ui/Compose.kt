@@ -489,7 +489,10 @@ fun ComposeScreen(args: ComposeArgs) {
                 Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(20.dp)).background(T.c.surfaceHi)
                     // Empty, it says where to tap: a faint accent outline around the text box.
                     .then(if (d.text.isEmpty() && !sending) Modifier.border(1.dp, T.c.accent.copy(alpha = 0.35f), RoundedCornerShape(20.dp)) else Modifier)
-                    .clickable(enabled = !sending) { input(prompt, null) },
+                    // What is already written goes with it: the sheet opens on that text with the cursor at its
+                    // end, so it can be added to, or the cursor moved to put something in or take something out.
+                    // (2026-12-04, the user: tapping the box started again from nothing.)
+                    .clickable(enabled = !sending) { input(prompt, d.text.ifEmpty { null }) },
             ) {
                 Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 30.dp, top = 7.dp, bottom = 7.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
                     // Everything gathered sits in one row (quote, pictures, files), scrolling sideways if it must:

@@ -232,8 +232,8 @@ private fun Main(app: App) {
     val view = LocalView.current
     val awake = app.ui.keepAwake && store.busy.isNotEmpty()
     DisposableEffect(awake) {
-        view.keepScreenOn = awake
-        onDispose { view.keepScreenOn = false }
+        ScreenAwake.hold(view, "busy", awake)
+        onDispose { ScreenAwake.hold(view, "busy", false) }
     }
 
     LaunchedEffect(app.pendingRoute.value) {

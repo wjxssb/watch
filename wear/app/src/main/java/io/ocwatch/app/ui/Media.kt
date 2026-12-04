@@ -75,6 +75,9 @@ fun fileKindOf(uri: String, mime: String = ""): FileKind = when {
     uri.startsWith("data:image/") -> FileKind.Image
     uri.startsWith("data:video/") -> FileKind.Video
     uri.startsWith("data:audio/") -> FileKind.Audio
+    // A type that says what it is has the last word: a TypeScript file is text whose name ends in .ts, which is
+    // also the name of a transport stream (Codex on #1, round 5).
+    mime.startsWith("text/") || mime == "application/json" || mime == "application/typescript" || mime == "application/javascript" -> FileKind.Doc
     else -> {
         val ext = uri.substringBefore('?').substringAfterLast('/').substringAfterLast('.', "").lowercase()
         when {
@@ -324,10 +327,11 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
         }
         onDispose { runCatching { player.release() } }
     }
-    // A film holds the screen on while it runs; sound alone does not need the dial lit.
+    // A film holds the screen on while it runs; sound alone does not need the dial lit. Held by name, so the
+    // conversation's own hold letting go does not put the film out (Codex on #1, round 5).
     DisposableEffect(playing && video) {
-        view.keepScreenOn = playing && video
-        onDispose { view.keepScreenOn = false }
+        ScreenAwake.hold(view, "player", playing && video)
+        onDispose { ScreenAwake.hold(view, "player", false) }
     }
     LaunchedEffect(surface, ready) { if (video && surface != null) runCatching { player.setSurface(surface) } }
     LaunchedEffect(ready, playing) {

@@ -57,6 +57,20 @@ class TextEntryActivity : Activity() {
             imeOptions = EditorInfo.IME_ACTION_DONE
             background = GradientDrawable().apply { setColor(0xFF1E1E23.toInt()); cornerRadius = dp(18f).toFloat() }
             setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
+            // The bezel moves the cursor, one character at a time: a finger on a dial this size cannot put it
+            // between two letters, and that is what taking a word out or putting one in needs (2026-12-04, the user).
+            isFocusableInTouchMode = true
+            setOnGenericMotionListener { _, event ->
+                if (event.action == android.view.MotionEvent.ACTION_SCROLL &&
+                    event.isFromSource(android.view.InputDevice.SOURCE_ROTARY_ENCODER)
+                ) {
+                    val turn = event.getAxisValue(android.view.MotionEvent.AXIS_SCROLL)
+                    val step = if (turn > 0) 1 else -1
+                    val at = (selectionEnd + step).coerceIn(0, text.length)
+                    setSelection(at)
+                    true
+                } else false
+            }
             setOnEditorActionListener { _, action, event ->
                 if (action == EditorInfo.IME_ACTION_DONE || action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_ACTION_GO ||
                     (!raw && event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)

@@ -253,7 +253,10 @@ fun FormSheet(form: JsonObject) {
                         if (f["custom"].bool) item(key = "c$key") {
                             val cur = answers[key]?.toString().orEmpty()
                             val isCustom = cur.isNotEmpty() && options.none { it["value"].text == cur }
-                            Item(if (isCustom) cur else "其他…", icon = Ic.Keyboard, tint = T.c.muted, selected = isCustom, modifier = morph(ctx.spec)) { editing = key; input(f["title"].text.ifEmpty { "输入" }, null) }
+                            Item(if (isCustom) cur else "其他…", icon = Ic.Keyboard, tint = T.c.muted, selected = isCustom, modifier = morph(ctx.spec)) {
+                                // what it holds now, so a word can be put in or taken out instead of typed again
+                                editing = key; input(f["title"].text.ifEmpty { "输入" }, cur.ifEmpty { null })
+                            }
                         }
                     }
                     else -> item(key = "i$key") {

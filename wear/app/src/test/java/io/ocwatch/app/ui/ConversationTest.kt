@@ -24,6 +24,11 @@ class FileKindTest {
         assertEquals(FileKind.Doc, fileKindOf("/a/notes.txt"))
         // A name with a dot in the folder but none in the file is not an extension.
         assertEquals(FileKind.Doc, fileKindOf("/a/v1.2/README"))
+        // .ts is a TypeScript file as often as a transport stream: the type it comes with decides (Codex on #1).
+        assertEquals(FileKind.Doc, fileKindOf("/a/main.ts", "text/plain"))
+        assertEquals(FileKind.Doc, fileKindOf("file:///p/main.ts", "application/typescript"))
+        assertEquals(FileKind.Video, fileKindOf("/a/stream.ts", "video/mp2t"))
+        assertEquals(FileKind.Video, fileKindOf("/a/stream.ts"))
     }
 
     @Test fun momentsAndTheirPictures() {
