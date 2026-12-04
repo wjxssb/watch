@@ -205,7 +205,7 @@ fun WorktreesScreen() {
                 } }
                 item { Item("看改动", sub = if (p.files == 0) "没有改动" else "${p.files} 个文件", icon = Ic.Diff, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(directory = p.directory)) } }
                 item { Item("看文件", icon = Ic.Folder, modifier = morph(ctx.spec)) { nav.go("wbFiles", p.directory) } }
-                item { Item("开终端", icon = Ic.Terminal, modifier = morph(ctx.spec)) { app.ui.directory = p.directory; nav.go("terminals") } }
+                item { Item("工作台", icon = Ic.Windows, modifier = morph(ctx.spec)) { app.ui.directory = p.directory; nav.go("workbench") } }
                 item { Item("返回", icon = Ic.Back, tint = T.c.muted, modifier = morph(ctx.spec)) { picked = null } }
             }
             return@Loaded

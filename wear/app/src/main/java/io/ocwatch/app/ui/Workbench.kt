@@ -613,6 +613,30 @@ fun WorkbenchScreen(sessionId: String?) {
         val t = text.trim()
         nav.go("web", if (t.startsWith("http")) t else if (t.contains('.') && !t.contains(' ')) "https://$t" else "https://www.google.com/search?q=" + enc(t))
     }
+    // The PC's terminals belong to the side panel as much as its windows do, so they are in this one list.
+    var ptys by remember { mutableStateOf<List<JsonObject>?>(null) }
+    var idleMinutes by remember { mutableStateOf(0L) }
+    val ptyClosing = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+    val ptyRefused = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+    // Terminals live per project directory: ask for every directory in use, not just the default one.
+    val dirs = remember(store.sessions.size, dir) { (listOfNotNull(dir) + store.sessions.map { it.directory }).filter { it.isNotEmpty() }.distinct().take(10) }
+    LaunchedEffect(dirs) {
+        while (isActive) {
+            runCatching {
+                val u = store.api.url("/watch/ptys")!!.newBuilder().apply { dirs.forEach { addQueryParameter("dir", it) } }.build()
+                store.api.get(u.encodedPath + "?" + (u.encodedQuery ?: ""))
+            }.onSuccess { r ->
+                ptys = r["data"].arr.mapNotNull { it.obj }
+                idleMinutes = r["idleMinutes"].long
+            }.onFailure { if (ptys == null) ptys = emptyList() }
+            delay(8000)
+        }
+    }
+    fun newTerminal() = store.act("打开终端") {
+        val r = store.api.post("/api/pty", jsonOf("title" to "终端", "cwd" to dir, "env" to mapOf("TERM" to "xterm-256color", "COLORTERM" to "truecolor")))
+        val pty = r["data"].obj ?: return@act
+        nav.go("terminal", TermArgs(pty["id"].text, shortPath(pty["cwd"].text).ifEmpty { "终端" }, directory = r.path("location", "directory").text.ifEmpty { null }))
+    }
     LaunchedEffect(Unit) {
         var stamp: Long? = null
         while (isActive) {
@@ -689,20 +713,32 @@ fun WorkbenchScreen(sessionId: String?) {
         if (pcQuitFailed == name) store.toast("$name 没能确认关掉：请在电脑上看看")
         else if (pcGame == name) store.toast("$name 还在运行：没能关掉，可以再试一次")
     }
+    val openPtys = ptys?.filter { it["id"].text !in ptyClosing }
+        ?.sortedWith(compareBy({ it["status"].text != "running" }, { !it["busy"].bool }, { it["idleSeconds"].long }))
     ListScreen { ctx ->
-        item { Heading("工作台", sub = shortPath(dir).ifEmpty { "~" }, modifier = morph(ctx.spec)) }
         item {
+            val counts = listOfNotNull(
+                (cards?.count { it["id"].text !in closing && it["id"].text !in hidden } ?: 0).takeIf { it > 0 }?.let { "$it 个窗口" },
+                (openPtys?.size ?: 0).takeIf { it > 0 }?.let { "$it 个终端" },
+            ).joinToString(" · ")
+            Heading("工作台", sub = counts.ifEmpty { shortPath(dir).ifEmpty { "~" } }, modifier = morph(ctx.spec))
+        }
+        item {
+            // Everything that opens something new is here, at the top; everything already open is the list below.
             Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RoundAction(Ic.Folder, size = 44.dp, description = "文件", container = T.c.blue.copy(alpha = 0.22f), tint = T.c.blue) { nav.go("wbFiles", dir) }
-                RoundAction(Ic.Apps, size = 44.dp, description = "应用", container = T.c.purple.copy(alpha = 0.22f), tint = T.c.purple) { nav.go("apps", sessionId ?: "") }
-                RoundAction(Ic.Globe, size = 44.dp, description = "网页", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("网址或搜索", null) }
+                RoundAction(Ic.Folder, size = 40.dp, label = "文件", container = T.c.blue.copy(alpha = 0.22f), tint = T.c.blue) { nav.go("wbFiles", dir) }
+                RoundAction(Ic.Apps, size = 40.dp, label = "应用", container = T.c.purple.copy(alpha = 0.22f), tint = T.c.purple) { nav.go("apps", sessionId ?: "") }
+                RoundAction(Ic.Globe, size = 40.dp, label = "网页", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("网址或搜索", null) }
+                RoundAction(Ic.Terminal, size = 40.dp, label = "终端", container = T.c.cyan.copy(alpha = 0.22f), tint = T.c.cyan) { newTerminal() }
             }
         }
         val all = cards?.filter { it["id"].text !in closing }
         val list = all?.filter { it["id"].text !in hidden }
         val hiddenHere = (all?.size ?: 0) - (list?.size ?: 0)
-        // No windows: a faint mark in their place (rows close by swiping left, as everywhere on the watch).
-        if (list != null && list.isEmpty()) item { Icon(Ic.Windows, "没有打开的窗口", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
+        // Nothing open at all: a faint mark in its place (rows close by swiping left, as everywhere on the watch).
+        if (list != null && list.isEmpty() && openPtys?.isEmpty() != false && pcGame.isEmpty()) {
+            item { Icon(Ic.Windows, "电脑上没有打开的东西", morph(ctx.spec).padding(10.dp).size(24.dp), tint = T.c.faint) }
+        }
         if (list == null) item { Dots(modifier = morph(ctx.spec).padding(8.dp)) }
         if (feedError.isNotEmpty()) item { Text(feedError, style = T.t.tiny, color = T.c.yellow, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 12.dp)) }
         if (pcSilent) item(key = "pc-silent") {
@@ -800,9 +836,10 @@ fun WorkbenchScreen(sessionId: String?) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(5.dp).clip(CircleShape).background(if (web) T.c.green else T.c.purple))
                             Spacer(Modifier.width(4.dp))
+                            // Every row says what it is: a page, a program, a terminal — as the side panel does.
                             Text(
-                                (if (web) c["url"].text.removePrefix("https://").removePrefix("http://").substringBefore('/').ifEmpty { "网页" } else c.path("program", "name").text.ifEmpty { "应用" }) +
-                                    if (mine) "" else " · 代理的窗口",
+                                (if (web) "网页 · " + c["url"].text.removePrefix("https://").removePrefix("http://").substringBefore('/').ifEmpty { "浏览器" }
+                                else "程序 · " + c.path("program", "name").text.ifEmpty { "窗口" }) + if (mine) "" else " · 代理的",
                                 style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -835,9 +872,74 @@ fun WorkbenchScreen(sessionId: String?) {
                 },
             ) { row() }
         }
+        // The PC's terminals, in the same list and with the same swipe: every one its OpenCode knows, whoever
+        // opened it. Ones the watch used close by themselves once they have been idle long enough.
+        items(openPtys?.size ?: 0, key = { "pty" + openPtys!![it]["id"].text }) { i ->
+            val p = openPtys!![i]
+            val id = p["id"].text
+            SwipeRow(
+                label = "关闭", icon = Ic.Close, modifier = morph(ctx.spec), resetKey = ptyRefused[id],
+                onAction = {
+                    ptyClosing.add(id)
+                    store.act("关闭终端") {
+                        try {
+                            // The terminal's own project location, as listed: terminals live per directory.
+                            store.api.delete("/watch/ptys/$id", listOfNotNull(p["directory"].text.ifEmpty { null } ?: dirs.firstOrNull()).associateBy { "dir" })
+                        } catch (e: Exception) {
+                            ptyClosing.remove(id)
+                            ptyRefused[id] = (ptyRefused[id] ?: 0) + 1
+                            throw e
+                        }
+                    }
+                },
+            ) { TerminalRow(p) { nav.go("terminal", TermArgs(id, shortPath(p["cwd"].text).ifEmpty { "终端" }, directory = p["directory"].text.ifEmpty { null })) } }
+        }
         if (hiddenHere > 0) item {
             Item("$hiddenHere 个隐藏的窗口", icon = Ic.Eye, tint = T.c.muted, modifier = morph(ctx.spec)) {
                 app.prefs.hiddenCards = emptySet(); hidden = emptySet()
+            }
+        }
+        if (!openPtys.isNullOrEmpty() && idleMinutes > 0) item {
+            Text(
+                "手表用过的终端，空闲超过 $idleMinutes 分钟会自动关闭", style = T.t.tiny, color = T.c.faint,
+                textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 18.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+/** A terminal of the PC in the side panel's list: what runs in it, where it is, how long it has been quiet. */
+@Composable
+private fun TerminalRow(p: JsonObject, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val running = p["status"].text == "running"
+    val busy = p["busy"].bool
+    val tint = if (!running) T.c.faint else if (busy) T.c.green else T.c.cyan
+    // A program started through the shell ("bash -lc 'exec htop'") is named by the program, not by "bash".
+    val argv = p["args"].arr.map { it.text }
+    val program = argv.indexOfFirst { it == "-lc" || it == "-c" }.takeIf { it >= 0 }?.let { argv.getOrNull(it + 1) }
+        ?.removePrefix("exec ")?.replace("'", "")?.trim()?.takeIf { it.isNotEmpty() }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 58.dp).clip(RoundedCornerShape(20.dp)).background(T.c.surface)
+            .clickable { Haptics.tick(ctx); onClick() }.padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconDisc(Ic.Terminal, tint, size = 38.dp)
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
+            Text(program ?: shortPath(p["cwd"].text).ifEmpty { "~" }, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(5.dp).clip(CircleShape).background(tint))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "终端 · " + when {
+                        !running -> "已退出"
+                        busy -> "有程序在跑"
+                        p["fromWatch"].bool -> idleText(p["idleSeconds"].long)
+                        else -> "空闲"
+                    } + if (program != null) " · " + shortPath(p["cwd"].text) else "",
+                    style = T.t.tiny, color = if (busy) T.c.green else T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

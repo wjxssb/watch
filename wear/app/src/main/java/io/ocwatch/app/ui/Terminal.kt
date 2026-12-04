@@ -87,112 +87,12 @@ import kotlin.math.sin
 
 // --------------------------------------------------------------- terminals
 
-private fun idleText(seconds: Long): String = when {
+/** How long a terminal has been quiet, in words. */
+internal fun idleText(seconds: Long): String = when {
     seconds < 90 -> "刚刚用过"
     seconds < 3600 -> "空闲 ${seconds / 60} 分钟"
     seconds < 86400 -> "空闲 ${seconds / 3600} 小时"
     else -> "空闲 ${seconds / 86400} 天"
-}
-
-/**
- * Terminals: plain shells on the PC. Every terminal the PC's OpenCode knows is listed, whoever opened
- * it, and any of them can be swiped away. Ones the watch used close by themselves once they have been
- * idle long enough, so nothing is left running by accident.
- */
-@Composable
-fun TerminalsScreen(sessionId: String?) {
-    val app = LocalApp.current
-    val store = app.store
-    val nav = LocalNav.current
-    val dir = sessionId?.let { store.session(it)?.directory?.ifEmpty { null } } ?: app.ui.directory.ifEmpty { null }
-    val closing = remember { androidx.compose.runtime.mutableStateListOf<String>() }
-    val refused = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
-    fun open() = store.act("打开终端") {
-        val r = store.api.post("/api/pty", jsonOf("title" to "终端", "cwd" to dir, "env" to mapOf("TERM" to "xterm-256color", "COLORTERM" to "truecolor")))
-        val pty = r["data"].obj ?: return@act
-        nav.go("terminal", TermArgs(pty["id"].text, shortPath(pty["cwd"].text).ifEmpty { "终端" }, directory = r.path("location", "directory").text.ifEmpty { null }))
-    }
-    // Terminals live per project directory: ask for every directory in use, not just the default one.
-    val dirs = remember(store.sessions.size) { (listOfNotNull(dir) + store.sessions.map { it.directory }).filter { it.isNotEmpty() }.distinct().take(10) }
-    Loaded("ptys$sessionId", "终端", load = {
-        val u = store.api.url("/watch/ptys")!!.newBuilder().apply { dirs.forEach { addQueryParameter("dir", it) } }.build()
-        store.api.get(u.encodedPath + "?" + (u.encodedQuery ?: ""))
-    }) { r, reload ->
-        val ptys = r["data"].arr.mapNotNull { it.obj }.filter { it["id"].text !in closing }
-            .sortedWith(compareBy({ it["status"].text != "running" }, { !it["busy"].bool }, { it["idleSeconds"].long }))
-        val limit = r["idleMinutes"].long
-        ListScreen(edgeLabel = "新终端", edgeIcon = Ic.Plus, onEdge = { open() }) { ctx ->
-            item {
-                Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("终端", style = T.t.title, color = T.c.text)
-                    if (ptys.isNotEmpty()) Text(
-                        "${ptys.size}" + ptys.count { it["busy"].bool }.let { if (it > 0) " · $it 运行中" else "" },
-                        style = T.t.tiny, color = T.c.muted,
-                    )
-                }
-            }
-            if (ptys.isEmpty()) item {
-                Column(morph(ctx.spec).fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    IconDisc(Ic.Terminal, T.c.green, size = 46.dp)
-                    Spacer(Modifier.height(6.dp))
-                    Text("没有打开的终端", style = T.t.small, color = T.c.muted)
-                }
-            }
-            items(ptys.size, key = { ptys[it]["id"].text }) { i ->
-                val p = ptys[i]
-                val id = p["id"].text
-                val running = p["status"].text == "running"
-                val busy = p["busy"].bool
-                val tint = if (!running) T.c.faint else if (busy) T.c.green else T.c.blue
-                val c = LocalContext.current
-                // A program started through the shell ("bash -lc 'exec htop'") is named by the program, not by "bash".
-                val argv = p["args"].arr.map { it.text }
-                val program = argv.indexOfFirst { it == "-lc" || it == "-c" }.takeIf { it >= 0 }?.let { argv.getOrNull(it + 1) }
-                    ?.removePrefix("exec ")?.replace("'", "")?.trim()?.takeIf { it.isNotEmpty() }
-                SwipeRow(
-                    label = "关闭", icon = Ic.Close, modifier = morph(ctx.spec), resetKey = refused[id],
-                    onAction = {
-                        closing.add(id)
-                        store.act("关闭终端") {
-                            try {
-                                // The terminal's own project location, as listed: terminals live per directory.
-                                store.api.delete("/watch/ptys/$id", listOfNotNull(p["directory"].text.ifEmpty { null } ?: dirs.firstOrNull()).associateBy { "dir" })
-                            } catch (e: Exception) {
-                                closing.remove(id)
-                                refused[id] = (refused[id] ?: 0) + 1
-                                throw e
-                            }
-                        }
-                    },
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(24.dp)).background(T.c.surface)
-                            .clickable { Haptics.tick(c); nav.go("terminal", TermArgs(id, shortPath(p["cwd"].text).ifEmpty { "终端" }, directory = p["directory"].text.ifEmpty { null })) }.padding(start = 8.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconDisc(Ic.Terminal, tint, size = 34.dp)
-                        Spacer(Modifier.width(9.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(program ?: shortPath(p["cwd"].text).ifEmpty { "~" }, style = T.t.body.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                when {
-                                    !running -> "已退出"
-                                    busy -> "有程序在跑"
-                                    p["fromWatch"].bool -> idleText(p["idleSeconds"].long)
-                                    else -> "空闲"
-                                } + if (program != null) " · " + shortPath(p["cwd"].text) else "",
-                                style = T.t.tiny, color = if (busy) T.c.green else T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Icon(Ic.Forward, null, Modifier.size(14.dp), tint = T.c.faint)
-                    }
-                }
-            }
-            if (ptys.isNotEmpty() && limit > 0) item {
-                Text("手表用过的终端，空闲超过 $limit 分钟会自动关闭", style = T.t.tiny, color = T.c.faint, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = morph(ctx.spec).padding(horizontal = 18.dp, vertical = 2.dp))
-            }
-        }
-    }
 }
 
 class TermArgs(val ptyId: String, val title: String, val cols: Int = 0, val directory: String? = null)

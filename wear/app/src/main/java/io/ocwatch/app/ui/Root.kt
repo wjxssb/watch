@@ -375,7 +375,6 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
         val nav = LocalNav.current
         (nav.arg<TermArgs>(k) ?: nav.arg<String>(k)?.let { TermArgs(it, "终端") })?.let { TerminalScreen(it) }
     },
-    "terminals" to { k -> TerminalsScreen(LocalNav.current.arg<String>(k)) },
     "computer" to { _ -> ComputerScreen() },
     "hub" to { _ -> HubScreen() },
     "mcp" to { _ -> McpScreen() },

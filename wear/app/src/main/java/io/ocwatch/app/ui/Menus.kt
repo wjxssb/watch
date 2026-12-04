@@ -111,7 +111,7 @@ fun SessionMenu(sessionId: String) {
         item { Section("查看", morph(ctx.spec)) }
         item { Item("文件改动", icon = Ic.Diff, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(sessionId = sessionId)) } }
         item { Item("子会话", icon = Ic.Branch, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("children", sessionId) } }
-        item { Item("这个会话的终端", icon = Ic.Terminal, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("terminals", sessionId) } }
+        item { Item("工作台", sub = "文件 · 应用 · 网页 · 终端", icon = Ic.Windows, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("workbench", sessionId) } }
         item { Toggle("显示思考过程", app.ui.showThinking, morph(ctx.spec), icon = Ic.Thought) { app.ui.showThinking = it; app.ui.save() } }
 
         item { Section("管理", morph(ctx.spec)) }
