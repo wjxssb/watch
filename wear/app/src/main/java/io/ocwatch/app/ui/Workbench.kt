@@ -64,6 +64,10 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.isAltPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -1531,20 +1535,30 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     val ops = remember(cardId) {
         kotlinx.coroutines.channels.Channel<JsonObject>(kotlinx.coroutines.channels.Channel.UNLIMITED).also { ch ->
             store.scope.launch {
-                for (body in ch) runCatching { app.api.feed(body) }
-                    .onSuccess { linkDown = false }
-                    .onFailure { if (store.isLinkTrouble(it)) linkDown = true else status = store.describe(it) }
+                var next: JsonObject? = null
+                while (true) {
+                    var body = next ?: ch.receiveCatching().getOrNull() ?: break
+                    next = null
+                    // A held mouse moving: of the moves waiting in a row only the newest goes (the PC follows the hand,
+                    // never a backlog of where it was); whatever else comes next keeps its place.
+                    if (body["action"].text == "move") while (true) {
+                        val r = ch.tryReceive().getOrNull() ?: break
+                        if (r["op"].text == "pointer" && r["action"].text == "move") body = r else { next = r; break }
+                    }
+                    runCatching { app.api.feed(body) }
+                        .onSuccess { linkDown = false }
+                        .onFailure { if (store.isLinkTrouble(it)) linkDown = true else status = store.describe(it) }
+                }
             }
         }
     }
-    // A mouse click waiting a moment to become a double click: anything else sent to the window sends it first.
-    val waiting = remember(cardId) { arrayOfNulls<Pair<kotlinx.coroutines.Job, () -> Unit>>(1) }
-    fun flushClick() { waiting[0]?.let { (job, send) -> waiting[0] = null; if (job.isActive) { job.cancel(); send() } } }
-    fun act(body: JsonObject) { flushClick(); ops.trySend(body) }
-    // Leaving: a click still waiting goes out first, then the line closes (and drains on its own).
+    fun act(body: JsonObject) { ops.trySend(body) }
+    /** A mouse button held on the window now: the "up" that lets it go (kept at the newest place), sent if the screen goes. */
+    val mouseHeld = remember(cardId) { arrayOfNulls<JsonObject>(1) }
+    // Leaving: a held mouse button is let go of, a tap still waiting goes out, then the line closes (and drains).
     DisposableEffect(ops) {
         onDispose {
-            flushClick()
+            mouseHeld[0]?.let { ops.trySend(it) }; mouseHeld[0] = null
             // A tap still waiting to be told from a double-tap is a click too: it goes out first.
             wait.job?.let { j -> if (j.isActive) { j.cancel(); wait.send?.invoke() } }
             wait.job = null; wait.send = null
@@ -1766,11 +1780,18 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     true
                 }
                 .focusRequester(focus).focusable()
-                // A mouse paired to the watch works the program as on the PC: click (twice quickly: double-click),
-                // right and middle click, press and drag (select text, move things), the wheel scrolls under the pointer.
+                // A mouse paired to the watch works the program as at the PC itself: a button goes down and up when it
+                // does (a double-click is two clicks, as the PC counts them), a held button drags live, the wheel scrolls
+                // under the pointer, and Ctrl / Shift / Alt / Super held on the keyboard go with each (Ctrl + wheel zooms
+                // a page on the PC, Shift + click selects). The view here is zoomed by the watch's own ways only.
                 .pointerInput(cardId, bw, bh, w, h) {
                     val P = androidx.compose.ui.input.pointer.PointerEventPass.Initial
-                    var lastClick = 0L; var lastAt = Offset.Zero; var clicks = 0
+                    fun mods(ev: androidx.compose.ui.input.pointer.PointerEvent): List<String>? = ev.keyboardModifiers.let { k ->
+                        buildList {
+                            if (k.isCtrlPressed) add("ctrl"); if (k.isShiftPressed) add("shift")
+                            if (k.isAltPressed) add("alt"); if (k.isMetaPressed) add("super")
+                        }.ifEmpty { null }
+                    }
                     awaitPointerEventScope {
                         while (true) {
                             val ev = awaitPointerEvent(P)
@@ -1781,52 +1802,47 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                                 androidx.compose.ui.input.pointer.PointerEventType.Scroll -> {
                                     val dy = ch.scrollDelta.y; val dx = ch.scrollDelta.x
                                     fractionAt(ch.position)?.let { f ->
-                                        if (dy != 0f || dx != 0f) pointer("scroll", f, mapOf("amount" to kotlin.math.sign(dy).toInt() * 3, "dx" to kotlin.math.sign(dx).toInt() * 3))
+                                        if (dy != 0f || dx != 0f) pointer("scroll", f, mapOf("amount" to kotlin.math.sign(dy).toInt() * 3, "dx" to kotlin.math.sign(dx).toInt() * 3, "modifiers" to mods(ev)))
                                     }
                                     ch.consume()
                                 }
                                 androidx.compose.ui.input.pointer.PointerEventType.Press -> {
                                     val b = ev.buttons
                                     val button = when { b.isSecondaryPressed -> 3; b.isTertiaryPressed -> 2; else -> 1 }
-                                    val start = ch.position
                                     ev.changes.forEach { it.consume() }
-                                    // Follow it until the button is let go: a click where it stayed, a drag where it moved.
-                                    val path = mutableListOf(start)
+                                    // A drag with the mouse is the program's: the watch's swipe-to-go-back (which takes any
+                                    // rightward drag as "back") keeps out of it until the button comes up.
+                                    hostView.parent?.requestDisallowInterceptTouchEvent(true)
+                                    // Pressed outside the window (the dial's empty edge): nothing goes to the PC.
+                                    val f = fractionAt(ch.position)
+                                    val held = mapOf("button" to button, "modifiers" to mods(ev))
+                                    if (f != null) {
+                                        pointer("down", f, held + ("take" to true))
+                                        mouseHeld[0] = jsonOf("op" to "pointer", "card" to cardId, "action" to "up", "x" to f.x, "y" to f.y, "unit" to "fraction", "button" to button)
+                                    }
                                     mouseDown.value = true
+                                    var last = ch.position
+                                    var at = f
                                     while (true) {
-                                        val e2 = awaitPointerEvent(P)
+                                        // Held still for a while: the PC is told again where (the gateway lets go of a
+                                        // button whose watch fell silent for 15 s; a held one never does).
+                                        val e2 = withTimeoutOrNull(5_000) { awaitPointerEvent(P) }
+                                        if (e2 == null) { at?.let { g -> pointer("move", g, held) }; continue }
                                         val c2 = e2.changes.firstOrNull() ?: break
                                         e2.changes.forEach { it.consume() }
-                                        mouseAt.value = c2.position; mouseDown.value = e2.buttons.isPrimaryPressed || e2.buttons.isSecondaryPressed || e2.buttons.isTertiaryPressed
-                                        if (e2.type == androidx.compose.ui.input.pointer.PointerEventType.Move && (c2.position - path.last()).getDistance() > 6f) path += c2.position
-                                        if (!e2.buttons.isPrimaryPressed && !e2.buttons.isSecondaryPressed && !e2.buttons.isTertiaryPressed) { if ((c2.position - path.last()).getDistance() > 1f) path += c2.position; break }
-                                    }
-                                    val f = fractionAt(start) ?: continue
-                                    val moved = path.size > 1 && (path.last() - start).getDistance() > viewConfiguration.touchSlop
-                                    if (moved && button == 1) {
-                                        val pts = path.mapNotNull { fractionAt(onWindow(it)) }
-                                        if (pts.size > 1) pointer("drag", pts.first(), mapOf("button" to 1, "take" to true, "to" to pts.drop(1).map { listOf(it.x, it.y) }))
-                                    } else if (button != 1) {
-                                        pointer("click", f, mapOf("button" to button, "clicks" to 1, "take" to true))     // a waiting click goes first
-                                    } else {
-                                        // Quick clicks in one place are one double (or triple) click on the PC: the click waits
-                                        // a moment for the next one there, and only the whole of it is sent, once; anything
-                                        // else (another place, another button, a key, the wheel) sends it first.
-                                        val now = System.currentTimeMillis()
-                                        val joins = waiting[0]?.first?.isActive == true && now - lastClick < 400 && (start - lastAt).getDistance() < 12f
-                                        if (joins) waiting[0]?.first?.cancel() else flushClick()
-                                        waiting[0] = null
-                                        clicks = if (joins) clicks + 1 else 1
-                                        lastClick = now; lastAt = start
-                                        val n = clicks.coerceAtMost(3)
-                                        val send = { pointer("click", f, mapOf("button" to 1, "clicks" to n, "take" to true)); Unit }
-                                        if (n >= 3) send()
-                                        else {
-                                            lateinit var job: kotlinx.coroutines.Job
-                                            job = scope.launch { kotlinx.coroutines.delay(320); if (waiting[0]?.first === job) { waiting[0] = null; send() } }
-                                            waiting[0] = job to send
+                                        mouseAt.value = c2.position
+                                        // Moving with the button held: the PC drags with it, live (carried past the edge: at the edge).
+                                        if (f != null && (c2.position - last).getDistance() > 2f) {
+                                            last = c2.position
+                                            fractionAt(onWindow(last))?.let { g -> at = g; pointer("move", g, held); mouseHeld[0] = mouseHeld[0]?.let { JsonObject(it + mapOf("x" to kotlinx.serialization.json.JsonPrimitive(g.x), "y" to kotlinx.serialization.json.JsonPrimitive(g.y))) } }
                                         }
+                                        // Let go when nothing is pressed any more (the pointer's own state: some mice and
+                                        // injected input report no button state while held).
+                                        if (e2.changes.none { it.pressed }) break
                                     }
+                                    mouseDown.value = false
+                                    at?.let { g -> pointer("up", g, held) }
+                                    mouseHeld[0] = null
                                 }
                                 else -> {}
                             }
@@ -2045,9 +2061,10 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 drawCircle(accent, radius = 10.dp.toPx(), center = pts.last(), style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
                 drawCircle(accent, radius = 3.dp.toPx(), center = pts.first())
             }
-            // A keyboard or a mouse with the watch: the mouse's place, one small ring of the same size at any zoom.
-            val deskInput by rememberDeskInput()
-            if (deskInput) PointerRing({ mouseAt.value }, { mouseDown.value })
+            // A mouse on the window: its place, one small ring of the same size at any zoom, from its first move (its
+            // events say it is there, whatever the watch's device list calls it); gone with the last mouse.
+            rememberDeskInput(onRemoved = { mouseAt.value = null })
+            PointerRing({ mouseAt.value }, { mouseDown.value })
         }
         val hideTools = !chrome.shown
         if (!hideTools) TopFade()

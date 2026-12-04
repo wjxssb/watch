@@ -112,16 +112,19 @@ fun PointerRing(at: () -> Offset?, pressed: () -> Boolean = { false }, modifier:
     }
 }
 
-/** A keyboard or a mouse is paired and connected to the watch now (followed as devices come and go). */
+/**
+ * A keyboard or a mouse is paired and connected to the watch now (followed as devices come and go). [onRemoved] hears
+ * every device that goes (a ring shown since a mouse's first move is put away with it, whatever the list said).
+ */
 @Composable
-fun rememberDeskInput(): State<Boolean> {
+fun rememberDeskInput(onRemoved: () -> Unit = {}): State<Boolean> {
     val ctx = LocalContext.current
     val im = remember { ctx.getSystemService(InputManager::class.java) }
     val state = remember { mutableStateOf(deskInputAttached(im)) }
     DisposableEffect(im) {
         val l = object : InputManager.InputDeviceListener {
             override fun onInputDeviceAdded(id: Int) { state.value = deskInputAttached(im) }
-            override fun onInputDeviceRemoved(id: Int) { state.value = deskInputAttached(im) }
+            override fun onInputDeviceRemoved(id: Int) { state.value = deskInputAttached(im); onRemoved() }
             override fun onInputDeviceChanged(id: Int) { state.value = deskInputAttached(im) }
         }
         im.registerInputDeviceListener(l, null)
@@ -133,7 +136,9 @@ fun rememberDeskInput(): State<Boolean> {
 /** A real (not virtual) mouse, or a typing keyboard that is not a controller; the watch's own buttons do not count. */
 fun deskInputAttached(im: InputManager): Boolean = im.inputDeviceIds.any { id ->
     val d = InputDevice.getDevice(id) ?: return@any false
-    if (d.isVirtual || !d.isExternal) return@any false
+    // Not "isExternal": a Samsung watch may not call a Bluetooth mouse external. Its own touch screen and keys are not
+    // a mouse nor a typing keyboard, and its virtual keyboard is virtual.
+    if (d.isVirtual) return@any false
     d.supportsSource(InputDevice.SOURCE_MOUSE) ||
         (d.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC && !d.supportsSource(InputDevice.SOURCE_GAMEPAD))
 }

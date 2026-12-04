@@ -1,0 +1,81 @@
+import { afterAll, expect, test } from "bun:test"
+import { createServer, type Socket } from "node:net"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { dropHands, handsCall, handsTuning, holdsHands } from "./hands"
+
+// A stand-in for the agent-screens feed: one JSON line per request, answered in order; what a connection holds is let
+// go of when it closes (as screen_feed.py does).
+const dir = mkdtempSync(join(tmpdir(), "ocw-hands-"))
+const path = join(dir, "feed.sock")
+let connections = 0
+const held = new Set<string>()
+const log: string[] = []
+const server = createServer((sock: Socket) => {
+  const id = ++connections
+  const mine = new Set<string>()
+  let buf = ""
+  sock.on("data", (d) => {
+    buf += d.toString()
+    let nl: number
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const req = JSON.parse(buf.slice(0, nl))
+      buf = buf.slice(nl + 1)
+      const key = `${req.card}:${req.button ?? 1}`
+      if (req.action === "down") { held.add(key); mine.add(key) }
+      if (req.action === "up") { held.delete(key); mine.delete(key) }
+      log.push(`${id} ${req.action}`)
+      sock.write(JSON.stringify({ ok: true, at: [req.x, req.y], conn: id }) + "\n")
+    }
+  })
+  sock.on("close", () => { for (const k of mine) { held.delete(k); log.push(`${id} let-go ${k}`) } })
+})
+await new Promise<void>((r) => server.listen(path, r))
+afterAll(() => { server.close(); rmSync(dir, { recursive: true, force: true }) })
+
+const p = (action: string, card = "c1", x = 0.5) => ({ op: "pointer", card, action, x, y: 0.5, unit: "fraction", button: 1 })
+
+test("only down, move and up of the pointer share the held connection", () => {
+  expect(holdsHands(p("down"))).toBe(true)
+  expect(holdsHands(p("move"))).toBe(true)
+  expect(holdsHands(p("up"))).toBe(true)
+  expect(holdsHands(p("click"))).toBe(false)
+  expect(holdsHands(p("scroll"))).toBe(false)
+  expect(holdsHands({ op: "key", card: "c1", key: "a" })).toBe(false)
+})
+
+test("a held button stays held across requests: down, moves and up go on one connection", async () => {
+  const a = await handsCall("w1", p("down"), 2000, path)
+  expect(held.has("c1:1")).toBe(true)
+  const b = await handsCall("w1", p("move", "c1", 0.6), 2000, path)
+  expect(held.has("c1:1")).toBe(true)                 // a connection per request would have let go here
+  const c = await handsCall("w1", p("up", "c1", 0.7), 2000, path)
+  expect(held.has("c1:1")).toBe(false)
+  expect(new Set([a.conn, b.conn, c.conn]).size).toBe(1)
+})
+
+test("another watch or another window has a connection of its own", async () => {
+  const a = await handsCall("w1", p("down", "c2"), 2000, path)
+  const b = await handsCall("w2", p("down", "c2"), 2000, path)
+  const c = await handsCall("w1", p("down", "c3"), 2000, path)
+  expect(new Set([a.conn, b.conn, c.conn]).size).toBe(3)
+  dropHands("w1"); dropHands("w2")
+  await Bun.sleep(50)
+})
+
+test("a watch gone mid-drag: the idle connection closes and lets go of the button", async () => {
+  handsTuning.idleMs = 150
+  await handsCall("w3", p("down", "c4"), 2000, path)
+  expect(held.has("c4:1")).toBe(true)
+  await Bun.sleep(400)
+  expect(held.has("c4:1")).toBe(false)
+  // The next press opens a fresh connection and works.
+  const r = await handsCall("w3", p("down", "c4"), 2000, path)
+  expect(r.ok).toBe(true)
+  expect(held.has("c4:1")).toBe(true)
+  dropHands("w3")
+  await Bun.sleep(50)
+  expect(held.has("c4:1")).toBe(false)
+  handsTuning.idleMs = 15_000
+})
