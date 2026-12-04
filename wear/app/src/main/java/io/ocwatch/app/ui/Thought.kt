@@ -134,8 +134,9 @@ internal fun ThinkRow(part: Part, onOpen: () -> Unit) {
     // Worked out on every streamed word, but the row is drawn again only when the line itself changes.
     val topic by remember(part) { derivedStateOf { thoughtTopic(part.text, part.done) } }
     val ms = thoughtMs(part)
+    val press = rememberPress()
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).clickable(onClick = onOpen)
+        Modifier.fillMaxWidth().pressScale(press).clip(RoundedCornerShape(14.dp)).background(T.c.surface).pressClick(press, onClick = onOpen)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

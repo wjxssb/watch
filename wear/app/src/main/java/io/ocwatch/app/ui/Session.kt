@@ -23,6 +23,10 @@ import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
@@ -187,7 +191,9 @@ internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean, s
                 if (m.json["error"].obj != null) rows.add(TRow.Failure(m))
             }
             "idle" -> if (m.json["outcome"].text != "succeeded") rows.add(TRow.Note(m))
-            "system" -> if (verbose) rows.add(TRow.Note(m))
+            // What OpenCode adds into the model's context ("files changed on disk", a loaded AGENTS.md) is not the
+            // conversation: between every pair of tool calls it buried them. The detailed view shows it.
+            "system", "synthetic" -> if (verbose) rows.add(TRow.Note(m))
             else -> rows.add(TRow.Note(m))
         }
     }
@@ -368,7 +374,9 @@ fun SessionScreen(sessionId: String) {
                 items(rows.size, key = { rows[it].key }) { i ->
                     // Every row follows the curve of the dial: it shrinks and fades towards the top and bottom edge
                     // instead of being cut off by it.
-                    Box(morph(spec)) {
+                    // A row that arrives while the screen is open fades in where it lands; nothing slides, so a list
+                    // that follows a stream never wobbles.
+                    Box(Modifier.animateItem(fadeInSpec = tween(280), placementSpec = null, fadeOutSpec = null).then(morph(spec))) {
                     when (val r = rows[i]) {
                         is TRow.User -> UserBubble(r.msg) { nav.go("message", MessageArgs(sessionId, r.msg)) }
                         is TRow.Block -> MarkdownBlock(r.block, Modifier.padding(horizontal = 4.dp))
@@ -411,17 +419,31 @@ fun SessionScreen(sessionId: String) {
             if (busy) "Stop" else "Reply", if (busy) Ic.Stop else Ic.Reply, visible = atEnd() && !sheet,
             container = if (busy) T.c.red else T.c.accent, content = if (busy) Color(0xFF2A0B0E) else T.c.onAccent,
         ) { if (busy) store.act("Stop") { store.interrupt(sessionId) } else nav.go("compose", Drafts.forSession(sessionId)) }
-        // Reading further up while new content arrives: one tap back to the latest.
-        if (!follow && restored && !atEnd() && !sheet) Box(
-            Modifier.align(Alignment.BottomCenter).offset(x = 56.dp).padding(bottom = 26.dp).size(30.dp).clip(CircleShape).background(T.c.surfaceHi)
-                .clickable { Haptics.tick(ctx); follow = true; scope.launch { runCatching { state.animateScrollToItem(rows.size + 1) } } },
-            contentAlignment = Alignment.Center,
+        // Reading further up while new content arrives: one tap back to the latest. It grows in and out of view
+        // instead of blinking, and a mark on it says something new (or a question) is waiting below.
+        var rowsWhenLeft by remember { mutableStateOf(-1) }
+        LaunchedEffect(follow) { rowsWhenLeft = if (follow) -1 else rows.size }
+        val newBelow = card != null || (rowsWhenLeft >= 0 && rows.size > rowsWhenLeft)
+        val jumpPress = rememberPress(0.9f)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !follow && restored && !atEnd() && !sheet,
+            modifier = Modifier.align(Alignment.BottomCenter).offset(x = 56.dp).padding(bottom = 26.dp),
+            enter = androidx.compose.animation.fadeIn(tween(180)) + androidx.compose.animation.scaleIn(tween(220), initialScale = 0.6f),
+            exit = androidx.compose.animation.fadeOut(tween(140)) + androidx.compose.animation.scaleOut(tween(160), targetScale = 0.6f),
         ) {
-            Icon(Ic.ArrowDown, if (card != null) "A question below" else "To the latest", Modifier.size(16.dp), tint = T.c.accent)
-            // A question waiting at the end is worth a mark on the way down to it.
-            if (card != null) Box(
-                Modifier.align(Alignment.TopEnd).padding(2.dp).size(7.dp).clip(CircleShape).background(T.c.accent),
-            )
+            Box(
+                Modifier.size(30.dp).pressScale(jumpPress).shadow(6.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                    .clip(CircleShape).background(T.c.surfaceHi).border(1.dp, T.c.line, CircleShape)
+                    .pressClick(jumpPress) { Haptics.tick(ctx); follow = true; scope.launch { runCatching { state.animateScrollToItem(rows.size + 1) } } },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Ic.ArrowDown, if (card != null) "A question below" else if (newBelow) "Something new below" else "To the latest", Modifier.size(16.dp), tint = T.c.accent)
+                androidx.compose.animation.AnimatedVisibility(
+                    newBelow, Modifier.align(Alignment.TopEnd).padding(2.dp),
+                    enter = androidx.compose.animation.scaleIn(androidx.compose.animation.core.spring(dampingRatio = 0.45f, stiffness = 500f)),
+                    exit = androidx.compose.animation.scaleOut(),
+                ) { Box(Modifier.size(7.dp).clip(CircleShape).background(T.c.accent)) }
+            }
         }
         if (permission != null) PermissionSheet(permission)
         else if (form != null) FormSheet(form)
@@ -436,13 +458,16 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
     val nav = LocalNav.current
     val info = store.session(sessionId)
     Column(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (busy) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Dots()
-                Spacer(Modifier.width(6.dp))
-                Text(t.queue.ifEmpty { "Running" }, style = T.t.tiny, color = T.c.accent)
+        // What it is doing right now, and for how long: comes in and goes away smoothly as a turn starts and ends.
+        androidx.compose.animation.AnimatedVisibility(
+            busy,
+            enter = androidx.compose.animation.fadeIn(tween(220)) + androidx.compose.animation.expandVertically(tween(220)),
+            exit = androidx.compose.animation.fadeOut(tween(180)) + androidx.compose.animation.shrinkVertically(tween(220)),
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                LiveStatus(t)
+                Spacer(Modifier.height(5.dp))
             }
-            Spacer(Modifier.height(5.dp))
         }
         val queued = t.inbox.count { !isShellResult(it) }
         val results = t.inbox.size - queued
@@ -465,6 +490,50 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
         val line = listOf(model, info?.variant.orEmpty(), info?.agent.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
         if (line.isNotEmpty()) Text(line, style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 20.dp))
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+/** What a turn is doing at this moment, in a word and a mark. */
+internal data class Stage(val kind: String, val words: String, val icon: ImageVector?)
+
+internal fun liveStage(t: Transcript): Stage {
+    if (t.queue.isNotEmpty()) return Stage("wait", t.queue, Ic.Clock)
+    val m = t.items.lastOrNull { it.type == "assistant" || it.type == "user" }
+    if (m == null || m.type != "assistant") return Stage("start", "Starting", Ic.Bolt)
+    val p = m.parts.lastOrNull { !it.done }
+    return when {
+        p == null -> Stage("work", "Working", Ic.Bolt)
+        p.kind == "reasoning" -> Stage("think", "Thinking", Ic.Thought)
+        p.kind == "text" -> Stage("write", "Writing", Ic.Pencil)
+        p.kind == "tool" -> Stage("tool", toolDoing(p), toolLook(p).icon)
+        else -> Stage("work", "Working", Ic.Bolt)
+    }
+}
+
+@Composable
+private fun LiveStatus(t: Transcript) {
+    val stage = liveStage(t)
+    // The turn began with the wearer's message; a clock far off (a message from hours ago) says nothing.
+    val since = t.items.lastOrNull { it.type == "user" }?.created ?: 0L
+    val now by produceState(System.currentTimeMillis()) { while (true) { value = System.currentTimeMillis(); delay(1000) } }
+    val ms = (now - since).takeIf { since > 0 && it in 1000..6 * 3600_000L } ?: 0L
+    val tint = if (stage.kind == "think") T.c.purple else T.c.accent
+    Row(Modifier.animateContentSize(tween(220)), verticalAlignment = Alignment.CenterVertically) {
+        Spinner(tint, size = 12.dp)
+        Spacer(Modifier.width(6.dp))
+        androidx.compose.animation.Crossfade(stage, label = "stage") { st ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (st.icon != null) {
+                    Icon(st.icon, null, Modifier.size(12.dp), tint = if (st.kind == "think") T.c.purple else T.c.accent)
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(st.words, style = T.t.tiny, color = if (st.kind == "think") T.c.purple else T.c.accent, maxLines = 1)
+            }
+        }
+        if (ms > 0) {
+            Spacer(Modifier.width(5.dp))
+            Text(spanText(ms), style = T.t.tiny, color = T.c.faint, maxLines = 1)
+        }
     }
 }
 
@@ -714,10 +783,11 @@ private fun UserBubble(msg: Msg, onClick: () -> Unit) {
     val j = msg.json
     val links = LocalLinks.current
     val colors = mdColors()
+    val press = rememberPress()
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(
-            Modifier.widthIn(max = 168.dp).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp)).background(T.c.accentDim.copy(alpha = 0.7f))
-                .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+            Modifier.widthIn(max = 168.dp).pressScale(press).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp)).background(T.c.accentDim.copy(alpha = 0.7f))
+                .pressClick(press, onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
             // A long instruction is folded: the transcript is for reading the answer; tap to see all of it.
             // Links and file paths in it open like links in the answer.
@@ -795,16 +865,41 @@ fun toolLook(p: Part): ToolLook {
     }
 }
 
+/** A call still going, said as it happens ("Reading", not "Read"); a finished one keeps its [toolLook] label. */
+fun toolDoing(p: Part): String {
+    val n = p.name
+    return when {
+        n == "shell" || n == "bash" || n == "execute" -> "Running"
+        n == "read" -> "Reading"
+        n == "write" -> "Writing"
+        n == "edit" || n == "multiedit" -> "Editing"
+        n == "patch" || n == "apply_patch" -> "Patching"
+        n == "glob" -> "Finding files"
+        n == "grep" || n == "websearch" -> "Searching"
+        n == "webfetch" -> "Fetching"
+        n == "task" || n == "subagent" -> "Subagent working"
+        n == "question" -> "Asking"
+        n == "review" -> "Reviewing"
+        n.startsWith("engineering_memory") -> "Recalling"
+        n.startsWith("deep-research") -> "Researching"
+        else -> toolLook(p).label
+    }
+}
+
 @Composable
 private fun ToolGroup(row: TRow.Tools, open: Boolean, onToggle: () -> Unit, onOpen: (Part) -> Unit) {
     val parts = row.parts
     val collapse = parts.size > 3 && !open && parts.all { it.done }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    val press = rememberPress()
+    // The calls of one step are one card, a line between each: they read as one piece of work, not a pile of pills.
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).animateContentSize(tween(240)),
+    ) {
         if (collapse) {
             val failed = parts.count { it.status == "error" }
             val kinds = parts.groupingBy { toolLook(it).label }.eachCount().entries.sortedByDescending { it.value }.take(3).joinToString(" ") { "${it.key}×${it.value}" }
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).clickable(onClick = onToggle).padding(horizontal = 10.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().pressScale(press).pressClick(press, onClick = onToggle).padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Ic.Wrench, null, Modifier.size(14.dp), tint = if (failed > 0) T.c.red else T.c.muted)
@@ -816,35 +911,50 @@ private fun ToolGroup(row: TRow.Tools, open: Boolean, onToggle: () -> Unit, onOp
                 Icon(Ic.Down, null, Modifier.size(13.dp), tint = T.c.faint)
             }
         } else {
-            for (p in parts) ToolLine(p) { onOpen(p) }
-            if (parts.size > 3 && parts.all { it.done }) Text("Fold", style = T.t.tiny, color = T.c.faint, modifier = Modifier.align(Alignment.CenterHorizontally).clickable(onClick = onToggle).padding(4.dp))
+            for ((i, p) in parts.withIndex()) {
+                if (i > 0) Box(Modifier.padding(start = 31.dp).fillMaxWidth().height(1.dp).background(T.c.line.copy(alpha = 0.7f)))
+                ToolLine(p, grouped = true) { onOpen(p) }
+            }
+            if (parts.size > 3 && parts.all { it.done }) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(T.c.line.copy(alpha = 0.7f)))
+                Box(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                    Icon(Ic.Up, "Fold", Modifier.size(13.dp), tint = T.c.faint)
+                }
+            }
         }
     }
 }
 
 @Composable
-internal fun ToolLine(p: Part, onClick: () -> Unit) {
+internal fun ToolLine(p: Part, grouped: Boolean = false, onClick: () -> Unit) {
     val nav = LocalNav.current
     val look = toolLook(p)
-    val color = when (p.status) { "error" -> T.c.red; "completed" -> T.c.muted; else -> T.c.accent }
+    val failed = p.status == "error"
+    // Working, done and failed each have their colour; a call that finishes changes colour, it does not blink.
+    val color by animateColorAsState(when { failed -> T.c.red; p.done -> T.c.muted; else -> T.c.accent }, tween(300), label = "tool")
+    val label by animateColorAsState(if (failed) T.c.red else T.c.text, tween(300), label = "label")
     // A tool that worked on a file or a page: long-press quotes that file or page itself.
     val quote = LocalLinkQuote.current
     val target = toolTarget(p)
     val ctx = LocalContext.current
+    val press = rememberPress(if (grouped) 0.98f else 0.965f)
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).combinedClickable(
-            // An explainer the tool drew opens as the explainer itself, not as the tool's raw output.
-            onClick = { explainerOfTool(p)?.let { nav.go("explainer", it) } ?: onClick() },
-            onLongClick = if (quote != null && target != null) ({ Haptics.click(ctx); quote(target) }) else null,
-        ).padding(horizontal = 10.dp, vertical = 5.dp),
+        Modifier.fillMaxWidth().pressScale(press)
+            .then(if (grouped) Modifier else Modifier.clip(RoundedCornerShape(14.dp)).background(T.c.surface))
+            .pressClick(
+                press,
+                // An explainer the tool drew opens as the explainer itself, not as the tool's raw output.
+                onLongClick = if (quote != null && target != null) ({ Haptics.click(ctx); quote(target) }) else null,
+            ) { explainerOfTool(p)?.let { nav.go("explainer", it) } ?: onClick() }
+            .padding(horizontal = 10.dp, vertical = if (grouped) 6.dp else 5.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(look.icon, null, Modifier.size(14.dp), tint = color)
             Spacer(Modifier.width(7.dp))
-            Text(look.label, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = if (p.status == "error") T.c.red else T.c.text, maxLines = 1)
+            Text(if (p.done) look.label else toolDoing(p), style = T.t.small.copy(fontWeight = FontWeight.Medium), color = label, maxLines = 1)
             Spacer(Modifier.width(6.dp))
             Text(look.detail.replace('\n', ' '), style = T.t.monoSmall, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (!p.done) { Spacer(Modifier.width(5.dp)); Dots() }
+            if (!p.done) { Spacer(Modifier.width(6.dp)); Spinner(T.c.accent) }
         }
         // Everything the tool brought back: pictures as pictures, films and recordings playable, the rest as
         // a line that opens it. Past a handful only their number is said, so one call cannot fill the dial.
@@ -852,12 +962,12 @@ internal fun ToolLine(p: Part, onClick: () -> Unit) {
         for (f in files.take(TOOL_FILES_SHOWN)) AttachmentView(f, Modifier.padding(top = 5.dp))
         if (files.size > TOOL_FILES_SHOWN) Text(
             many(files.size - TOOL_FILES_SHOWN, "more file"), style = T.t.tiny, color = T.c.faint,
-            modifier = Modifier.padding(start = 18.dp, top = 3.dp),
+            modifier = Modifier.padding(start = 21.dp, top = 3.dp),
         )
         // A failed tool says so in one short line; the tool page has the whole message.
-        if (p.status == "error" && p.error.isNotEmpty()) Text(
+        if (failed && p.error.isNotEmpty()) Text(
             errorLine(p.error), style = T.t.tiny, color = T.c.red.copy(alpha = 0.8f),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 18.dp, top = 1.dp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 21.dp, top = 1.dp),
         )
     }
 }
@@ -882,18 +992,22 @@ private fun ShellCard(t: Transcript, msg: Msg, onOpen: () -> Unit) {
     val out = j.path("output", "output").text.trimEnd()
     val tail = remember(out) { out.lines().takeLast(6).joinToString("\n") }
     val pending = t.inbox.firstOrNull { isShellResult(it) && it.path("payload", "metadata", "shellID").text == j["shellID"].text }
+    val press = rememberPress()
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).clickable(onClick = onOpen).padding(horizontal = 9.dp, vertical = 7.dp),
+        Modifier.fillMaxWidth().pressScale(press).clip(RoundedCornerShape(14.dp)).background(T.c.surface).pressClick(press, onClick = onOpen)
+            .padding(horizontal = 9.dp, vertical = 7.dp).animateContentSize(tween(240)),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconDisc(Ic.Terminal, T.c.cyan, size = 18.dp)
             Spacer(Modifier.width(6.dp))
             Text("$ " + j["command"].text, style = T.t.monoSmall, color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(5.dp))
-            when {
-                running -> Dots(T.c.cyan)
-                ok -> Icon(Ic.Check, "Done", Modifier.size(14.dp), tint = T.c.green)
-                else -> Text("Exit $exit", style = T.t.tiny, color = T.c.red)
+            androidx.compose.animation.Crossfade(if (running) 0 else if (ok) 1 else 2, label = "shell") { st ->
+                when (st) {
+                    0 -> Spinner(T.c.cyan, size = 12.dp)
+                    1 -> Icon(Ic.Check, "Done", Modifier.size(14.dp), tint = T.c.green)
+                    else -> Text("Exit $exit", style = T.t.tiny, color = T.c.red)
+                }
             }
         }
         if (tail.isNotEmpty()) Text(
@@ -950,8 +1064,9 @@ private fun NoteRow(msg: Msg, onClick: () -> Unit) {
         "system" -> Triple(Ic.Info, j["description"].text.ifEmpty { j.path("metadata", "notice").text.ifEmpty { "System message" } }, T.c.faint)
         else -> Triple(Ic.Info, msg.type, T.c.faint)
     }
+    val press = rememberPress()
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 2.dp),
+        Modifier.fillMaxWidth().pressScale(press).clip(RoundedCornerShape(12.dp)).pressClick(press, onClick = onClick).padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
     ) {
         Icon(icon, null, Modifier.size(12.dp), tint = color)
@@ -984,7 +1099,7 @@ fun ErrorCard(text: String, full: Boolean = false) {
     val first = remember(text) { errorLine(text) }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(T.c.red.copy(alpha = 0.08f))
-            .clickable { open = !open }.padding(horizontal = 8.dp, vertical = 4.dp),
+            .clickable { open = !open }.padding(horizontal = 8.dp, vertical = 4.dp).animateContentSize(tween(220)),
         verticalAlignment = if (open) Alignment.Top else Alignment.CenterVertically,
     ) {
         Icon(Ic.Warn, null, Modifier.padding(top = if (open) 2.dp else 0.dp).size(11.dp), tint = T.c.red.copy(alpha = 0.85f))

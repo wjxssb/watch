@@ -13,6 +13,10 @@ import android.os.VibratorManager
 import android.view.inputmethod.EditorInfo
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -501,21 +505,36 @@ fun BoxScope.FloatingAction(
         enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
         exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut(),
     ) {
-        val fg = if (enabled) content else T.c.muted
+        // Reply turning into Stop (and back) changes colour and words smoothly, never in one blink.
+        val fg by androidx.compose.animation.animateColorAsState(if (enabled) content else T.c.muted, tween(260), label = "fg")
+        val bg by androidx.compose.animation.animateColorAsState(if (enabled) container else T.c.surfaceHi, tween(260), label = "bg")
+        val press = rememberPress(0.94f)
         Row(
             Modifier.height(30.dp).widthIn(min = 70.dp, max = 96.dp)
+                .pressScale(press)
                 .shadow(6.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
-                .clip(CircleShape).background(if (enabled) container else T.c.surfaceHi)
-                .clickable(enabled = enabled) { Haptics.click(ctx); onClick() }
-                .padding(horizontal = 13.dp),
+                .clip(CircleShape).background(bg)
+                .pressClick(press, enabled = enabled) { Haptics.click(ctx); onClick() }
+                .padding(horizontal = 13.dp)
+                .animateContentSize(tween(220)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            if (icon != null) {
-                Icon(icon, null, Modifier.size(14.dp), tint = fg)
-                if (label.isNotEmpty()) Spacer(Modifier.width(5.dp))
+            androidx.compose.animation.AnimatedContent(
+                label to icon, label = "action",
+                transitionSpec = {
+                    (androidx.compose.animation.fadeIn(tween(200, 60)) + androidx.compose.animation.scaleIn(tween(200, 60), initialScale = 0.85f))
+                        .togetherWith(androidx.compose.animation.fadeOut(tween(120)))
+                },
+            ) { (text, ic) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (ic != null) {
+                        Icon(ic, null, Modifier.size(14.dp), tint = fg)
+                        if (text.isNotEmpty()) Spacer(Modifier.width(5.dp))
+                    }
+                    if (text.isNotEmpty()) Text(text, style = T.t.tiny.copy(fontSize = T.t.small.fontSize, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = fg, maxLines = 1)
+                }
             }
-            if (label.isNotEmpty()) Text(label, style = T.t.tiny.copy(fontSize = T.t.small.fontSize, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = fg, maxLines = 1)
         }
     }
 }
@@ -792,4 +811,44 @@ fun Modifier.turnToScroll(state: androidx.compose.foundation.gestures.Scrollable
                 deltas.close(); flingAt.complete(speed)
             }
         }
+}
+
+// ------------------------------------------------------------------- touch and motion
+
+/** A card's answer to a finger: it sinks a little while pressed and springs back, so a tap is felt as well as seen. */
+class Press(val source: androidx.compose.foundation.interaction.MutableInteractionSource, val scale: androidx.compose.runtime.State<Float>)
+
+@Composable
+fun rememberPress(depth: Float = 0.965f): Press {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val scale = androidx.compose.animation.core.animateFloatAsState(
+        if (pressed) depth else 1f,
+        androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 700f),
+        label = "press",
+    )
+    return remember(source) { Press(source, scale) }
+}
+
+/** Put before the card's clip and background, so the whole card sinks, not only what is in it. */
+fun Modifier.pressScale(p: Press): Modifier = graphicsLayer { val s = p.scale.value; scaleX = s; scaleY = s }
+
+/** A tap (and a hold) that drives [p]; the theme's ripple still shows. */
+@Composable
+fun Modifier.pressClick(p: Press, enabled: Boolean = true, onLongClick: (() -> Unit)? = null, onClick: () -> Unit): Modifier =
+    combinedClickable(
+        interactionSource = p.source, indication = androidx.compose.foundation.LocalIndication.current,
+        enabled = enabled, onClick = onClick, onLongClick = onLongClick,
+    )
+
+/** Work going on: a short arc going round. Quieter than dots for a row that is one of many. */
+@Composable
+fun Spinner(color: Color = T.c.accent, modifier: Modifier = Modifier, size: Dp = 11.dp) {
+    val t = rememberInfiniteTransition(label = "spin")
+    val turn by t.animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn")
+    androidx.compose.foundation.Canvas(modifier.size(size)) {
+        val w = 1.6.dp.toPx()
+        drawArc(color.copy(alpha = 0.18f), 0f, 360f, false, topLeft = Offset(w / 2, w / 2), size = Size(this.size.width - w, this.size.height - w), style = Stroke(w))
+        drawArc(color, turn - 90f, 100f, false, topLeft = Offset(w / 2, w / 2), size = Size(this.size.width - w, this.size.height - w), style = Stroke(w, cap = StrokeCap.Round))
+    }
 }
