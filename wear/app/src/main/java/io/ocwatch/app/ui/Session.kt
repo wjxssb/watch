@@ -163,10 +163,13 @@ internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean): 
                             val group = ArrayList<Part>()
                             while (i < parts.size && parts[i].kind == "tool") { group.add(parts[i]); i++ }
                             i--
-                            // The card left at the end of a turn is the card itself, never one more tool line.
-                            val rest = group.filterNot { it.name == NEXT_STEP }
+                            // The card left at the end of a turn is the card itself, never one more tool line —
+                            // unless the call failed, which the card has nothing to say about: a failed one stays
+                            // an ordinary tool line, with its error and its details (Codex on #1, round 2).
+                            val card = { p: Part -> p.name == NEXT_STEP && p.status != "error" && p.error.isEmpty() }
+                            val rest = group.filterNot(card)
                             if (rest.isNotEmpty()) rows.add(TRow.Tools(m, rest, start))
-                            for (p in group) if (p.name == NEXT_STEP) rows.add(TRow.Card(m, p))
+                            for (p in group) if (card(p)) rows.add(TRow.Card(m, p))
                         }
                     }
                     i++

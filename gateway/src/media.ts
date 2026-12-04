@@ -95,6 +95,7 @@ export function readProbe(text: string, file: string, bytes: number, version = "
   const streams: any[] = Array.isArray(probe?.streams) ? probe.streams : []
   // A cover picture inside an MP3 is one "video" stream of a single frame: that is sound, not film. It says so
   // itself (disposition.attached_pic); the codec does not, and a real Motion JPEG recording is film (Codex on #1).
+  // The first video stream, which is the one -map 0:v:0 plays and marks: not the largest one ffmpeg would pick.
   const picture = streams.find((s) => s?.codec_type === "video" && s.disposition?.attached_pic !== 1)
   const sound = streams.find((s) => s?.codec_type === "audio")
   if (!picture && !sound) return undefined
@@ -223,7 +224,7 @@ export async function frame(info: MediaInfo, at: number, size: number): Promise<
     const height = Math.max(60, Math.round(edge * 0.45))
     const wave = await run([
       "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", from.toFixed(2), "-t", "10", "-i", info.path,
-      "-filter_complex", `showwavespic=s=${width}x${height}:colors=0xFAB283:split_channels=0`,
+      "-filter_complex", `[0:a:0]showwavespic=s=${width}x${height}:colors=0xFAB283:split_channels=0`,
       "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1",
     ], 45_000)
     if (!wave) return json({ error: "frame_failed" }, 422)
@@ -231,9 +232,11 @@ export async function frame(info: MediaInfo, at: number, size: number): Promise<
   }
   // -ss before -i seeks to the nearest keyframe at or before the moment and decodes from there, so the frame is
   // the one the wearer is looking at; the scale keeps the source's own pixels up to the asked-for edge.
+  // The same stream the copy is made from (-map 0:v:0): with two video streams ffmpeg would otherwise take the
+  // larger one, and the marked frame would be from a track the wearer never watched (Codex on #1, round 2).
   const still = await run([
     "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", when.toFixed(2), "-i", info.path,
-    "-frames:v", "1", "-vf", `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease`,
+    "-map", "0:v:0", "-frames:v", "1", "-vf", `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease`,
     "-q:v", "2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1",
   ], 60_000)
   if (!still) return json({ error: "frame_failed" }, 422)
@@ -248,7 +251,7 @@ export async function poster(info: MediaInfo, size: number): Promise<Response> {
     const height = Math.max(40, Math.round(edge * 0.32))
     const wave = await run([
       "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", info.path,
-      "-filter_complex", `showwavespic=s=${width}x${height}:colors=0xFAB283:split_channels=0`,
+      "-filter_complex", `[0:a:0]showwavespic=s=${width}x${height}:colors=0xFAB283:split_channels=0`,
       "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1",
     ], 45_000)
     if (!wave) return json({ error: "poster_failed" }, 422)
@@ -258,7 +261,7 @@ export async function poster(info: MediaInfo, size: number): Promise<Response> {
   const at = Math.max(0, Math.min(info.seconds * 0.1, 10))
   const still = await run([
     "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", at.toFixed(2), "-i", info.path,
-    "-frames:v", "1", "-vf", `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease`,
+    "-map", "0:v:0", "-frames:v", "1", "-vf", `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease`,
     "-q:v", "4", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1",
   ], 45_000)
   if (!still) return json({ error: "poster_failed" }, 422)

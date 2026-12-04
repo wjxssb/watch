@@ -104,12 +104,16 @@ fun stampOf(seconds: Double): String {
     return clockOf(whole, zero = true) + "." + tenth
 }
 
-/** The picture of one moment, from the file itself: a film's own frame, or the sound around it drawn as a wave. */
-fun mediaFrame(path: String, seconds: Double, size: Int = 640): String =
+/**
+ * The picture of one moment, from the file itself: a film's own frame, or the sound around it drawn as a wave.
+ * [version] names the bytes it is of, so a recording written again at the same path is not answered out of the
+ * picture cache with the frame of the one before it (Codex on #1, round 2).
+ */
+fun mediaFrame(path: String, seconds: Double, size: Int = 640, version: String = ""): String =
     // Locale.ROOT: on a watch set to a language that writes 12,45 the PC would be sent a moment it cannot read,
     // and every mark would fail with a 400 (Codex on #1).
     "gw:/watch/media?op=frame&t=" + String.format(java.util.Locale.ROOT, "%.2f", seconds.coerceAtLeast(0.0)) +
-        "&size=$size&path=" + pctEncode(path)
+        "&size=$size" + (if (version.isEmpty()) "" else "&v=" + pctEncode(version)) + "&path=" + pctEncode(path)
 
 // ------------------------------------------------------------------ what the PC says about it
 
@@ -139,8 +143,8 @@ fun pctEncode(s: String): String = buildString {
 }
 
 /** The still of a recording (a film's frame, a voice note's wave) as a picture the watch can load. */
-fun mediaPoster(path: String, size: Int = 420): String =
-    "gw:/watch/media?op=poster&size=$size&path=" + pctEncode(path)
+fun mediaPoster(path: String, size: Int = 420, version: String = ""): String =
+    "gw:/watch/media?op=poster&size=$size" + (if (version.isEmpty()) "" else "&v=" + pctEncode(version)) + "&path=" + pctEncode(path)
 
 private class Remembered(val info: MediaInfo, val at: Long)
 
@@ -270,7 +274,7 @@ fun MediaScreen(args: MediaArgs) {
 private fun PreparingMedia(args: MediaArgs, info: MediaInfo?, progress: Float) {
     Box(Modifier.fillMaxSize().background(T.c.bg), contentAlignment = Alignment.Center) {
         if (info != null) RemoteImage(
-            mediaPoster(args.path, 480), Modifier.fillMaxSize().padding(26.dp).clip(RoundedCornerShape(18.dp)),
+            mediaPoster(args.path, 480, info.version), Modifier.fillMaxSize().padding(26.dp).clip(RoundedCornerShape(18.dp)),
             size = 480, scale = androidx.compose.ui.layout.ContentScale.Crop, interactive = false,
         )
         Box(Modifier.fillMaxSize().background(T.c.bg.copy(alpha = 0.66f)))
@@ -354,7 +358,7 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
         val at = position / 1000.0
         scope.launch {
             try {
-                val still = loadPicture(app, mediaFrame(args.path, at, 720), 720)?.still
+                val still = loadPicture(app, mediaFrame(args.path, at, 720, info?.version ?: ""), 720)?.still
                 if (still == null) app.store.toast("这一刻取不到画面")
                 else nav.go("mark", MarkArgs(still, "$name 第 ${stampOf(at)}", app.store.lastSessionId, source = args.path))
             } finally {
@@ -444,7 +448,7 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
                 Text(name, style = T.t.small, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(7.dp))
                 RemoteImage(
-                    mediaPoster(args.path, 480), Modifier.fillMaxWidth().height(26.dp), size = 480,
+                    mediaPoster(args.path, 480, info?.version ?: ""), Modifier.fillMaxWidth().height(26.dp), size = 480,
                     scale = androidx.compose.ui.layout.ContentScale.FillBounds, interactive = false,
                 )
                 Spacer(Modifier.height(9.dp))
