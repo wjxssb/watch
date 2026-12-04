@@ -877,15 +877,7 @@ fun WorkbenchScreen(sessionId: String?) {
                 DesktopWindowRow(c, appIcons[c["app"].text], morph(ctx.spec)) {
                     val appId = c["app"].text
                     if (!c["openable"].bool || appId.isEmpty()) { store.toast(if (appId.isEmpty()) "This window opens only on the PC" else "This one runs OpenCode itself: open it on the PC"); return@DesktopWindowRow }
-                    val named = jsonOf("id" to appId, "name" to c["appName"].text.ifEmpty { c["title"].text })
-                    // The window is made the active one first: the panel takes the program's active window, so it takes
-                    // this one, and a window that has closed since the list was read is said to be gone (activating it
-                    // fails) instead of the program being started anew in its place. (Opening brings it forward anyway.)
-                    store.act("Open the window") {
-                        val ok = runCatching { app.api.post("/watch/desktop/activate", jsonOf("window" to c["window"].text)) }.isSuccess
-                        if (!ok) { store.toast(if (sameApp > 1) "That window did not come forward on the PC: it may have closed" else "That window is no longer open on the PC"); return@act }
-                        openDesktopApp(app, nav, named, sessionId ?: "", window = c["window"].text)
-                    }
+                    openDesktopWindow(app, nav, c, sessionId ?: "", others = sameApp > 1)
                 }
             } else {
             val id = c["id"].text
@@ -1205,15 +1197,13 @@ fun CardCloseScreen(a: CardClose) {
  * when there is one, never a second copy of a program that keeps one; at a desktop's size, so a program laid out for
  * a desktop is whole (QQ音乐 was cut off at 760x760), shown fitted to the dial and zoomed from there.
  */
-internal fun openDesktopApp(app: io.ocwatch.app.App, nav: Nav, a: JsonObject, sessionId: String, window: String? = null) {
+internal fun openDesktopApp(app: io.ocwatch.app.App, nav: Nav, a: JsonObject, sessionId: String) {
     val store = app.store
     val id = a["id"].text
     // A second tap while the first is still opening is the same open (never two windows of one app).
     if (!openingApps.add(id)) return
     store.act("Open an app") {
-        // A window picked on the PC's desktop: the side panel itself gives back the card that shows that very window
-        // (and only that one), so no card of another window of the program is taken for it here.
-        val open = if (window != null) null else app.api.feed(jsonOf("op" to "cards")).first["cards"].arr.mapNotNull { it.obj }
+        val open = app.api.feed(jsonOf("op" to "cards")).first["cards"].arr.mapNotNull { it.obj }
             .firstOrNull { it["owner"].text == "user" && it.path("program", "id").text == id }
         if (open != null) { nav.go("card", open["id"].text); return@act }
         store.toast("Opening ${a["name"].text}…")
@@ -1221,6 +1211,29 @@ internal fun openDesktopApp(app: io.ocwatch.app.App, nav: Nav, a: JsonObject, se
             "session" to sessionId.ifEmpty { null }, "opener" to "user")
         app.api.feed(body).first["card"].obj?.get("id").text.takeIf { it.isNotEmpty() }?.let { nav.go("card", it) }
     }.invokeOnCompletion { openingApps.remove(id) }
+}
+
+/**
+ * Opens one window of the PC's desktop in the side panel, in one request to the PC (desktop.ts): that window is made the
+ * active one and the panel takes it; a window closed since the list was read is said to be gone, never replaced by a
+ * new copy of its program. Should the panel show another window of the program (focus moved on the PC meanwhile), the
+ * wearer is told which one opened.
+ */
+internal fun openDesktopWindow(app: io.ocwatch.app.App, nav: Nav, w: JsonObject, sessionId: String, others: Boolean) {
+    val store = app.store
+    val key = "w" + w["window"].text
+    if (!openingApps.add(key)) return
+    store.act("Open the window") {
+        store.toast("Opening ${w["appName"].text.ifEmpty { w["title"].text }}…")
+        val r = app.api.post("/watch/desktop/open", jsonOf(
+            "window" to w["window"].text, "app" to w["app"].text, "width" to APP_WIDTH, "height" to APP_HEIGHT,
+            "session" to sessionId.ifEmpty { null },
+        ))
+        val id = r.path("card", "id").text
+        if (id.isEmpty()) { store.toast("The side panel did not open it"); return@act }
+        if (others && !r["exact"].bool) store.toast("Another window of ${w["appName"].text.ifEmpty { "it" }} came forward and opened")
+        nav.go("card", id)
+    }.invokeOnCompletion { openingApps.remove(key) }
 }
 
 // ------------------------------------------------------------- live windows

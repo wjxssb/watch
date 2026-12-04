@@ -27,6 +27,19 @@ import sys
 from pathlib import Path
 
 
+def session_mirrors():
+    """Whether the side panel mirrors windows of this desktop at all: never on a Wayland session (card_open.desktop_session
+    refuses it: a program there may have no X11 window), as the user's systemd manager holds the session."""
+    if os.environ.get('OPENCODE_AGENT_DESKTOP'):
+        return True
+    try:
+        out = subprocess.run(['systemctl', '--user', 'show-environment'], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    env = dict(row.partition('=')[::2] for row in out.splitlines())
+    return env.get('XDG_SESSION_TYPE', '').lower() != 'wayland' and not env.get('WAYLAND_DISPLAY')
+
+
 def desktop_display():
     """The desktop session's DISPLAY and XAUTHORITY: this process's own, else the ones GNOME gives the user's systemd
     manager at login (the gateway starts at boot, before the session, without DISPLAY). None without a session."""
@@ -257,6 +270,7 @@ def main():
     apps = applications()
     by_lower = {k.lower(): k for k in apps}
     cards = mirrored_windows()
+    mirrors = session_mirrors()
     out = []
     for wid in reversed(list(stacking)):          # top of the stack (used last) first
         win = d.create_resource_object('window', wid)
@@ -286,7 +300,7 @@ def main():
             'window': hex(wid), 'title': str(title)[:300], 'pid': int(pid), 'wmClass': wm[-1] if wm else '',
             'app': app, 'appName': apps[app][0] if app else '', 'active': wid == active,
             **({'card': cards[wid]} if wid in cards else {}),
-            'openable': bool(app) and not shows_opencode(pid),
+            'openable': mirrors and bool(app) and not shows_opencode(pid),
         })
     print(json.dumps({'known': True, 'windows': out}, ensure_ascii=False))
 

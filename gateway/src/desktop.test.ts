@@ -21,3 +21,11 @@ test("refuses a window that is not a window id", async () => {
 test("leaves other paths to the rest of the gateway", async () => {
   expect(await desktopRoute("/watch/desktop/other", new Request("http://x/"))).toBeNull()
 })
+
+test("opens nothing for a malformed window or program", async () => {
+  for (const body of [{ window: "0xZZ", app: "x" }, { window: "0x1", app: "a b; rm" }, {}]) {
+    const r = await desktopRoute("/watch/desktop/open", new Request("http://x/", { method: "POST", body: JSON.stringify(body) }))
+    expect(r?.status).toBe(400)
+  }
+})
+
