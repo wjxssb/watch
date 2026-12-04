@@ -3,7 +3,7 @@ import { createServer, type Socket } from "node:net"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { HANDS_OPS, dropHands, handsCall, handsTuning, hasHands, holdsHands } from "./hands"
+import { HANDS_OPS, dropHands, handsCall, handsTuning, hasHands, holdsHands, laneDrained, trackLane } from "./hands"
 
 // A stand-in for the agent-screens feed: one JSON line per request, answered in order; what a connection holds is let
 // go of when it closes (as screen_feed.py does).
@@ -92,4 +92,18 @@ test("while a watch holds a window's connection, its keys follow on it (in order
   dropHands("w4")
   await Bun.sleep(50)
   expect(hasHands("w4", "c5")).toBe(false)
+})
+
+test("a request for a window waits until the input queued for it is done (never overtaking it)", async () => {
+  expect(await laneDrained("w5", "c7", 100)).toBe(true)          // nothing queued: at once
+  let finish = () => {}
+  const queue = new Promise<void>((r) => (finish = r))
+  const untrack = trackLane("w5", "c7", () => queue)
+  expect(await laneDrained("w5", "c8", 100)).toBe(true)          // another window: not held
+  expect(await laneDrained("w5", "c7", 80)).toBe(false)          // still queued: not yet
+  const waiting = laneDrained("w5", "c7", 2000)
+  setTimeout(finish, 50)
+  expect(await waiting).toBe(true)
+  untrack()
+  expect(await laneDrained("w5", "c7", 50)).toBe(true)
 })

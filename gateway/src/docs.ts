@@ -10,7 +10,7 @@ import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 import { connect, isIP } from "node:net"
-import { HANDS_OPS, handsCall, hasHands, holdsHands } from "./hands"
+import { HANDS_OPS, handsCall, hasHands, holdsHands, laneDrained } from "./hands"
 import { lookup } from "node:dns/promises"
 import { checkServerIdentity } from "node:tls"
 
@@ -361,6 +361,9 @@ export async function handleDocs(req: Request, url: URL, upstream: () => Upstrea
     const op = String(body?.op ?? "")
     if (!FEED_OPS.has(op)) return json({ ok: false, code: "BAD_OP", error: "unsupported operation" }, 400)
     try {
+      // Never ahead of input this watch's live socket took earlier for the same window (it is still being done).
+      if (device && body.card !== undefined && !(await laneDrained(device, body.card, 60_000)))
+        return json({ ok: false, code: "BUSY", error: "The window is still busy with what came before" }, 409)
       // A mouse button held from one request to the next (down, its moves, up): on this watch's own lasting
       // connection for the window, which keeps it held between them (hands.ts).
       // Keys, text and other pointer actions of the same watch and window follow on it while it is open (in order with

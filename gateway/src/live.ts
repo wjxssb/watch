@@ -30,7 +30,7 @@ import type { ServerWebSocket, Subprocess } from "bun"
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { feedCall, feedSocket } from "./docs"
-import { HANDS_OPS, handsCall } from "./hands"
+import { HANDS_OPS, handsCall, trackLane } from "./hands"
 import { Tap, sourceOf } from "./sound"
 
 export type LiveData = { kind: "live"; device: string; card: string; live?: Live; untrack?: () => void; closed?: boolean }
@@ -278,6 +278,11 @@ export class Live {
   /** Window input from the watch waiting to be put on (see pump); when its last button press/release was made and done. */
   private queued: { n: unknown; made: number; body: any }[] = []
   private pumping = false
+  /** The watch's access was withdrawn: nothing more of its input is put on. */
+  private revoked = false
+  /** Waiting for the queue to be done (requests for this window wait on it: hands.ts trackLane). */
+  private drainWaiters: (() => void)[] = []
+  private untrackLane: () => void = () => {}
   private lastButtonMade?: number
   private lastButtonDone = 0
   private calmSince = Date.now()
@@ -293,6 +298,7 @@ export class Live {
     // A watch holds few live windows: the oldest one goes (a screen that was left without saying so).
     while (mine.size >= PER_DEVICE) [...mine][0].end(4000, "replaced")
     mine.add(this)
+    this.untrackLane = trackLane(device, cardId, () => this.drained())
     this.ticker = setInterval(() => this.tick(), 1000)
     void this.follow()
   }
@@ -328,7 +334,7 @@ export class Live {
   private async pump() {
     this.pumping = true
     try {
-      while (this.queued.length) {
+      while (this.queued.length && !this.revoked) {
         const { n, made, body } = this.queued.shift()!
         const move = body.op === "pointer" && body.action === "move"
         if (move && this.queued[0]?.body?.op === "pointer" && this.queued[0].body.action === "move") {
@@ -340,6 +346,7 @@ export class Live {
           const wait = buttonWait(made, this.lastButtonMade, this.lastButtonDone, Date.now())
           if (wait > 0) await Bun.sleep(wait)
         }
+        if (this.revoked) break
         try {
           const reply = await handsCall(this.device, { ...body, card: this.cardId }, 20_000, feedSocket())
           this.text(reply?.ok === false ? { type: "input", n, error: String(reply.error ?? "refused"), code: reply.code } : { type: "input", n })
@@ -350,7 +357,21 @@ export class Live {
       }
     } finally {
       this.pumping = false
+      if (this.revoked) this.queued.length = 0
+      if (!this.queued.length) this.settle()
     }
+  }
+
+  /** Resolves once nothing of this window's input is queued or being put on. */
+  private drained(): Promise<void> {
+    if (!this.pumping && !this.queued.length) return Promise.resolve()
+    return new Promise((r) => this.drainWaiters.push(r))
+  }
+
+  /** The queue is done: whoever waited goes on; a stream already ended stops being waited for. */
+  private settle() {
+    for (const r of this.drainWaiters.splice(0)) r()
+    if (this.ended) this.untrackLane()
   }
 
   /** The watch's words. */
@@ -377,7 +398,7 @@ export class Live {
       }
     }
     // Input to the window: queued and put on in order by pump().
-    if (m.input && typeof m.input === "object" && HANDS_OPS.has(String(m.input.op))) {
+    if (m.input && typeof m.input === "object" && HANDS_OPS.has(String(m.input.op)) && !this.ended) {
       const { n, t, ...body } = m.input
       this.queued.push({ n, made: Number(t), body })
       if (!this.pumping) void this.pump()
@@ -394,6 +415,9 @@ export class Live {
   end(code = 1000, reason = "") {
     if (this.ended) return
     this.ended = true
+    // Access withdrawn: its queued input is dropped and nothing more goes on. Otherwise what was taken is still done.
+    if (code === 4401) { this.revoked = true; this.queued.length = 0 }
+    if (!this.pumping && !this.queued.length) this.settle()
     clearInterval(this.ticker)
     this.stopVideo()
     this.stopAudio()

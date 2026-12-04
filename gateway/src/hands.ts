@@ -90,6 +90,39 @@ export function handsCall(device: string, request: Record<string, unknown>, time
   })
 }
 
+// ------------------------------------------------------------------ order across the two ways in
+// A watch's input to a window comes over its live socket (live.ts, queued there and put on in order) or, when that
+// socket is not up, as requests (docs.ts). A request for the window waits until what the socket queued for it is done,
+// so nothing overtakes a click the socket took earlier (also after that socket went).
+
+const lanes = new Map<string, Set<() => Promise<void>>>()
+
+/** [drained] resolves once everything queued for [device]'s window [card] is done; returns the way to stop tracking. */
+export function trackLane(device: string, card: string, drained: () => Promise<void>): () => void {
+  const key = `${device}\u0000${card}`
+  let set = lanes.get(key)
+  if (!set) lanes.set(key, (set = new Set()))
+  set.add(drained)
+  return () => {
+    set!.delete(drained)
+    if (set!.size === 0 && lanes.get(key) === set) lanes.delete(key)
+  }
+}
+
+/** Waits until the input queued for [device]'s window [card] is done (false: still not after [timeoutMs]). */
+export async function laneDrained(device: string, card: unknown, timeoutMs: number): Promise<boolean> {
+  const set = lanes.get(`${device}\u0000${String(card ?? "")}`)
+  if (!set?.size) return true
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<false>((r) => (timer = setTimeout(() => r(false), timeoutMs)))
+  const done = Promise.all([...set].map((d) => d())).then(() => true as const)
+  try {
+    return await Promise.race([done, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Closes every held connection of [device] (its access withdrawn): what they held is let go of. */
 export function dropHands(device: string) {
   for (const [key, h] of byKey) if (key.startsWith(`${device}\u0000`)) h.end(new Error("device_gone"))
