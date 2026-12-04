@@ -378,7 +378,9 @@ fun ComposeScreen(args: ComposeArgs) {
     val busy = sid != null && store.busy.containsKey(sid)
     // The draft's own flag, not the screen's: a composer recreated mid-send is still locked.
     val sending = args.sending
-    val input = rememberTextInput { text -> d.text = if (d.text.isBlank()) text else d.text.trimEnd() + " " + text }
+    // The sheet is opened on the whole draft and gives the whole of it back: what comes back IS the message, not
+    // something to add to it — adding it turned "hello" into "hello hello world" (Codex on #1).
+    val input = rememberTextInput { text -> d.text = text }
 
     LaunchedEffect(Unit) {
         // A new conversation's folder follows where the wearer is, until the draft holds something (or the folder

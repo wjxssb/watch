@@ -89,6 +89,7 @@ import io.ocwatch.app.net.text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -301,15 +302,20 @@ fun SessionScreen(sessionId: String) {
         if (restored) placed = true
     }
     LaunchedEffect(t) {
-        snapshotFlow { t.items.lastOrNull()?.parts?.lastOrNull()?.let { it.text.length + it.inputText.length } ?: 0 }.collectLatest {
-            // Never while a finger or the bezel is moving the list: that would snatch the scroll away.
-            if (!(follow && restored && t.loaded) || state.isScrollInProgress) return@collectLatest
-            // The end is kept in view, not chased: while the end is already on screen the view stands still, so a
-            // block that grows word by word can be read instead of jumping (2026-12-04, the user).
-            if (atEnd()) return@collectLatest
-            delay(STREAM_SCROLL_MS)
-            if (follow && !state.isScrollInProgress && !atEnd()) runCatching { state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
-        }
+        // conflate, not collectLatest: a paragraph that streams faster than the wait would cancel the wait every
+        // time and the view would never follow at all (Codex on #1). Here each turn does its work and then sleeps,
+        // and the newest length is waiting when it wakes.
+        snapshotFlow { t.items.lastOrNull()?.parts?.lastOrNull()?.let { it.text.length + it.inputText.length } ?: 0 }
+            .conflate()
+            .collect {
+                // Never while a finger or the bezel is moving the list: that would snatch the scroll away. The end
+                // is kept in view, not chased: while it is already on screen the view stands still, so a block that
+                // grows word by word can be read instead of jumping (2026-12-04, the user).
+                if (follow && restored && t.loaded && !state.isScrollInProgress && !atEnd()) {
+                    runCatching { state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
+                }
+                delay(STREAM_SCROLL_MS)
+            }
     }
 
     val title = info?.title?.ifEmpty { "新会话" } ?: "会话"
