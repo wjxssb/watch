@@ -55,7 +55,10 @@ class SessionInfo(json: JsonObject) {
      * a reviewer it sent out), or the session an inline reviewer worker names in its title ("[Worker ses_…]", made
      * without a parent). "" for a conversation.
      */
-    val ownerId: String get() = parentId.ifEmpty { WORKER.find(title)?.groupValues?.get(1)?.takeIf { it != id }.orEmpty() }
+    val ownerId: String get() = parentId.ifEmpty {
+        // A fork is a conversation of its own, whatever title it carries over ("… [Worker ses_…] (fork #1)").
+        if (json["fork"] is JsonObject) "" else WORKER.find(title)?.groupValues?.get(1)?.takeIf { it != id }.orEmpty()
+    }
 
     /**
      * A session a tool or a script runs for itself, not a conversation: one in tool-owned state on the PC
@@ -335,6 +338,10 @@ class Store(val api: Api, val link: Link) {
         // Every one held as running, whether or not its session is still at work: it may have ended unseen either way.
         for (info in shells.values.filter { jobRunning(it) }.sortedByDescending { it.path("time", "started").long }.take(24)) {
             val id = info["id"].text
+            // Its location is its session's folder: while that session is not known (its conversation fell out of
+            // the pages read), read the session first; a 404 from the wrong folder would say "gone" falsely.
+            val sid = info.path("metadata", "sessionID").text
+            if (sid.isNotEmpty() && session(sid) == null) { learn(sid); continue }
             if (!jobReads.add(id)) continue
             val dir = session(info.path("metadata", "sessionID").text)?.directory?.ifEmpty { null }
             scope.launch {

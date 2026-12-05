@@ -27,6 +27,12 @@ class SessionKindTest {
         assertFalse(w.machine)
     }
 
+    @Test fun aForkOfAWorkerIsAConversationOfItsOwn() {
+        val f = s("title" to "Inline Reviewer [Worker ses_e2eeec2dcffeGaWrczStStDoPw] (fork #1)", "fork" to mapOf("sessionID" to "ses_w"))
+        assertEquals("", f.ownerId)
+        assertFalse(f.machine)
+    }
+
     @Test fun aScriptsOwnSessionIsNotAConversation() {
         // `opencode run` from a script: live checks, probes, port scans.
         assertTrue(s("title" to "扫描 192.168.0.0/26 常见端口", "metadata" to mapOf("opencode.interactive" to mapOf("client" to "run")), "location" to mapOf("directory" to "/home/frank/opencode")).machine)
