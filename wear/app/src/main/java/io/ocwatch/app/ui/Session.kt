@@ -311,6 +311,9 @@ fun SessionScreen(sessionId: String) {
             if (owner != null) store.learnJob(j.shellId, owner.directory.ifEmpty { null }) else store.learn(j.sessionId)
         }
     }
+    // Agents the conversation names whose session this watch has not read: read each, for its state and title.
+    val unknownAgents = wins.filterIsInstance<Win.Agent>().map { it.id }.filter { store.session(it) == null }
+    LaunchedEffect(unknownAgents) { unknownAgents.take(12).forEach { store.learn(it) } }
     val index = { w: Win -> wins.indexOfFirst { it.key == w.key }.let { if (it < 0) wins.size else it } }
     val open: (String) -> Unit = { key -> switcher = false; shownKey = key }
     val atMain = shown.key == root
@@ -354,8 +357,8 @@ fun SessionScreen(sessionId: String) {
             }
             if (wins.size > 1 && !switcher) {
                 // The pill gets a darker band behind it, so the transcript never shows through around it.
-                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(46.dp).background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(0f to T.c.bg, 0.6f to T.c.bg.copy(alpha = 0.85f), 1f to Color.Transparent),
+                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(50.dp).background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(0f to T.c.bg, 0.7f to T.c.bg.copy(alpha = 0.94f), 1f to Color.Transparent),
                 ))
                 WindowPill(store, wins, shown) { switcher = true }
             }

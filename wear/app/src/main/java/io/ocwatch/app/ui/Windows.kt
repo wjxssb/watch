@@ -164,7 +164,15 @@ internal fun windowsOf(store: Store, rootId: String): List<Win> {
 internal fun agentState(store: Store, id: String, info: SessionInfo?): WinState = when {
     store.pendingFor(id) > 0 -> WinState.Waiting
     store.busy.containsKey(id) -> WinState.Working
-    info == null -> WinState.Working          // named by a call that is still starting it
+    // Its session not read yet: as its call says (still starting, or long finished), until the session is read.
+    info == null -> agentCallOf(store, id).let { call ->
+        when {
+            call == null || !call.done -> WinState.Working
+            call.status == "error" -> WinState.Failed
+            call.metadata?.get("status").text == "running" -> WinState.Working   // sent to the background
+            else -> WinState.Done
+        }
+    }
     info.outcome == "failed" -> WinState.Failed
     info.outcome == "interrupted" || info.outcome == "cancelled" -> WinState.Stopped
     else -> WinState.Done
@@ -333,7 +341,7 @@ internal fun stateColor(state: WinState, working: Color = T.c.accent): Color = w
 @Composable
 internal fun stateLine(store: Store, w: Win, state: WinState): String {
     val (start, end) = winSpan(store, w)
-    val now by produceState(System.currentTimeMillis(), state) { while (state == WinState.Working) { value = System.currentTimeMillis(); delay(1000) } }
+    val now by produceState(System.currentTimeMillis(), state) { while (state == WinState.Working || state == WinState.Waiting) { value = System.currentTimeMillis(); delay(1000) } }
     val took = when {
         start <= 0 -> 0L
         state == WinState.Working || state == WinState.Waiting -> now - start
@@ -375,8 +383,13 @@ fun BoxScope.WindowPill(store: Store, wins: List<Win>, shown: Win, onClick: () -
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (w is Win.Main) {
                     // The helpers' marks side by side, overlapping a little: at a glance, how many and which are at work.
+                    // The ones at work (or waiting for the wearer) first, then the newest: not the oldest finished ones.
+                    val states = helpers.map { winState(store, it) }
+                    val shownHelpers = helpers.indices.sortedWith(compareBy<Int>({
+                        when (states[it]) { WinState.Waiting -> 0; WinState.Working -> 1; else -> 2 }
+                    }, { -it })).take(3).map { helpers[it] }
                     Row(horizontalArrangement = Arrangement.spacedBy((-3).dp)) {
-                        for (h in helpers.take(3)) WinAvatar(winLook(store, h), winState(store, h), size = 18.dp)
+                        for (h in shownHelpers) WinAvatar(winLook(store, h), winState(store, h), size = 18.dp)
                     }
                     if (helpers.size > 3) {
                         Spacer(Modifier.width(3.dp))
@@ -418,6 +431,10 @@ fun WindowSwitcher(store: Store, wins: List<Win>, shown: Win, onPick: (Win) -> U
         }
         if (index > 1) runCatching { state.scrollToItem(index) }
     }
+    // Swiping it away closes the sheet, never the conversation under it.
+    val swipe = androidx.wear.compose.foundation.rememberSwipeToDismissBoxState()
+    androidx.wear.compose.foundation.BasicSwipeToDismissBox(onDismissed = onClose, state = swipe) { isBackground ->
+    if (isBackground) Box(Modifier.fillMaxSize().background(T.c.bg)) else
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ScreenScaffold(scrollState = state, contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = 28.dp, bottom = 30.dp), timeText = {}) { padding ->
             TransformingLazyColumn(
@@ -440,6 +457,7 @@ fun WindowSwitcher(store: Store, wins: List<Win>, shown: Win, onPick: (Win) -> U
         }
         TopFade()
         BottomFade()
+    }
     }
 }
 
@@ -691,12 +709,21 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: Str
         }
         TopFade()
         BottomFade()
+        // Stopping kills it and cannot be undone: the first tap asks ("Stop?", for 3 s), the second stops.
+        var armed by remember(w.shellId) { mutableStateOf(false) }
+        LaunchedEffect(armed) { if (armed) { delay(3000); armed = false } }
+        val ctx = LocalContext.current
+        // At the end of the output only (like Reply in a conversation): never over the head or what is being read.
+        val atEnd by remember(listState) { androidx.compose.runtime.derivedStateOf { listState.layoutInfo.visibleItems.any { it.key == "end" } } }
         FloatingAction(
-            if (state == WinState.Working) "Stop" else "Main", if (state == WinState.Working) Ic.Stop else Ic.Back,
-            container = if (state == WinState.Working) T.c.red else T.c.surfaceHi,
+            if (state == WinState.Working) (if (armed) "Stop?" else "Stop") else "Main", if (state == WinState.Working) Ic.Stop else Ic.Back,
+            visible = atEnd || armed,
+            container = if (state == WinState.Working) (if (armed) T.c.red else T.c.red.copy(alpha = 0.55f)) else T.c.surfaceHi,
             content = if (state == WinState.Working) Color(0xFF2A0B0E) else T.c.text,
         ) {
-            if (state == WinState.Working) store.act("Stop") {
+            if (state == WinState.Working && !armed) { armed = true; Haptics.tick(ctx) }
+            else if (state == WinState.Working) store.act("Stop") {
+                armed = false
                 // OpenCode's `shell.stop` (POST /api/shell/:id/stop, protocol groups/shell.ts; the gateway forwards every
                 // /api/ path): kills it, keeps its record and output. What the PC answers is how it stands (a command
                 // that ended on its own meanwhile keeps its exit).
