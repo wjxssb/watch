@@ -266,8 +266,9 @@ class Store(val api: Api, val link: Link) {
 
     /** Reads the owners above [id] that are not known yet, up to its conversation. */
     fun learnOwners(id: String) {
+        // rootOf stops at the first owner not read yet and names it: that is the one to read (learn goes on up).
         val top = rootOf(id)
-        session(top)?.ownerId?.takeIf { it.isNotEmpty() && session(it) == null }?.let { learn(it) }
+        if (top != id && session(top) == null) learn(top)
     }
 
     /** Reads the helpers of conversation [rootId]: its children (and theirs), and inline reviewer workers that name it. */
@@ -299,7 +300,7 @@ class Store(val api: Api, val link: Link) {
             val id = info["id"].text
             if (id in now || !jobRunning(info)) continue
             val read = runCatching { api.data("/api/shell/$id", api.loc(dir)).obj }
-            read.getOrNull()?.let { shells[id] = it } ?: if ((read.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 404) shells.remove(id) else Unit
+            read.getOrNull()?.let { shells[id] = it } ?: if ((read.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 404) shells[id] = JsonObject(info + ("status" to kotlinx.serialization.json.JsonPrimitive("gone"))) else Unit
         }
     }
 
@@ -591,6 +592,9 @@ class Store(val api: Api, val link: Link) {
         val failedDirs = HashSet<String?>()
         val readDirs = HashSet<String>()
         for (dir in dirs) {
+            // Commands already running there (an idle conversation can have one in the background): the home page
+            // shows that conversation at work without it being opened first.
+            runCatching { api.data("/api/shell", api.loc(dir)).arr.mapNotNull { it.obj } }.getOrNull()?.forEach { shells[it["id"].text] = it }
             val p = runCatching { list("/api/permission/request", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
             val f = runCatching { list("/api/form", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
             if (p != null && f != null) { perms.addAll(p); fms.addAll(f); dir?.let { readDirs.add(it) } }
@@ -974,7 +978,10 @@ class Store(val api: Api, val link: Link) {
                 val info = d["info"].obj
                 val id = info["id"].text.ifEmpty { d["id"].text }
                 if (id.isNotEmpty()) {
-                    if (type == "shell.deleted" || type == "shell.removed") shells.remove(id)
+                    // Removed from the PC (retention, or deleted): kept as ended ("gone"), never read as running again.
+                    if (type == "shell.deleted" || type == "shell.removed") shells[id]?.let { old ->
+                        shells[id] = JsonObject(old + ("status" to kotlinx.serialization.json.JsonPrimitive(if (jobRunning(old)) "killed" else old["status"].text.let { s -> if (s == "exited" || s == "timeout") s else "gone" })))
+                    }
                     else if (info != null) { shells[id] = info; trimShells() }
                     else shells[id]?.let { old ->
                         // An event without the whole record (exited, stopped): what it says is folded in.
