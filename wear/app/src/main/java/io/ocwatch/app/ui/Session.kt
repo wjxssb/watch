@@ -330,19 +330,24 @@ fun SessionScreen(sessionId: String) {
     val rootTitle = store.session(root)?.title?.ifEmpty { "New session" } ?: "Conversation"
     androidx.compose.runtime.CompositionLocalProvider(LocalOpenWindow provides open) {
         Box(Modifier.fillMaxSize().background(T.c.bg)) {
-            // A helper's window can be swiped away like a page, uncovering the conversation it belongs to.
+            // A helper's window can be swiped away like a page, uncovering the conversation itself (the real one, not
+            // a placeholder: the user, 2026-12-04, a page with only the title flashed by on every swipe back). Once
+            // swiped away, the main window is simply there: no second animation.
             val swipe = androidx.wear.compose.foundation.rememberSwipeToDismissBoxState()
+            var swiped by remember { mutableStateOf(false) }
+            LaunchedEffect(shown.key) { swiped = false }
             androidx.wear.compose.foundation.BasicSwipeToDismissBox(
-                onDismissed = { shownKey = root },
+                onDismissed = { swiped = true; shownKey = root },
                 state = swipe,
                 backgroundKey = "main:$root",
                 contentKey = shown.key,
                 userSwipeEnabled = !atMain,
             ) { isBackground ->
-                if (isBackground) MainBackdrop(store, root)
+                if (isBackground) ConversationBody(root, root, wins.first(), rootTitle, pill = wins.size > 1) { }
                 else androidx.compose.animation.AnimatedContent(
                     shown, label = "window", contentKey = { it.key },
                     transitionSpec = {
+                        if (swiped) return@AnimatedContent androidx.compose.animation.EnterTransition.None.togetherWith(androidx.compose.animation.ExitTransition.None)
                         val forward = index(targetState) >= index(initialState)
                         val dx = { full: Int -> if (forward) full / 4 else -full / 4 }
                         (androidx.compose.animation.slideInHorizontally(tween(260)) { dx(it) } + androidx.compose.animation.fadeIn(tween(220)))
