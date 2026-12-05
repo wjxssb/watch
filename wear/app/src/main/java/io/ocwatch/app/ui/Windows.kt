@@ -683,8 +683,11 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, dir: String?
             content = if (state == WinState.Working) Color(0xFF2A0B0E) else T.c.text,
         ) {
             if (state == WinState.Working) store.act("Stop") {
-                store.api.post("/api/shell/${w.shellId}/stop", null, store.api.loc(dir))
-                store.shells[w.shellId] = JsonObject((info ?: JsonObject(emptyMap())) + ("status" to kotlinx.serialization.json.JsonPrimitive("killed")))
+                // What the PC answers is how it stands (a command that ended on its own meanwhile keeps its exit).
+                val r = store.api.post("/api/shell/${w.shellId}/stop", null, store.api.loc(dir))
+                val record = (r["data"] ?: r).obj?.takeIf { it["id"].text == w.shellId }
+                if (record != null) store.shells[w.shellId] = record
+                else store.learnAgain(w.shellId, dir)
             } else onMain()
         }
     }
@@ -695,7 +698,9 @@ private const val TAIL_BYTES = 16_000L
 
 /** A call that is a window of the conversation: a subagent (once it has a session, or while it starts) or a background command. */
 fun isHelperPart(p: Part): Boolean =
-    ((p.name == "subagent" || p.name == "task") && (agentSessionId(p) != null || !p.done)) || backgroundShellId(p) != null
+    // A failed call stays a tool line, with its own error and details (the agent's window is in the switcher).
+    ((p.name == "subagent" || p.name == "task") && p.status != "error" && p.error.isEmpty() && (agentSessionId(p) != null || !p.done)) ||
+        backgroundShellId(p) != null
 
 /** Who is asking, for a request: the conversation's title, or "Research · <its task>" when one of its agents asks. */
 @Composable

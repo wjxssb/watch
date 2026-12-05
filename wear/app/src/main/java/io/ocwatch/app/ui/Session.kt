@@ -357,6 +357,13 @@ fun SessionScreen(sessionId: String) {
                 enter = androidx.compose.animation.fadeIn(tween(180)) + androidx.compose.animation.scaleIn(tween(220), initialScale = 0.92f),
                 exit = androidx.compose.animation.fadeOut(tween(140)) + androidx.compose.animation.scaleOut(tween(160), targetScale = 0.94f),
             ) { WindowSwitcher(store, wins, shown, onPick = { open(it.key) }, onClose = { switcher = false }) }
+            // A request from any window of the conversation comes up over whichever window is shown (a script's
+            // too): it holds an agent up, and the wearer should not have to find its window first. The shown
+            // window's own request first.
+            val permission = store.permissions.firstOrNull { it["sessionID"].text == shown.key } ?: store.permissions.firstOrNull { store.rootOf(it["sessionID"].text) == root }
+            val form = store.forms.firstOrNull { it["sessionID"].text == shown.key } ?: store.forms.firstOrNull { store.rootOf(it["sessionID"].text) == root }
+            if (permission != null) PermissionSheet(permission)
+            else if (form != null) FormSheet(form)
         }
     }
 }
@@ -588,8 +595,6 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
                 ) { Box(Modifier.size(7.dp).clip(CircleShape).background(T.c.accent)) }
             }
         }
-        if (permission != null) PermissionSheet(permission)
-        else if (form != null) FormSheet(form)
     }
     }
 }

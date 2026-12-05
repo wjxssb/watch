@@ -96,6 +96,12 @@ class HelperRowsTest {
         assertEquals(listOf("Tools"), rows(assistant("msg_1", refused)).map { it::class.simpleName })
     }
 
+    @Test fun aSubagentCallThatFailedAfterStartingKeepsItsError() {
+        val failed = agent("p1", "ses_a", "error").apply { error = "The subagent ended without an answer" }
+        assertFalse(isHelperPart(failed))
+        assertEquals(listOf("Tools"), rows(assistant("msg_1", failed)).map { it::class.simpleName })
+    }
+
     @Test fun aCommandMovedToTheBackgroundIsAWindow() {
         val bg = tool("bash", "p1", input = mapOf("command" to "tail -f log"), meta = mapOf("shellID" to "sh_1", "status" to "running"))
         val fg = tool("bash", "p2", input = mapOf("command" to "ls"), meta = mapOf("shellID" to "sh_2", "status" to "completed"))

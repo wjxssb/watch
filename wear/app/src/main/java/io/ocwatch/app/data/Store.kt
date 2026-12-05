@@ -321,7 +321,8 @@ class Store(val api: Api, val link: Link) {
     }
 
     private fun recheckJobs() {
-        for (info in shells.values.filter { jobRunning(it) && !busy.containsKey(it.path("metadata", "sessionID").text) }.take(16)) {
+        // Every one held as running, whether or not its session is still at work: it may have ended unseen either way.
+        for (info in shells.values.filter { jobRunning(it) }.sortedByDescending { it.path("time", "started").long }.take(24)) {
             val id = info["id"].text
             if (!jobReads.add(id)) continue
             val dir = session(info.path("metadata", "sessionID").text)?.directory?.ifEmpty { null }
@@ -347,6 +348,15 @@ class Store(val api: Api, val link: Link) {
                 // Gone from the PC (its record and output were removed): ended, nothing more to read.
                     ?: if ((read.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 404) shells[shellId] = jsonOf("id" to shellId, "status" to "gone") else Unit
             } finally { jobReads.remove(shellId) }
+        }
+    }
+
+    /** Reads a command's record again (after acting on it), whatever is held for it. */
+    fun learnAgain(shellId: String, dir: String?) {
+        if (!jobReads.add(shellId)) return
+        scope.launch {
+            try { runCatching { api.data("/api/shell/$shellId", api.loc(dir)).obj }.getOrNull()?.let { shells[shellId] = it } }
+            finally { jobReads.remove(shellId) }
         }
     }
 
