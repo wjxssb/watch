@@ -7,15 +7,17 @@
 
 `card`: the side panel's card that shows this window already (a mirror). `openable`: false for a window the side panel
 never mirrors (its program runs OpenCode's own screen, as a terminal with the panel in it does; card_open.shows_opencode),
-which opening would not reach: it would start another copy instead.
+which opening would not reach: it would start another copy instead. Such a window has `opencode`: {"dir": the folder the
+interface runs in, "session": the conversation it shows by its title ("" on its home screen)}, which the watch opens itself.
 
   desktop-windows.py activate <window>   makes that window the active one (as a click on it in the task bar would), so
                                          opening its program in the side panel takes this very window; exit 0 once it is.
 
 What a person has open: ordinary application windows the task bar would show (not docks, menus, tooltips, splash
 screens or windows that ask to be left out of it), most recently used first (the window manager's stacking order). Each is
-matched to the program it belongs to (`app`: its .desktop id, "" when none is known) by the program's own systemd unit
-(how GNOME starts it), else by its window class, else by its executable, so the watch can open that very window (the
+matched to the program it belongs to (`app`: its .desktop id, "" when none is known) by its window class, the id the
+program gives its window, the program's own systemd unit (how GNOME starts it; never the unit of a terminal or an app it
+was started from), else by its executable, so the watch can open that very window (the
 side panel attaches to an open window rather than starting a second copy). Read only: nothing is moved, raised or
 focused. "known": false when there is no desktop to ask (no session, X refused)."""
 import configparser
@@ -74,6 +76,32 @@ def shows_opencode(pid, depth=0):
     except OSError:
         return False
     return any(shows_opencode(int(child), depth + 1) for child in children[:64])
+
+
+def opencode_folder(pid, depth=0):
+    """The folder of the OpenCode terminal interface a window's process runs (itself or below it), or ''."""
+    if not isinstance(pid, int) or pid <= 0 or depth > 4:
+        return ''
+    try:
+        first = os.path.basename(Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')[0].decode('utf-8', 'replace'))
+        if first == 'opencode':
+            return os.readlink(f'/proc/{pid}/cwd')
+        children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
+    except OSError:
+        return ''
+    for child in children[:64]:
+        found = opencode_folder(int(child), depth + 1)
+        if found:
+            return found
+    return ''
+
+
+def opencode_of(pid, title):
+    """For a window that runs OpenCode's own screen: what the watch opens in its place (the side panel never mirrors it).
+    The interface names the conversation it shows in the terminal's title ("OC | <title>", cut to 38 characters and "…"
+    when longer; "OpenCode" on its home screen), so that conversation is opened on the watch itself."""
+    shown = title[5:].strip() if title.startswith('OC | ') else ''
+    return {'dir': opencode_folder(pid), 'session': shown}
 
 
 def agent_view(pid):
@@ -146,24 +174,78 @@ def applications():
     return apps
 
 
-UNIT = re.compile(r'^app-(?:[a-zA-Z]+-)?(.+?)(?:-\d+\.scope|@[^.]*\.service|\.service|\.slice)$')
-PLAIN = re.compile(r'^app-(.+?)(?:-\d+\.scope|@[^.]*\.service|\.service|\.slice)$')
+UNIT = re.compile(r'^app-(?:([a-zA-Z]+)-)?(.+?)(?:-(\d+)\.scope|@[^.]*\.service|\.service|\.slice)$')
+PLAIN = re.compile(r'^app-(.+?)(?:-(\d+)\.scope|@[^.]*\.service|\.service|\.slice)$')
+# Launchers whose programs run in a sandbox of their own: the process seen here is not the one the unit was started with.
+SANDBOXED = {'flatpak', 'snap'}
+# Programs that start other programs for a person: what runs below one of them is that person's choice, not the unit's.
+SHELLS = {'sh', 'bash', 'dash', 'zsh', 'fish', 'ksh', 'tcsh', 'csh', 'nu', 'xonsh', 'tmux', 'screen', 'sudo', 'env',
+          'kitty', 'alacritty', 'wezterm', 'wezterm-gui', 'foot', 'xterm', 'urxvt', 'konsole', 'tilix', 'terminator',
+          'gnome-terminal-server', 'ptyxis', 'ptyxis-agent', 'kgx', 'xfce4-terminal', 'node', 'bun', 'python3', 'python'}
 
 
-def unit_ids(pid):
-    """The program ids GNOME put the process under (its app-<launcher>-<id>-<n>.scope), most specific first."""
+def units_of(pid):
+    """The units GNOME put the process under (app-<launcher>-<id>-<pid>.scope): (id, launcher, the scope's first process),
+    most specific first; a unit says what was launched, not what runs in it now (a terminal's or a desktop app's children
+    stay in its scope)."""
     try:
         text = Path(f'/proc/{pid}/cgroup').read_text()
     except OSError:
         return []
-    ids = []
+    out, seen = [], set()
     for part in text.strip().rsplit(':', 1)[-1].split('/'):
         name = re.sub(r'\\x([0-9a-f]{2})', lambda m: chr(int(m.group(1), 16)), part)
-        for rx in (UNIT, PLAIN):
-            m = rx.match(name)
-            if m and m.group(1) not in ids:
-                ids.append(m.group(1))
-    return ids
+        m = UNIT.match(name)
+        if m and m.group(2) not in seen:
+            seen.add(m.group(2))
+            out.append((m.group(2), (m.group(1) or '').lower(), int(m.group(3)) if m.group(3) else 0))
+        m = PLAIN.match(name)
+        if m and m.group(1) not in seen:
+            seen.add(m.group(1))
+            out.append((m.group(1), '', int(m.group(2)) if m.group(2) else 0))
+    return out
+
+
+def parent_of(pid):
+    try:
+        stat = Path(f'/proc/{pid}/stat').read_text()
+        return int(stat[stat.rindex(')') + 2:].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def started_by(pid, leader):
+    """Whether [pid] is [leader] or was started by it directly (through no shell or terminal on the way): a program the
+    unit's own program runs, not one a person started from a terminal or a shell inside it."""
+    if not leader:
+        return False
+    for _ in range(16):
+        if pid == leader:
+            return True
+        if pid <= 1:
+            return False
+        names = exe_names(pid)
+        if any(n in SHELLS for n in names):
+            return False
+        pid = parent_of(pid)
+    return False
+
+
+def unit_ids(pid, apps=None):
+    """The unit ids that name this window's own program (see units_of): a sandboxed app's, the scope's first process
+    itself or a program it started without a shell between, or a unit whose entry runs this very executable."""
+    out = []
+    exes = None
+    for app_id, launcher, leader in units_of(pid):
+        trusted = launcher in SANDBOXED or started_by(pid, leader)
+        if not trusted and apps is not None:
+            entry = apps.get(app_id) or next((v for k, v in apps.items() if k.lower() == app_id.lower()), None)
+            if entry and entry[2]:
+                exes = exe_names(pid) if exes is None else exes
+                trusted = entry[2] in exes
+        if trusted:
+            out.append(app_id)
+    return out
 
 
 def exe_names(pid):
@@ -179,16 +261,21 @@ def exe_names(pid):
     return [n for n in names if n]
 
 
-def match(apps, by_lower, pid, wm_names):
+def match(apps, by_lower, pid, wm_names, app_ids=()):
     """The .desktop id of the program a window belongs to, or ''. By window class first: the side panel finds a program's
-    windows by its entry's StartupWMClass and id, so an entry chosen that way opens this very window."""
-    units = [by_lower.get(i.lower(), i) for i in (unit_ids(pid) if pid else [])]
+    windows by its entry's StartupWMClass and id, so an entry chosen that way opens this very window. Then by the id the
+    program itself gives its window (GTK's application id, KDE's desktop file). A unit counts only where it is this
+    window's own program (unit_ids): a calculator started from a terminal inside Claude's unit is no Claude window."""
+    units = [by_lower.get(i.lower(), i) for i in (unit_ids(pid, apps) if pid else [])]
     by_class = [app_id for app_id, (_, wmc, _) in apps.items() if wmc and wmc in wm_names]
     for i in units:
         if i in by_class:
             return i
     if by_class:
         return by_class[0]
+    for i in app_ids:
+        if i and i.lower() in by_lower:
+            return by_lower[i.lower()]
     for n in wm_names:
         if n in by_lower:
             return by_lower[n]
@@ -293,14 +380,21 @@ def main():
         pid = int((prop(win, '_NET_WM_PID') or [0])[0])
         if pid and agent_view(pid):
             continue
-        app = match(apps, by_lower, pid, wm_names)
+        own_ids = []
+        for name in ('_GTK_APPLICATION_ID', '_KDE_NET_WM_DESKTOP_FILE'):
+            v = prop(win, name, atom('UTF8_STRING'))
+            if isinstance(v, bytes):
+                own_ids.append(v.decode('utf-8', 'replace').strip().removesuffix('.desktop'))
+        app = match(apps, by_lower, pid, wm_names, own_ids)
         if not title and not app:
             continue
+        runs_opencode = shows_opencode(pid)
         out.append({
             'window': hex(wid), 'title': str(title)[:300], 'pid': int(pid), 'wmClass': wm[-1] if wm else '',
             'app': app, 'appName': apps[app][0] if app else '', 'active': wid == active,
             **({'card': cards[wid]} if wid in cards else {}),
-            'openable': mirrors and bool(app) and not shows_opencode(pid),
+            'openable': mirrors and bool(app) and not runs_opencode,
+            **({'opencode': opencode_of(pid, str(title))} if runs_opencode else {}),
         })
     print(json.dumps({'known': True, 'windows': out}, ensure_ascii=False))
 
