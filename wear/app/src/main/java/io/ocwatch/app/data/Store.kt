@@ -279,6 +279,8 @@ class Store(val api: Api, val link: Link) {
             // A helper's conversation may be older than the pages read: learn it too (up its owners), or the work
             // would be in no conversation on the home page.
             learnOwners(id)
+            // Its commands held as running were waiting for its folder to be read where they live.
+            if (session(id) != null && shells.values.any { jobRunning(it) && it.path("metadata", "sessionID").text == id }) recheckJobs()
         }
     }
 
@@ -1038,7 +1040,7 @@ class Store(val api: Api, val link: Link) {
                         // An event without the whole record (exited, stopped): what it says is folded in.
                         val st = d["status"].text.ifEmpty { if (type == "shell.exited") "exited" else "" }
                         if (st.isNotEmpty()) shells[id] = JsonObject(old + ("status" to kotlinx.serialization.json.JsonPrimitive(st)) +
-                            (if (d["exit"] is kotlinx.serialization.json.JsonPrimitive) mapOf("exit" to d["exit"]!!) else emptyMap()))
+                            listOf("exit", "signal").mapNotNull { k -> (d[k] as? kotlinx.serialization.json.JsonPrimitive)?.let { k to it } }.toMap())
                     }
                 }
             }

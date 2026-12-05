@@ -172,7 +172,12 @@ internal fun agentState(store: Store, id: String, info: SessionInfo?): WinState 
 
 internal fun jobState(info: JsonObject?): WinState = when (info?.get("status").text) {
     null, "", "running" -> WinState.Working
-    "exited" -> if (info?.get("exit")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull() }?.let { it != 0.0 } == true) WinState.Failed else WinState.Done
+    // Ended by a signal (killed from outside, crashed) or with a code other than 0: failed. Exit 0: done.
+    "exited" -> {
+        val exit = (info?.get("exit") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
+        val signal = (info?.get("signal") as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+        if (signal.isNotEmpty() || (exit != null && exit != 0.0)) WinState.Failed else WinState.Done
+    }
     "timeout" -> WinState.Failed
     "killed" -> WinState.Stopped
     else -> WinState.Done                      // "gone": ended and cleaned up
@@ -598,8 +603,10 @@ internal fun MainBackdrop(store: Store, rootId: String) {
 internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: String?, onMain: () -> Unit) {
     val info = store.shells[w.shellId]
     // Its own folder (a helper's command can be in another one than the conversation's).
-    val dir = store.session(w.sessionId)?.directory?.ifEmpty { null } ?: store.jobDir(info, rootDir)
-    LaunchedEffect(w.shellId) { store.learnJob(w.shellId, dir) }
+    val owner = store.session(w.sessionId)
+    val dir = owner?.directory?.ifEmpty { null } ?: store.jobDir(info, rootDir)
+    // Read where it lives: once its session (and so its folder) is known, never from a guessed folder.
+    LaunchedEffect(w.shellId, owner != null) { if (owner != null || w.sessionId.isEmpty()) store.learnJob(w.shellId, dir) else store.learn(w.sessionId) }
     val state = jobState(info)
     var output by remember(w.shellId) { mutableStateOf("") }
     var failed by remember(w.shellId) { mutableStateOf(false) }

@@ -303,9 +303,13 @@ fun SessionScreen(sessionId: String) {
     // Background commands named by the conversation whose PC record this watch has not read (ended ones are not
     // in the running list): read each once, so none shows as working only because it is unknown.
     val unknownJobs = wins.filterIsInstance<Win.Job>().filter { !store.shells.containsKey(it.shellId) }
-    LaunchedEffect(unknownJobs.map { it.shellId }) {
-        // Each read where it lives: the folder of the session that started it.
-        for (j in unknownJobs) store.learnJob(j.shellId, store.session(j.sessionId)?.directory?.ifEmpty { null } ?: store.session(root)?.directory?.ifEmpty { null })
+    LaunchedEffect(unknownJobs.map { it.shellId to (store.session(it.sessionId) != null) }) {
+        // Each read where it lives, the folder of the session that started it: that session is read first when it
+        // is not known yet (this runs again once it is), never a guessed folder whose 404 would say "gone".
+        for (j in unknownJobs) {
+            val owner = store.session(j.sessionId)
+            if (owner != null) store.learnJob(j.shellId, owner.directory.ifEmpty { null }) else store.learn(j.sessionId)
+        }
     }
     val index = { w: Win -> wins.indexOfFirst { it.key == w.key }.let { if (it < 0) wins.size else it } }
     val open: (String) -> Unit = { key -> switcher = false; shownKey = key }

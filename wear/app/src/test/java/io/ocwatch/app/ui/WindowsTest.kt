@@ -138,6 +138,9 @@ class HelperRowsTest {
         assertEquals(WinState.Failed, jobState(jsonOf("status" to "timeout")))
         assertEquals(WinState.Stopped, jobState(jsonOf("status" to "killed")))
         assertEquals(WinState.Done, jobState(jsonOf("status" to "gone")))
+        // Ended by a signal, no exit code: failed, not done.
+        assertEquals(WinState.Failed, jobState(jsonOf("status" to "exited", "signal" to "SIGSEGV")))
+        assertEquals(WinState.Done, jobState(jsonOf("status" to "exited")))
     }
 
     @Test fun spans() {
