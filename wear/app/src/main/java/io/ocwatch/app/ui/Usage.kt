@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -55,6 +56,7 @@ import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.path
 import io.ocwatch.app.net.text
 import kotlinx.serialization.json.JsonObject
+import kotlinx.coroutines.async
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -134,6 +136,259 @@ internal suspend fun usage(store: Store, from: Long? = null, to: Long? = null): 
 private val DAY_LABEL = DateTimeFormatter.ofPattern("EEE M/d", Locale.US)
 private val DAY_TITLE = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US)
 
+// ----------------------------------------------------------- token kinds
+
+/** One kind of token: its mark, colour, short name, and where it sits in OpenCode's tokens and in a price. */
+internal data class Kind(val id: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val name: String, val of: (JsonObject?) -> Long, val price: (Price) -> Double)
+
+@Composable
+internal fun kindColor(id: String): Color = when (id) {
+    "in" -> T.c.purple
+    "out" -> T.c.accent
+    "think" -> T.c.yellow
+    "read" -> T.c.blue
+    else -> T.c.cyan
+}
+
+/** The five kinds, in the order they read: what went in, what came out, thinking, then the cache. */
+internal val KINDS = listOf(
+    Kind("in", Ic.ArrowDown, "Input", { it["input"].long }, { it.input }),
+    Kind("out", Ic.ArrowUp, "Output", { it["output"].long }, { it.output }),
+    Kind("think", Ic.Thought, "Thinking", { it["reasoning"].long }, { it.output }),   // billed as output
+    Kind("read", Ic.Stack, "Cache read", { it.path("cache", "read").long }, { it.cacheRead }),
+    Kind("write", Ic.Pencil, "Cache write", { it.path("cache", "write").long }, { it.cacheWrite }),
+)
+
+internal fun tokenTotal(t: JsonObject?): Long = KINDS.sumOf { it.of(t) }
+
+/** What one kind cost at the wearer's prices, over [models] (each with its own price); null when none is set. */
+internal fun kindCost(ctx: Context, models: List<JsonObject>, kind: Kind): Double? {
+    var any = false
+    var sum = 0.0
+    for (m in models) {
+        val p = Prices.get(ctx, priceKey(m))
+        if (!p.set) continue
+        any = true
+        sum += kind.of(m["tokens"].obj) * kind.price(p) / 1_000_000.0
+    }
+    return if (any) sum else null
+}
+
+/**
+ * Tokens by kind: one bar split by share, then a line per kind (mark, name, amount, and its cost at your prices
+ * when set). The bar and the marks share colours, so the bar reads without the words.
+ */
+@Composable
+internal fun TokenKinds(tokens: JsonObject?, models: List<JsonObject>, modifier: Modifier) {
+    val ctx = LocalContext.current
+    Prices.version
+    val total = tokenTotal(tokens).coerceAtLeast(1L).toFloat()
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.c.surface).padding(horizontal = 11.dp, vertical = 9.dp)) {
+        Row(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(T.c.line)) {
+            for (k in KINDS) {
+                val v = k.of(tokens)
+                if (v > 0) Box(Modifier.weight((v / total).coerceAtLeast(0.006f)).fillMaxHeight().background(kindColor(k.id)))
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        for (k in KINDS) {
+            val v = k.of(tokens)
+            val c = kindColor(k.id)
+            val cost = kindCost(ctx, models, k)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 26.dp).semantics(mergeDescendants = true) {
+                    contentDescription = "${k.name} ${compactNumber(v)} tokens" + (cost?.let { ", ${money(it)}" } ?: "")
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(20.dp).clip(CircleShape).background(c.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                    Icon(k.icon, null, Modifier.size(11.dp), tint = c)
+                }
+                Spacer(Modifier.width(7.dp))
+                Text(k.name, style = T.t.tiny, color = T.c.muted, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(compactNumber(v), style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = if (v > 0) T.c.text else T.c.faint, maxLines = 1)
+                if (cost != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(money(cost), style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = if (cost > 0) T.c.accent else T.c.faint, maxLines = 1, textAlign = TextAlign.End, modifier = Modifier.width(40.dp))
+                }
+            }
+        }
+    }
+}
+
+/** The big figure at the top: all the tokens, and three small marks (sessions, messages, subagents). */
+@Composable
+private fun UsageHead(label: String, tokens: JsonObject?, s: JsonObject, modifier: Modifier) {
+    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, style = T.t.tiny, color = T.c.muted, maxLines = 1)
+        Text(compactNumber(tokenTotal(tokens)), style = T.t.display, color = T.c.accent, maxLines = 1)
+        Text("tokens", style = T.t.tiny, color = T.c.faint, maxLines = 1)
+        Spacer(Modifier.height(5.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((icon, value) in listOf(Ic.Chat to s["sessions"].long, Ic.Send to s["prompts"].long, Ic.Agent to s["subagents"].long)) {
+                Row(Modifier.clip(CircleShape).background(T.c.surface).padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(icon, null, Modifier.size(11.dp), tint = T.c.muted)
+                    Spacer(Modifier.width(3.dp))
+                    Text(compactNumber(value), style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ agents
+
+/** Usage per agent, from the gateway (null when it cannot say: an older gateway, or the PC not answering). */
+internal suspend fun agentUsage(store: Store, from: Long? = null, to: Long? = null): List<JsonObject>? = runCatching {
+    store.api.get("/watch/usage/agents", mapOf("from" to from?.toString(), "to" to to?.toString()))["agents"].arr.mapNotNull { it.obj }
+}.getOrNull()
+
+/** An agent's models in the shape the stats give them ({model:{…}, tokens, cost}), so prices and rows apply alike. */
+internal fun agentModels(a: JsonObject): List<JsonObject> = a["models"].arr.mapNotNull { it.obj }.map { m ->
+    io.ocwatch.app.net.jsonOf(
+        "model" to mapOf("providerID" to m["providerID"].text, "id" to m["id"].text, "variant" to m["variant"].text),
+        "tokens" to m["tokens"], "cost" to m["cost"], "sessions" to m["sessions"],
+    )
+}
+
+@Composable
+internal fun usageAgentLook(agent: String): WinLook = when (agent) {
+    "build" -> WinLook(Ic.Wrench, T.c.accent, "Build")
+    "script" -> WinLook(Ic.Terminal, T.c.green, "Scripts")
+    "other" -> WinLook(Ic.More, T.c.muted, "Other")
+    "create" -> WinLook(Ic.Plus, T.c.purple, "Create")
+    "debugger" -> WinLook(Ic.Wrench, T.c.red, "Debugger")
+    else -> agentLook(agent).let { if (it.kind == "Agent") it else it.copy(kind = agent.replaceFirstChar { c -> c.uppercase() }) }
+}
+
+/** Agents, the most tokens first: each a line with its mark, name, share of the whole and amount. The rest fold. */
+@Composable
+private fun AgentRow(a: JsonObject, share: Float, modifier: Modifier, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val look = usageAgentLook(a["agent"].text)
+    val tokens = tokenTotal(a["tokens"].obj)
+    val press = rememberPress()
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 48.dp).pressScale(press).clip(RoundedCornerShape(24.dp)).background(T.c.surface)
+            .semantics(mergeDescendants = true) { contentDescription = "${look.kind}, ${compactNumber(tokens)} tokens, ${a["sessions"].long} sessions" }
+            .pressClick(press) { Haptics.tick(ctx); onClick() }.padding(start = 8.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(30.dp).clip(CircleShape).background(look.tint.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+            Icon(look.icon, null, Modifier.size(15.dp), tint = look.tint)
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(look.kind, style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(compactNumber(tokens), style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = look.tint, maxLines = 1)
+            }
+            Spacer(Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).height(4.dp).clip(CircleShape).background(T.c.line)) {
+                    Box(Modifier.fillMaxWidth(share.coerceIn(0.02f, 1f)).fillMaxHeight().clip(CircleShape).background(look.tint))
+                }
+                Spacer(Modifier.width(6.dp))
+                Icon(Ic.Chat, null, Modifier.size(9.dp), tint = T.c.faint)
+                Text(" ${compactNumber(a["sessions"].long)}", style = T.t.tiny, color = T.c.faint, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** The agents section of a usage page: top ones, the rest behind one fold. */
+private fun androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope.agentsSection(
+    agents: List<JsonObject>?, lc: ListCtx, open: Boolean, onOpen: () -> Unit, onAgent: (JsonObject) -> Unit,
+) {
+    if (agents.isNullOrEmpty()) return
+    val top = tokenTotal(agents.first()["tokens"].obj).coerceAtLeast(1L).toFloat()
+    val shown = if (open) agents else agents.take(AGENTS_SHOWN)
+    item(key = "agents") { SectionMark(Ic.Agent, "Agents", agents.size, morph(lc.spec)) }
+    items(shown.size, key = { "a" + shown[it]["agent"].text }) { i ->
+        AgentRow(shown[i], tokenTotal(shown[i]["tokens"].obj) / top, morph(lc.spec)) { onAgent(shown[i]) }
+    }
+    if (!open && agents.size > AGENTS_SHOWN) item(key = "agents-more") {
+        MoreChip(agents.size - AGENTS_SHOWN, morph(lc.spec), onOpen)
+    }
+}
+
+private const val AGENTS_SHOWN = 6
+
+/** A section's head: a small mark, a word, a count. */
+@Composable
+private fun SectionMark(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, n: Int?, modifier: Modifier) {
+    Row(modifier.fillMaxWidth().padding(start = 14.dp, top = 6.dp, bottom = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(11.dp), tint = T.c.faint)
+        Spacer(Modifier.width(5.dp))
+        Text(text, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.faint, maxLines = 1)
+        if (n != null) {
+            Spacer(Modifier.width(4.dp))
+            Text("$n", style = T.t.tiny, color = T.c.faint, maxLines = 1)
+        }
+    }
+}
+
+/** "+31": the rest of a list, one tap away. */
+@Composable
+private fun MoreChip(n: Int, modifier: Modifier, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val press = rememberPress(0.94f)
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.pressScale(press).clip(CircleShape).background(T.c.surface)
+                .semantics(mergeDescendants = true) { contentDescription = "$n more" }
+                .pressClick(press) { Haptics.tick(ctx); onClick() }.padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("+$n", style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.muted, maxLines = 1)
+            Spacer(Modifier.width(4.dp))
+            Icon(Ic.Down, null, Modifier.size(12.dp), tint = T.c.muted)
+        }
+    }
+}
+
+/** An agent's usage handed to its page (live, as read on the usage page it was opened from). */
+class AgentUsageArgs(val agent: JsonObject, val label: String)
+
+/** One agent: its tokens by kind (each priced), its cost, and the models it worked with. */
+@Composable
+fun AgentUsageScreen(args: AgentUsageArgs) {
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    val a = args.agent
+    val look = usageAgentLook(a["agent"].text)
+    val models = agentModels(a)
+    Prices.version
+    val anyPrice = models.any { Prices.get(ctx, priceKey(it)).set }
+    val priced = models.sumOf { Prices.get(ctx, priceKey(it)).cost(it["tokens"].obj) }
+    ListScreen { lc ->
+        item {
+            Column(morph(lc.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.size(38.dp).clip(CircleShape).background(look.tint.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                    Icon(look.icon, null, Modifier.size(19.dp), tint = look.tint)
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(look.kind, style = T.t.title, color = T.c.text, maxLines = 1)
+                Text(args.label, style = T.t.tiny, color = T.c.faint, maxLines = 1)
+                Spacer(Modifier.height(3.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(compactNumber(tokenTotal(a["tokens"].obj)), style = T.t.title.copy(fontWeight = FontWeight.SemiBold), color = look.tint, maxLines = 1)
+                    Text(" tok", style = T.t.tiny, color = T.c.faint, maxLines = 1)
+                    Spacer(Modifier.width(8.dp))
+                    Icon(Ic.Chat, null, Modifier.size(11.dp), tint = T.c.muted)
+                    Text(" ${compactNumber(a["sessions"].long)}", style = T.t.small, color = T.c.muted, maxLines = 1)
+                }
+            }
+        }
+        item { TokenKinds(a["tokens"].obj, models, morph(lc.spec)) }
+        item { CostCard(a["cost"].double, priced, anyPrice, morph(lc.spec)) { nav.go("prices") } }
+        if (models.isNotEmpty()) {
+            item { SectionMark(Ic.Model, "Models", models.size, morph(lc.spec)) }
+            items(models.size, key = { "m$it" }) { i -> ModelRow(models[i], morph(lc.spec), sessions = true) { nav.go("price", PriceArgs(models[i])) } }
+        }
+    }
+}
+
 // ------------------------------------------------------------------- screen
 
 @Composable
@@ -141,30 +396,35 @@ fun StatsScreen() {
     val store = LocalApp.current.store
     val nav = LocalNav.current
     val ctx = LocalContext.current
-    Loaded("stats", "Usage", load = { usage(store) }) { s, _ ->
+    Loaded("stats", "Usage", load = {
+        kotlinx.coroutines.coroutineScope {
+            val agents = async { agentUsage(store) }
+            val s = usage(store)
+            s to agents.await()
+        }
+    }) { (s, agents), _ ->
         val today = LocalDate.now()
         val byDate = s["activity"].arr.mapNotNull { it.obj }.associate { it["date"].text to it["steps"].long }
         val dates = (27 downTo 0).map { today.minusDays(it.toLong()) }
         val days = dates.map { byDate[it.toString()] ?: 0L }
         var picked by rememberSaveable { mutableIntStateOf(dates.lastIndex) }
-        val models = s["models"].arr.mapNotNull { it.obj }.sortedByDescending { it["steps"].long }
-        val palette = listOf(T.c.accent, T.c.blue, T.c.purple, T.c.green, T.c.yellow)
-        val shares = models.take(4).mapIndexed { i, m -> Triple(modelName(m), m["steps"].long, palette[i]) } +
-            (if (models.size > 4) listOf(Triple("${models.size - 4} more", models.drop(4).sumOf { it["steps"].long }, T.c.faint)) else emptyList())
+        var allAgents by rememberSaveable { mutableStateOf(false) }
+        var allModels by rememberSaveable { mutableStateOf(false) }
+        val models = s["models"].arr.mapNotNull { it.obj }.sortedByDescending { tokenTotal(it["tokens"].obj) }
         val calls = s.path("tools", "totals", "calls").long.coerceAtLeast(1)
         val failed = s.path("tools", "totals", "failed").long
         Prices.version
         val priced = models.sumOf { Prices.get(ctx, priceKey(it)).cost(it["tokens"].obj) }
         val anyPrice = models.any { Prices.get(ctx, priceKey(it)).set }
+        val since = s.path("range", "from").long.takeIf { it > 0 }?.let { java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+        val label = since?.let { "Since " + it.format(DateTimeFormatter.ofPattern("MMM d", Locale.US)) } ?: "All time"
         ListScreen { lc ->
-            item {
-                Column(morph(lc.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Streak", style = T.t.tiny, color = T.c.muted)
-                    Text("${s["streak"].long} d", style = T.t.display, color = T.c.accent)
-                    Text("Active ${s["activeDays"].long} d", style = T.t.tiny, color = T.c.muted)
-                }
-            }
-            item {
+            item { UsageHead(label, s["tokens"].obj, s, morph(lc.spec)) }
+            item { TokenKinds(s["tokens"].obj, models, morph(lc.spec)) }
+            item { CostCard(s["cost"].double, priced, anyPrice, morph(lc.spec)) { nav.go("prices") } }
+            agentsSection(agents, lc, allAgents, { allAgents = true }) { nav.go("usageAgent", AgentUsageArgs(it, label)) }
+            item(key = "days") { SectionMark(Ic.Chart, "28 days", null, morph(lc.spec)) }
+            item(key = "chart") {
                 Column(reading(lc).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.c.surface).padding(horizontal = 10.dp, vertical = 8.dp)) {
                     // The day picked: its name and steps; tap (or the arrow) for that day's details.
                     val d = dates[picked]
@@ -176,7 +436,8 @@ fun StatsScreen() {
                     ) {
                         Text(if (d == today) "Today" else d.format(DAY_LABEL), style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1)
                         Spacer(Modifier.width(6.dp))
-                        Text("${compactNumber(days[picked])} steps", style = T.t.tiny, color = T.c.accent, maxLines = 1, modifier = Modifier.weight(1f))
+                        Icon(Ic.Bolt, null, Modifier.size(10.dp), tint = T.c.accent)
+                        Text(" ${compactNumber(days[picked])}", style = T.t.tiny, color = T.c.accent, maxLines = 1, modifier = Modifier.weight(1f))
                         Icon(Ic.Forward, "Open this day", Modifier.size(13.dp), tint = T.c.muted)
                     }
                     Spacer(Modifier.height(4.dp))
@@ -187,46 +448,26 @@ fun StatsScreen() {
                     }
                 }
             }
-            item { Totals(s, morph(lc.spec)) }
-            item { CostCard(s["cost"].double, priced, anyPrice, morph(lc.spec)) { nav.go("prices") } }
-            if (shares.isNotEmpty()) {
-                item { Section("Work per model", morph(lc.spec)) }
-                item { ShareBar(shares, reading(lc)) }
+            if (models.isNotEmpty()) {
+                item(key = "models") { SectionMark(Ic.Model, "Models", models.size, morph(lc.spec)) }
+                val shown = if (allModels) models else models.take(MODELS_SHOWN)
+                items(shown.size, key = { "m" + priceKey(shown[it]) + it }) { i -> ModelRow(shown[i], morph(lc.spec)) { nav.go("price", PriceArgs(shown[i])) } }
+                if (!allModels && models.size > MODELS_SHOWN) item(key = "models-more") { MoreChip(models.size - MODELS_SHOWN, morph(lc.spec)) { allModels = true } }
             }
-            item { Section("Tool calls", morph(lc.spec)) }
-            item { ShareBar(listOf(Triple("Done", calls - failed, T.c.green), Triple("Failed", failed, T.c.red)), reading(lc)) }
-            item { Section("Token", morph(lc.spec)) }
-            item { TokenBar(s["tokens"].obj, reading(lc)) }
-        }
-    }
-}
-
-/** Sessions, messages, subagents: three marks and their numbers. */
-@Composable
-private fun Totals(s: JsonObject, modifier: Modifier) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        for ((icon, value, label) in listOf(Triple(Ic.Chat, s["sessions"].long, "Sessions"), Triple(Ic.Send, s["prompts"].long, "Messages"), Triple(Ic.Agent, s["subagents"].long, "Subagents"))) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(icon, null, Modifier.size(15.dp), tint = T.c.accent)
-                Text(compactNumber(value), style = T.t.title, color = T.c.text)
-                Text(label, style = T.t.tiny, color = T.c.muted)
+            item(key = "tools") { SectionMark(Ic.Wrench, "Tool calls", null, morph(lc.spec)) }
+            item(key = "toolbar") { ShareBar(listOf(Triple("Done", calls - failed, T.c.green), Triple("Failed", failed, T.c.red)), reading(lc)) }
+            item(key = "streak") {
+                Row(morph(lc.spec).fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Ic.Bolt, null, Modifier.size(12.dp), tint = T.c.accent)
+                    Text(" ${s["streak"].long} d streak", style = T.t.tiny, color = T.c.muted, maxLines = 1)
+                    Text("  ·  ${s["activeDays"].long} d active", style = T.t.tiny, color = T.c.faint, maxLines = 1)
+                }
             }
         }
     }
 }
 
-@Composable
-private fun TokenBar(t: JsonObject?, modifier: Modifier) {
-    ShareBar(
-        listOf(
-            Triple("Cache read ${compactNumber(t.path("cache", "read").long)}", t.path("cache", "read").long, T.c.blue),
-            Triple("In ${compactNumber(t["input"].long)}", t["input"].long, T.c.purple),
-            Triple("Out ${compactNumber(t["output"].long)}", t["output"].long, T.c.accent),
-            Triple("Thinking ${compactNumber(t["reasoning"].long)}", t["reasoning"].long, T.c.yellow),
-        ),
-        modifier,
-    )
-}
+private const val MODELS_SHOWN = 5
 
 /**
  * What it cost: what OpenCode recorded, and (once prices are set) what the wearer's prices make of the same tokens,
@@ -241,25 +482,21 @@ private fun CostCard(reported: Double, priced: Double, anyPrice: Boolean, modifi
             .semantics(mergeDescendants = true) { contentDescription = "Cost ${money(reported)} recorded" + if (anyPrice) ", ${money(priced)} at your prices" else ". Set prices" }
             .pressClick(press) { Haptics.tick(ctx); onPrices() }.padding(horizontal = 12.dp, vertical = 9.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Ic.Chart, null, Modifier.size(13.dp), tint = T.c.muted)
-            Spacer(Modifier.width(5.dp))
-            Text("Cost", style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, modifier = Modifier.weight(1f))
-            Icon(Ic.Pencil, "Set prices", Modifier.size(12.dp), tint = T.c.muted)
-        }
-        Spacer(Modifier.height(5.dp))
         Row(verticalAlignment = Alignment.Bottom) {
-            CostFigure("Recorded", reported, T.c.text, Modifier.weight(1f))
-            CostFigure("Your prices", if (anyPrice) priced else null, T.c.accent, Modifier.weight(1f))
+            CostFigure("Recorded", reported, T.c.text, Modifier.weight(1f), icon = Ic.Chart)
+            CostFigure("Your prices", if (anyPrice) priced else null, T.c.accent, Modifier.weight(1f), icon = Ic.Pencil)
         }
     }
 }
 
 @Composable
-private fun CostFigure(label: String, value: Double?, color: Color, modifier: Modifier, unset: String = "Tap to set") {
+private fun CostFigure(label: String, value: Double?, color: Color, modifier: Modifier, unset: String = "Tap to set", icon: androidx.compose.ui.graphics.vector.ImageVector? = null) {
     Column(modifier) {
         Text(if (value == null) "—" else money(value), style = T.t.title.copy(fontWeight = FontWeight.SemiBold), color = if (value == null) T.c.faint else color, maxLines = 1)
-        Text(if (value == null) unset else label, style = T.t.tiny, color = T.c.muted, maxLines = 1)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) { Icon(icon, null, Modifier.size(9.dp), tint = T.c.faint); Spacer(Modifier.width(3.dp)) }
+            Text(if (value == null) unset else label, style = T.t.tiny, color = T.c.muted, maxLines = 1)
+        }
     }
 }
 
@@ -306,13 +543,13 @@ private fun DayBars(values: List<Long>, picked: Int, onPick: (Int) -> Unit, onOp
         }
         // The picked day is marked under its bar too, so it shows even when it had no work.
         val x = picked * (bw + gap) + bw / 2
-        drawCircle(color, 1.6.dp.toPx(), Offset(x, size.height + 0f - 0.5f))
+        drawCircle(color, 1.6.dp.toPx(), Offset(x, size.height - 0.5f))
     }
 }
 
 // ---------------------------------------------------------------------- day
 
-/** One day: its work, models, tokens and cost; ‹ › go to the day before or after without going back. */
+/** One day: all its tokens by kind, cost, agents and models; ‹ › go to the day before or after. */
 @Composable
 fun UsageDayScreen(date: String) {
     val store = LocalApp.current.store
@@ -320,17 +557,25 @@ fun UsageDayScreen(date: String) {
     val nav = LocalNav.current
     val today = LocalDate.now()
     var day by rememberSaveable { mutableStateOf(runCatching { LocalDate.parse(date) }.getOrDefault(today).toString()) }
+    var allAgents by rememberSaveable(day) { mutableStateOf(false) }
     val d = LocalDate.parse(day)
     val zone = ZoneId.systemDefault()
+    val from = d.atStartOfDay(zone).toInstant().toEpochMilli()
+    val to = d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
     Loaded("day$day", d.format(DAY_TITLE), load = {
-        usage(store, d.atStartOfDay(zone).toInstant().toEpochMilli(), d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
-    }) { s, _ ->
-        val models = s["models"].arr.mapNotNull { it.obj }.sortedByDescending { it["steps"].long }
+        kotlinx.coroutines.coroutineScope {
+            val agents = async { agentUsage(store, from, to) }
+            val s = usage(store, from, to)
+            s to agents.await()
+        }
+    }) { (s, agents), _ ->
+        val models = s["models"].arr.mapNotNull { it.obj }.sortedByDescending { tokenTotal(it["tokens"].obj) }
         Prices.version
         val priced = models.sumOf { Prices.get(ctx, priceKey(it)).cost(it["tokens"].obj) }
         val anyPrice = models.any { Prices.get(ctx, priceKey(it)).set }
         val calls = s.path("tools", "totals", "calls").long
         val failed = s.path("tools", "totals", "failed").long
+        val label = if (d == today) "Today" else d.format(DAY_LABEL)
         ListScreen { lc ->
             item {
                 Row(morph(lc.spec).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -344,40 +589,33 @@ fun UsageDayScreen(date: String) {
                     }
                 }
             }
-            item {
-                Column(morph(lc.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(compactNumber(s["steps"].long), style = T.t.display, color = if (s["steps"].long > 0) T.c.accent else T.c.faint)
-                    Text("steps", style = T.t.tiny, color = T.c.muted)
-                }
-            }
             if (s["steps"].long == 0L && s["sessions"].long == 0L) {
                 item { Text("No work that day", style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center, modifier = morph(lc.spec).fillMaxWidth().padding(8.dp)) }
                 return@ListScreen
             }
-            item { Totals(s, morph(lc.spec)) }
+            item { UsageHead("", s["tokens"].obj, s, morph(lc.spec)) }
+            item { TokenKinds(s["tokens"].obj, models, morph(lc.spec)) }
             item { CostCard(s["cost"].double, priced, anyPrice, morph(lc.spec)) { nav.go("prices") } }
+            agentsSection(agents, lc, allAgents, { allAgents = true }) { nav.go("usageAgent", AgentUsageArgs(it, label)) }
             if (models.isNotEmpty()) {
-                item { Section("Models", morph(lc.spec)) }
+                item { SectionMark(Ic.Model, "Models", models.size, morph(lc.spec)) }
                 items(models.size, key = { "m$it" }) { i -> ModelRow(models[i], morph(lc.spec)) { nav.go("price", PriceArgs(models[i])) } }
             }
             if (calls > 0) {
-                item { Section("Tool calls", morph(lc.spec)) }
+                item { SectionMark(Ic.Wrench, "Tool calls", null, morph(lc.spec)) }
                 item { ShareBar(listOf(Triple("Done", calls - failed, T.c.green), Triple("Failed", failed, T.c.red)), reading(lc)) }
             }
-            item { Section("Token", morph(lc.spec)) }
-            item { TokenBar(s["tokens"].obj, reading(lc)) }
         }
     }
 }
 
 /** A model's line: its name, its work, and its cost (recorded, and at the wearer's price when one is set). */
 @Composable
-private fun ModelRow(m: JsonObject, modifier: Modifier, onClick: () -> Unit) {
+private fun ModelRow(m: JsonObject, modifier: Modifier, sessions: Boolean = false, onClick: () -> Unit) {
     val ctx = LocalContext.current
     val price = Prices.get(ctx, priceKey(m))
     val reported = m["cost"].double
     val tokens = m["tokens"].obj
-    val total = tokens["input"].long + tokens["output"].long + tokens["reasoning"].long + tokens.path("cache", "read").long + tokens.path("cache", "write").long
     val press = rememberPress()
     Row(
         modifier.fillMaxWidth().heightIn(min = 48.dp).pressScale(press).clip(RoundedCornerShape(22.dp)).background(T.c.surface)
@@ -386,7 +624,13 @@ private fun ModelRow(m: JsonObject, modifier: Modifier, onClick: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(modelName(m), style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${compactNumber(m["steps"].long)} steps · ${compactNumber(total)} tok", style = T.t.tiny, color = T.c.muted, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(compactNumber(tokenTotal(tokens)), style = T.t.tiny, color = T.c.muted, maxLines = 1)
+                Text(" tok", style = T.t.tiny, color = T.c.faint, maxLines = 1)
+                Spacer(Modifier.width(6.dp))
+                Icon(if (sessions) Ic.Chat else Ic.Bolt, null, Modifier.size(9.dp), tint = T.c.faint)
+                Text(" " + compactNumber(if (sessions) m["sessions"].long else m["steps"].long), style = T.t.tiny, color = T.c.faint, maxLines = 1)
+            }
         }
         Spacer(Modifier.width(6.dp))
         Column(horizontalAlignment = Alignment.End) {
@@ -407,7 +651,7 @@ class PriceArgs(val model: JsonObject)
 fun PricesScreen() {
     val store = LocalApp.current.store
     val nav = LocalNav.current
-    Loaded("stats", "Prices", load = { usage(store) }) { s, _ ->
+    Loaded("prices", "Prices", load = { usage(store) }) { s, _ ->
         val models = s["models"].arr.mapNotNull { it.obj }.sortedByDescending { it["steps"].long }
         ListScreen { lc ->
             item { Heading("Prices", sub = "Per million tokens · last 28 days", modifier = morph(lc.spec)) }

@@ -24,6 +24,7 @@ import { gameRoute } from "./game"
 import { animatedThumbnail, convert } from "./thumb"
 import { mediaRoute, MEDIA_DIR } from "./media"
 import { desktopRoute } from "./desktop"
+import { usageRoute } from "./usage"
 
 export const VERSION = "0.1.0"
 
@@ -1361,6 +1362,12 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     const bytes = new Uint8Array(await req.arrayBuffer())
     if (bytes.byteLength === 0 || bytes.byteLength > config.thumbMaxBytes) return json({ error: "unsupported" }, 400)
     return thumbnail({ bytes }, size)
+  }
+
+  // Usage per agent (usage.ts): OpenCode's stats have totals and models, the sessions say which agent did the work.
+  if (path === "/watch/usage/agents" && req.method === "GET") {
+    const r = await usageRoute(path, url, () => { const u = getUpstream(); return { port: u.port, auth: upstreamAuth(u) } })
+    if (r) return r
   }
 
   // The windows open on the PC's desktop (desktop.ts): every one, for 工作台.
