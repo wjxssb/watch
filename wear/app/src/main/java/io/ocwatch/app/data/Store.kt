@@ -159,10 +159,16 @@ class Store(val api: Api, val link: Link) {
      */
     @Volatile var lastSessionId: String? = null
 
+    /** Changes when a conversation's transcript is taken in or dropped: what reads [heldTranscript] sees it. */
+    private var heldVersion by androidx.compose.runtime.mutableIntStateOf(0)
+
     fun transcript(id: String): Transcript {
-        val t = transcripts.remove(id) ?: Transcript(id)
+        val known = transcripts.remove(id)
+        val t = known ?: Transcript(id)
         transcripts[id] = t // most recent last
-        while (transcripts.size > keepTranscripts) transcripts.remove(transcripts.keys.first())
+        var changed = known == null
+        while (transcripts.size > keepTranscripts) { transcripts.remove(transcripts.keys.first()); changed = true }
+        if (changed) heldVersion++
         return t
     }
     /**
@@ -295,12 +301,12 @@ class Store(val api: Api, val link: Link) {
     suspend fun loadJobs(rootId: String, dir: String?) {
         val list = runCatching { api.data("/api/shell", api.loc(dir)).arr.mapNotNull { it.obj } }.getOrNull() ?: return
         val now = list.associateBy { it["id"].text }
-        for ((id, info) in now) shells[id] = info
+        for (info in now.values) putShell(info)
         for (info in jobsOf(rootId)) {
             val id = info["id"].text
             if (id in now || !jobRunning(info)) continue
             val read = runCatching { api.data("/api/shell/$id", api.loc(dir)).obj }
-            read.getOrNull()?.let { shells[id] = it } ?: if ((read.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 404) shells[id] = JsonObject(info + ("status" to kotlinx.serialization.json.JsonPrimitive("gone"))) else Unit
+            read.getOrNull()?.let { putShell(it) } ?: if ((read.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 404) shells[id] = JsonObject(info + ("status" to kotlinx.serialization.json.JsonPrimitive("gone"))) else Unit
         }
     }
 
@@ -322,7 +328,7 @@ class Store(val api: Api, val link: Link) {
             scope.launch {
                 try {
                     val read = runCatching { api.data("/api/shell/$id", api.loc(dir)).obj }
-                    read.getOrNull()?.let { shells[id] = it }
+                    read.getOrNull()?.let { putShell(it) }
                         ?: if ((read.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 404) shells[id] = jsonOf("id" to id, "status" to "gone", "metadata" to info["metadata"]) else Unit
                 } finally { jobReads.remove(id) }
             }
@@ -337,7 +343,7 @@ class Store(val api: Api, val link: Link) {
         scope.launch {
             try {
                 val read = runCatching { api.data("/api/shell/$shellId", api.loc(dir)).obj }
-                read.getOrNull()?.let { shells[shellId] = it }
+                read.getOrNull()?.let { putShell(it) }
                 // Gone from the PC (its record and output were removed): ended, nothing more to read.
                     ?: if ((read.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 404) shells[shellId] = jsonOf("id" to shellId, "status" to "gone") else Unit
             } finally { jobReads.remove(shellId) }
@@ -345,7 +351,19 @@ class Store(val api: Api, val link: Link) {
     }
 
     /** A conversation's transcript if this watch holds it (no load, no reordering of what is kept). */
-    fun heldTranscript(id: String): Transcript? = transcripts[id]
+    fun heldTranscript(id: String): Transcript? { heldVersion; return transcripts[id] }
+
+    /**
+     * Takes in a command record read from the PC. A command never runs again once it ended: a read that started
+     * before its end was heard (and so still says running) does not undo it.
+     */
+    fun putShell(info: JsonObject) {
+        val id = info["id"].text
+        if (id.isEmpty()) return
+        val held = shells[id]
+        if (held != null && !jobRunning(held) && jobRunning(info)) return
+        shells[id] = info
+    }
 
     fun toast(message: String) {
         toasts.tryEmit(message)
@@ -594,7 +612,7 @@ class Store(val api: Api, val link: Link) {
         for (dir in dirs) {
             // Commands already running there (an idle conversation can have one in the background): the home page
             // shows that conversation at work without it being opened first.
-            runCatching { api.data("/api/shell", api.loc(dir)).arr.mapNotNull { it.obj } }.getOrNull()?.forEach { shells[it["id"].text] = it }
+            runCatching { api.data("/api/shell", api.loc(dir)).arr.mapNotNull { it.obj } }.getOrNull()?.forEach { putShell(it) }
             val p = runCatching { list("/api/permission/request", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
             val f = runCatching { list("/api/form", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
             if (p != null && f != null) { perms.addAll(p); fms.addAll(f); dir?.let { readDirs.add(it) } }
