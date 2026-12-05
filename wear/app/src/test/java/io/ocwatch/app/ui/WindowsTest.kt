@@ -149,3 +149,43 @@ class HelperRowsTest {
         assertEquals("1h 4m", spanShort(64 * 60_000L))
     }
 }
+
+/** Folder names on the worktree page read as names, not path fragments. */
+class FolderTitleTest {
+    @Test fun datedWorkPackagesLoseDateAndId() {
+        assertEquals("session", folderTitle("/home/frank/opencode/work/2026-12-04-session-e8a2af"))
+        assertEquals("panel batch1 core", folderTitle("2026-12-04-panel-batch1-core"))
+        assertEquals("opencode-watch", folderTitle("/home/frank/opencode-watch/"))
+    }
+
+    @Test fun whereIsReadable() {
+        assertEquals("~/.config", whereTitle("/home/frank/.config"))
+        assertEquals("~", whereTitle("/home/frank"))
+        assertEquals("…/opencode/work/session", whereTitle("/home/frank/x/opencode/work/2026-12-04-session-e8a2af"))
+        assertEquals("/srv/data", whereTitle("/srv/data"))
+    }
+}
+
+/** The wearer's prices against OpenCode's tokens. */
+class PriceTest {
+    @Test fun costPerMillionWithThinkingAsOutput() {
+        val tokens = io.ocwatch.app.net.jsonOf("input" to 2_000_000, "output" to 300_000, "reasoning" to 200_000, "cache" to mapOf("read" to 10_000_000, "write" to 1_000_000))
+        val p = Price(input = 3.0, output = 15.0, cacheRead = 0.3, cacheWrite = 3.75)
+        // 2×3 + 0.5×15 + 10×0.3 + 1×3.75 = 6 + 7.5 + 3 + 3.75
+        assertEquals(20.25, p.cost(tokens), 1e-9)
+        assertEquals(0.0, Price().cost(tokens), 0.0)
+        assertFalse(Price().set)
+        assertEquals("In $3.00 · Out $15.00", Price(input = 3.0, output = 15.0).short())
+    }
+
+    @Test fun numbersAndMoney() {
+        assertEquals("0.3", trimNumber(0.3))
+        assertEquals("3", trimNumber(3.0))
+        assertEquals("1.25", trimNumber(1.25))
+        assertEquals("$0", money(0.0))
+        assertEquals("<$0.01", money(0.004))
+        assertEquals("$4.59", money(4.588))
+        assertEquals("$267", money(266.88))
+        assertEquals("$12.3k", money(12_345.0))
+    }
+}

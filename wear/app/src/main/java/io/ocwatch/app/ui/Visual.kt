@@ -34,6 +34,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -157,7 +159,158 @@ fun ChangeBar(additions: Long, deletions: Long, files: Int, modifier: Modifier =
 
 // ----------------------------------------------------------------- worktrees
 
-private class Tree(val directory: String, val root: Boolean, val branch: String, val files: Int, val additions: Long, val deletions: Long, val sessions: Int, val running: Int, val git: Boolean)
+/** A small mark and a number: "▢ 8". */
+@Composable
+private fun CountChip(icon: androidx.compose.ui.graphics.vector.ImageVector, n: Int, color: Color) {
+    Row(Modifier.clip(CircleShape).background(color.copy(alpha = 0.12f)).padding(horizontal = 7.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(11.dp), tint = color)
+        Spacer(Modifier.width(3.dp))
+        Text("$n", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = color, maxLines = 1)
+    }
+}
+
+/** A checkout's state: its colour and its word. */
+@Composable
+internal fun treeState(t: Tree): Pair<Color, String> = when {
+    t.running > 0 -> T.c.accent to "Running"
+    !t.git -> T.c.faint to "No Git"
+    t.files > 0 -> T.c.yellow to many(t.files, "file")
+    else -> T.c.green to "Clean"
+}
+
+/** A folder's name as a project reads: its last part; a dated work package ("2026-12-04-session-e8a2af") loses its date and id. */
+internal fun folderTitle(path: String): String {
+    val last = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
+    val m = Regex("^\\d{4}-\\d{2}-\\d{2}-(.+?)(-[0-9a-f]{6})?$").find(last) ?: return last
+    return m.groupValues[1].replace('-', ' ')
+}
+
+/** Where a folder lives, readable: home as ~, dated work packages by their name, at most the last three parts. */
+internal fun whereTitle(path: String): String {
+    val home = Regex("^/home/[^/]+").find(path)?.value
+    val rel = if (home != null && path.startsWith(home)) path.removePrefix(home) else path
+    val parts = rel.trim('/').split('/').filter { it.isNotEmpty() }.map { folderTitle(it) }
+    val head = if (home != null && path.startsWith(home)) "~" else ""
+    return when {
+        parts.isEmpty() -> head
+        parts.size <= 3 -> (if (head.isEmpty()) "/" else "$head/") + parts.joinToString("/")
+        else -> "…/" + parts.takeLast(3).joinToString("/")
+    }
+}
+
+/**
+ * A project as one card: its name and folder on top, then each checkout (the main one first, worktrees branching
+ * off it), with a node in its state's colour, its branch, and its state in words; a tap opens what can be done there.
+ */
+@Composable
+private fun ProjectCard(project: JsonObject, trees: List<Tree>, modifier: Modifier, onPick: (Tree) -> Unit) {
+    val c = LocalContext.current
+    val canonical = project["canonical"].text
+    val name = project["name"].text.ifEmpty { folderTitle(canonical) }
+    val tint = projectColor(name)
+    // Where it lives: its parent folder, readable ("~" alone says nothing and is left out).
+    val where = whereTitle(canonical.trimEnd('/').substringBeforeLast('/')).takeIf { it != "~" && it.isNotEmpty() && it != "/home" }
+    val single = trees.singleOrNull()?.takeIf { it.root }
+    if (single != null) {
+        // One checkout: the project is the checkout, one row (not its name twice).
+        val (node, word) = treeState(single)
+        val press = rememberPress()
+        Row(
+            modifier.fillMaxWidth().heightIn(min = 52.dp).pressScale(press).clip(RoundedCornerShape(26.dp)).background(T.c.surface)
+                .semantics(mergeDescendants = true) { contentDescription = "$name, $word" }
+                .pressClick(press) { Haptics.tick(c); onPick(single) }.padding(start = 9.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(30.dp)) {
+                Box(Modifier.size(30.dp).clip(CircleShape).background(tint.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                    Text(name.firstOrNull()?.uppercase() ?: "·", style = T.t.small.copy(fontWeight = FontWeight.Bold), color = tint, maxLines = 1)
+                }
+                Box(Modifier.align(Alignment.BottomEnd).size(10.dp).clip(CircleShape).background(T.c.surface).padding(2.dp).clip(CircleShape).background(node))
+            }
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text(single.branch.takeIf { single.git && it.isNotEmpty() && it != name }?.let { "$name · $it" } ?: name,
+                    style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(word, style = T.t.tiny, color = node, maxLines = 1)
+                    if (single.git && single.files > 0) {
+                        Text("  +${compactNumber(single.additions)}", style = T.t.tiny, color = T.c.green, maxLines = 1)
+                        Text(" −${compactNumber(single.deletions)}", style = T.t.tiny, color = T.c.red, maxLines = 1)
+                    }
+                    if (where != null) Text("  $where", style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                }
+            }
+            if (single.sessions > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(4.dp))
+                Icon(Ic.Chat, null, Modifier.size(11.dp), tint = if (single.running > 0) T.c.accent else T.c.faint)
+                Spacer(Modifier.width(2.dp))
+                Text("${single.sessions}", style = T.t.tiny, color = if (single.running > 0) T.c.accent else T.c.faint, maxLines = 1)
+            }
+        }
+        return
+    }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.c.surface)) {
+        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 12.dp, top = 9.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(26.dp).clip(CircleShape).background(tint.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                Text(name.firstOrNull()?.uppercase() ?: "·", style = T.t.small.copy(fontWeight = FontWeight.Bold), color = tint, maxLines = 1)
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (where != null) Text(where, style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        for ((i, t) in trees.withIndex()) {
+            val (node, word) = treeState(t)
+            val press = rememberPress(0.98f)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 40.dp).pressScale(press)
+                    .semantics(mergeDescendants = true) { contentDescription = "${t.branch.ifEmpty { folderTitle(t.directory) }}, $word" }
+                    .pressClick(press) { Haptics.tick(c); onPick(t) }.padding(end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // The graph: the main checkout's trunk down the card, each worktree branching off it to its node.
+                val trunk = T.c.line
+                Canvas(Modifier.width(36.dp).height(40.dp)) {
+                    val x0 = 23.dp.toPx()
+                    val mid = size.height / 2
+                    val w = 1.6.dp.toPx()
+                    val last = i == trees.lastIndex
+                    if (t.root) {
+                        if (!last) drawLine(trunk, Offset(x0, mid), Offset(x0, size.height), w)
+                        drawCircle(node, 5.dp.toPx(), Offset(x0, mid))
+                        drawCircle(Color(0xFF141417), 2.dp.toPx(), Offset(x0, mid))
+                    } else {
+                        val x1 = x0 + 8.dp.toPx()
+                        drawLine(trunk, Offset(x0, 0f), Offset(x0, if (last) mid - 6.dp.toPx() else size.height), w)
+                        val path = Path().apply { moveTo(x0, mid - 8.dp.toPx()); cubicTo(x0, mid, x0, mid, x1 - 4.dp.toPx(), mid) }
+                        drawPath(path, trunk, style = Stroke(w, cap = StrokeCap.Round))
+                        drawCircle(node, 4.dp.toPx(), Offset(x1, mid))
+                    }
+                }
+                Spacer(Modifier.width(if (t.root) 4.dp else 10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(t.branch.ifEmpty { folderTitle(t.directory) }, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(word, style = T.t.tiny, color = node, maxLines = 1)
+                        if (t.git && t.files > 0) {
+                            Text("  +${compactNumber(t.additions)}", style = T.t.tiny, color = T.c.green, maxLines = 1)
+                            Text(" −${compactNumber(t.deletions)}", style = T.t.tiny, color = T.c.red, maxLines = 1)
+                        }
+                    }
+                }
+                if (t.sessions > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Ic.Chat, null, Modifier.size(11.dp), tint = if (t.running > 0) T.c.accent else T.c.faint)
+                    Spacer(Modifier.width(2.dp))
+                    Text("${t.sessions}", style = T.t.tiny, color = if (t.running > 0) T.c.accent else T.c.faint, maxLines = 1)
+                }
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+    }
+}
+
+internal class Tree(val directory: String, val root: Boolean, val branch: String, val files: Int, val additions: Long, val deletions: Long, val sessions: Int, val running: Int, val git: Boolean)
 
 /**
  * Worktrees as a branch graph: a trunk for the main checkout, a branch curving off for each worktree,
@@ -168,7 +321,6 @@ fun WorktreesScreen() {
     val app = LocalApp.current
     val store = app.store
     val nav = LocalNav.current
-    var picked by remember { mutableStateOf<Tree?>(null) }
     Loaded("worktrees", "Worktrees", load = {
         val projects = store.api.get("/api/project").arr.mapNotNull { it.obj }
             .filter { p -> val c = p["canonical"].text; !c.contains("/.local/") && !c.startsWith("/tmp") && c != "/" }
@@ -195,91 +347,67 @@ fun WorktreesScreen() {
             }.awaitAll()
         }
     }) { groups, reload ->
-        val p = picked
-        if (p != null) {
-            ListScreen { ctx ->
-                item { Heading(p.branch.ifEmpty { p.directory.substringAfterLast('/') }, sub = shortPath(p.directory), modifier = morph(ctx.spec)) }
-                item { Item("New session here", icon = Ic.Plus, modifier = morph(ctx.spec)) {
-                    // The new-conversation draft (kept like the others); its folder becomes this one only if it holds nothing yet.
-                    val a = Drafts.forSession(null)
-                    if (a.isEmpty()) { a.draft.directory = p.directory; a.draft.directoryChosen = true }
-                    picked = null; nav.go("compose", a)
-                } }
-                item { Item("See the changes", sub = if (p.files == 0) "Nothing changed" else many(p.files, "file"), icon = Ic.Diff, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(directory = p.directory)) } }
-                item { Item("See the files", icon = Ic.Folder, modifier = morph(ctx.spec)) { nav.go("wbFiles", p.directory) } }
-                item { Item("Workbench", icon = Ic.Windows, modifier = morph(ctx.spec)) { app.ui.directory = p.directory; nav.go("workbench") } }
-                item { Item("Back", icon = Ic.Back, tint = T.c.muted, modifier = morph(ctx.spec)) { picked = null } }
-            }
-            return@Loaded
-        }
+
+        // One card per project (the user, 2026-12-04: a legend of four words squeezed the last one off the dial, and
+        // folder fragments as headings looked broken). Each checkout says its own state in words and colour, so no
+        // legend is needed: running, changed (with its size), clean, or not under Git.
         ListScreen { ctx ->
-            item { Heading("Worktrees", sub = "${many(groups.sumOf { it.second.size }, "checkout")} · ${many(groups.size, "project")}", modifier = morph(ctx.spec)) }
             item {
-                Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                    for ((label, color) in listOf("Running" to T.c.accent, "Changed" to T.c.yellow, "Clean" to T.c.green, "No Git" to T.c.faint)) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(color))
-                        Spacer(Modifier.width(3.dp))
-                        Text(label, style = T.t.tiny, color = T.c.muted)
+                val running = groups.sumOf { g -> g.second.count { it.running > 0 } }
+                val changed = groups.sumOf { g -> g.second.count { it.git && it.files > 0 } }
+                Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Worktrees", style = T.t.title, color = T.c.text)
+                    Spacer(Modifier.height(3.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CountChip(Ic.Folder, groups.size, T.c.muted)
+                        if (running > 0) CountChip(Ic.Bolt, running, T.c.accent)
+                        if (changed > 0) CountChip(Ic.Diff, changed, T.c.yellow)
                     }
                 }
             }
             for ((project, trees) in groups) {
                 val sorted = trees.sortedBy { !it.root }
-                item(key = "h" + project["id"].text) { Section(project["name"].text.ifEmpty { shortPath(project["canonical"].text) }, morph(ctx.spec)) }
-                items(sorted.size, key = { project["id"].text + sorted[it].directory }) { i ->
-                    val t = sorted[i]
-                    val c = LocalContext.current
-                    val node = when {
-                        t.running > 0 -> T.c.accent
-                        !t.git -> T.c.faint
-                        t.files > 0 -> T.c.yellow
-                        else -> T.c.green
-                    }
-                    val trunk = T.c.line
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(14.dp)).clickable { Haptics.tick(c); picked = t }.padding(end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        // The graph column: trunk on the left, a branch bending right to this checkout's node.
-                        Canvas(Modifier.width(38.dp).height(42.dp)) {
-                            val x0 = 12.dp.toPx()
-                            val x1 = 28.dp.toPx()
-                            val mid = size.height / 2
-                            val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
-                            if (t.root) {
-                                if (i < sorted.lastIndex) drawLine(trunk, Offset(x0, mid), Offset(x0, size.height), 2.dp.toPx())
-                                drawCircle(node, 5.5.dp.toPx(), Offset(x0, mid))
-                                drawCircle(Color.Black, 2.dp.toPx(), Offset(x0, mid))
-                            } else {
-                                drawLine(trunk, Offset(x0, 0f), Offset(x0, if (i < sorted.lastIndex) size.height else mid - 8.dp.toPx()), 2.dp.toPx())
-                                val path = Path().apply {
-                                    moveTo(x0, mid - 10.dp.toPx())
-                                    cubicTo(x0, mid, x0, mid, x1 - 6.dp.toPx(), mid)
-                                }
-                                drawPath(path, trunk, style = stroke)
-                                drawCircle(node, 5.dp.toPx(), Offset(x1, mid))
-                            }
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(if (t.git) Ic.Branch else Ic.Folder, null, Modifier.size(12.dp), tint = node)
-                                Spacer(Modifier.width(4.dp))
-                                Text(t.branch.ifEmpty { t.directory.substringAfterLast('/') }, style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (t.git) ChangeBar(t.additions, t.deletions, t.files) else Text(shortPath(t.directory), style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (t.sessions > 0) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Icon(Ic.Chat, null, Modifier.size(10.dp), tint = if (t.running > 0) T.c.accent else T.c.faint)
-                                    Text(" ${t.sessions}", style = T.t.tiny, color = if (t.running > 0) T.c.accent else T.c.faint)
-                                }
-                            }
-                        }
-                    }
+                item(key = "p" + project["id"].text) {
+                    ProjectCard(project, sorted, morph(ctx.spec)) { nav.go("worktree", it) }
                 }
             }
             if (groups.isEmpty()) item { Text("No projects", style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(10.dp)) }
             item { Item("Refresh", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec), onClick = reload) }
         }
+    }
+}
+
+/** One checkout: its state, and what can be done there (its own page, so swiping back returns to the list). */
+@Composable
+internal fun WorktreeScreen(p: Tree) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val (node, word) = treeState(p)
+    ListScreen { ctx ->
+        item {
+            Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(if (p.git) Ic.Branch else Ic.Folder, null, Modifier.size(18.dp), tint = node)
+                Spacer(Modifier.height(3.dp))
+                Text(p.branch.ifEmpty { folderTitle(p.directory) }, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
+                whereTitle(p.directory).takeIf { it != "~" }?.let { Text(it, style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 22.dp)) }
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.clip(CircleShape).background(node.copy(alpha = 0.13f)).padding(horizontal = 9.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(word, style = T.t.tiny.copy(fontWeight = FontWeight.Medium), color = node, maxLines = 1)
+                    if (p.git && p.files > 0) {
+                        Text("  +${compactNumber(p.additions)}", style = T.t.tiny, color = T.c.green, maxLines = 1)
+                        Text(" −${compactNumber(p.deletions)}", style = T.t.tiny, color = T.c.red, maxLines = 1)
+                    }
+                }
+            }
+        }
+        item { Item("New session here", icon = Ic.Plus, modifier = morph(ctx.spec)) {
+            // The new-conversation draft (kept like the others); its folder becomes this one only if it holds nothing yet.
+            val a = Drafts.forSession(null)
+            if (a.isEmpty()) { a.draft.directory = p.directory; a.draft.directoryChosen = true }
+            nav.go("compose", a)
+        } }
+        if (p.git) item { Item("See the changes", sub = if (p.files == 0) "Nothing changed" else many(p.files, "file"), icon = Ic.Diff, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(directory = p.directory)) } }
+        item { Item("See the files", icon = Ic.Folder, modifier = morph(ctx.spec)) { nav.go("wbFiles", p.directory) } }
+        item { Item("Workbench", icon = Ic.Windows, modifier = morph(ctx.spec)) { app.ui.directory = p.directory; nav.go("workbench") } }
     }
 }
