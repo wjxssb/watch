@@ -414,8 +414,7 @@ fun BoxScope.WindowPill(store: Store, wins: List<Win>, shown: Win, onClick: () -
  * commands left running in the background. The window on screen is marked; a tap shows another one in its place.
  */
 @Composable
-fun WindowSwitcher(store: Store, wins: List<Win>, shown: Win, onPick: (Win) -> Unit, onClose: () -> Unit) {
-    BackHandler(onBack = onClose)
+fun WindowSwitcher(store: Store, wins: List<Win>, shown: Win, onPick: (Win) -> Unit) {
     val state = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
     val agents = wins.filterIsInstance<Win.Agent>()
@@ -431,11 +430,6 @@ fun WindowSwitcher(store: Store, wins: List<Win>, shown: Win, onPick: (Win) -> U
         }
         if (index > 1) runCatching { state.scrollToItem(index) }
     }
-    // Swiping it away closes the sheet, never the conversation under it.
-    val swipe = androidx.wear.compose.foundation.rememberSwipeToDismissBoxState()
-    androidx.wear.compose.foundation.BasicSwipeToDismissBox(onDismissed = onClose, state = swipe) { isBackground ->
-    // Behind it while it is swiped: nothing of its own, so the window under the sheet shows through.
-    if (isBackground) Box(Modifier.fillMaxSize()) else
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ScreenScaffold(scrollState = state, contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = 28.dp, bottom = 30.dp), timeText = {}) { padding ->
             TransformingLazyColumn(
@@ -458,7 +452,6 @@ fun WindowSwitcher(store: Store, wins: List<Win>, shown: Win, onPick: (Win) -> U
         }
         TopFade()
         BottomFade()
-    }
     }
 }
 

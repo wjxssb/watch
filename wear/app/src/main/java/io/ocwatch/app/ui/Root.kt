@@ -17,6 +17,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
+import androidx.wear.compose.navigation.currentBackStackEntryAsState
 import androidx.wear.compose.material3.AppScaffold
 import androidx.compose.ui.platform.LocalView
 import androidx.wear.compose.navigation.SwipeDismissableNavHost
@@ -34,7 +35,7 @@ class Nav(private val controller: NavHostController, private val saved: LinkedHa
     // map never had, and those screens are recognised as stale instead of picking up someone else's argument.
     private val run = java.lang.Long.toString(System.nanoTime() and 0xffffff, 36)
 
-    fun go(route: String, arg: Any? = null) {
+    fun go(route: String, arg: Any? = null, options: androidx.navigation.NavOptionsBuilder.() -> Unit = {}) {
         val key = "a$run-${seq++}"
         args[key] = arg
         // Plain text arguments (session ids, paths, URLs) also go into saved state, so these screens come back
@@ -50,11 +51,28 @@ class Nav(private val controller: NavHostController, private val saved: LinkedHa
             total -= e.value.length
             it.remove()
         }
-        controller.navigate("$route/$key") { launchSingleTop = false }
+        controller.navigate("$route/$key") { launchSingleTop = false; options() }
     }
 
     fun back() {
         controller.popBackStack()
+    }
+
+    /** Leaves [n] pages at once (one move, not one after another). */
+    fun pop(n: Int) {
+        repeat(n) { if (controller.previousBackStackEntry != null) controller.popBackStack() }
+    }
+
+    /**
+     * [route] in place of the top [pops] pages, in ONE navigation (popping first and then going showed a few black
+     * frames between the two moves).
+     */
+    fun replace(route: String, arg: Any? = null, pops: Int = 1) {
+        val stack = controller.currentBackStack.value.filter { it.destination.route != null }
+        val under = stack.getOrNull(stack.size - pops)?.takeIf { stack.size - pops >= 1 }
+        if (under == null) { go(route, arg); return }
+        val pattern = under.destination.route!!
+        go(route, arg) { popUpTo(pattern) { inclusive = true } }
     }
 
     fun home() {
@@ -173,6 +191,12 @@ fun Modifier.edgeBackOnly(): Modifier {
 }
 val LocalApp = staticCompositionLocalOf<App> { error("no app") }
 
+/** Whether the page on top is one that shows no clock of its own (the app's clock stays away for it). */
+object ClocklessPage {
+    val routes = setOf("session", "window", "windows")
+    var now by mutableStateOf(false)
+}
+
 @Composable
 fun Root(app: App) {
     val ui = app.ui
@@ -180,7 +204,9 @@ fun Root(app: App) {
         CompositionLocalProvider(LocalApp provides app) {
             // The clock hides while an immersive screen's lock is away (see Chrome.kt): the dial is all content.
             AppScaffold(timeText = {
-                androidx.compose.animation.AnimatedVisibility(!Immersive.clockHidden, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
+                // Pages that show no clock (a conversation and its windows) keep it away between them too: it used to
+                // flash up for a frame each time one of them handed over to another (going back, swiping back).
+                androidx.compose.animation.AnimatedVisibility(!Immersive.clockHidden && !ClocklessPage.now, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
                     androidx.wear.compose.material3.TimeText()
                 }
             }) {
@@ -199,6 +225,8 @@ fun Root(app: App) {
 private fun Main(app: App) {
     val store = app.store
     val controller = rememberSwipeDismissableNavController()
+    val top by controller.currentBackStackEntryAsState()
+    ClocklessPage.now = top?.destination?.route?.substringBefore('/') in ClocklessPage.routes
     // Saved as a flat list: a Bundle hands any Map back as a plain HashMap, losing the order (and the type).
     val savedArgs = androidx.compose.runtime.saveable.rememberSaveable(
         saver = androidx.compose.runtime.saveable.Saver<LinkedHashMap<String, String>, Any>(
@@ -309,6 +337,7 @@ private fun Main(app: App) {
 /** route name -> screen taking the argument key. */
 val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "session" to { k -> SessionScreen(LocalNav.current.arg<String>(k) ?: "") },
+    "window" to { k -> WindowScreen(LocalNav.current.arg<String>(k) ?: "") },
     "compose" to { k -> LocalNav.current.arg<ComposeArgs>(k)?.let { ComposeScreen(it) } },
     "composeMore" to { k -> LocalNav.current.arg<ComposeMore>(k)?.let { ComposeMoreScreen(it) } },
     "sessionMenu" to { k -> SessionMenu(LocalNav.current.arg<String>(k) ?: "") },

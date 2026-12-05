@@ -395,7 +395,8 @@ fun ChildrenScreen(sessionId: String) {
             // Each opens as a window of this conversation (going back to it), never as a conversation of its own.
             items(list.size, key = { list[it].id }) { i ->
                 val w = Win.Agent(list[i].id)
-                HelperLine(store, w, grouped = false) { WindowRequest.ask(store.rootOf(sessionId), w.key); nav.back() }
+                // Back to the conversation, which opens the window over itself.
+                HelperLine(store, w, grouped = false) { WindowRequest.ask(store.rootOf(sessionId), w.key); nav.pop(2) }
             }
         }
     }
