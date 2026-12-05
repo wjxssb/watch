@@ -189,6 +189,9 @@ class Store(val api: Api, val link: Link) {
      */
     val helpers = mutableStateMapOf<String, SessionInfo>()
 
+    /** Helpers a debug demo made up: the PC has no such sessions, and a reload must not drop them (debug builds only). */
+    val madeUpHelpers = HashSet<String>()
+
     fun session(id: String): SessionInfo? = sessions.firstOrNull { it.id == id } ?: helpers[id] ?: offList[id]
 
     /** The conversations among [list]; helpers go to [helpers] and machine sessions to [offList]. */
@@ -301,7 +304,7 @@ class Store(val api: Api, val link: Link) {
             // A complete list: children kept here that the PC no longer has were deleted while the watch was away.
             if (list.size < 50) {
                 val now = list.map { it["id"].text }.toSet()
-                helpers.values.filter { it.parentId == of && it.id !in now }.forEach { helpers.remove(it.id) }
+                helpers.values.filter { it.parentId == of && it.id !in now && it.id !in madeUpHelpers }.forEach { helpers.remove(it.id) }
             }
             // Their own helpers too (a subagent can send out a reviewer), done or not: a bounded number of reads.
             if (depth < 2) for (j in list) if (budget-- > 0) children(j["id"].text, depth + 1)

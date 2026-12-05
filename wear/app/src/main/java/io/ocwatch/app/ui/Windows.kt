@@ -434,7 +434,8 @@ fun WindowSwitcher(store: Store, wins: List<Win>, shown: Win, onPick: (Win) -> U
     // Swiping it away closes the sheet, never the conversation under it.
     val swipe = androidx.wear.compose.foundation.rememberSwipeToDismissBoxState()
     androidx.wear.compose.foundation.BasicSwipeToDismissBox(onDismissed = onClose, state = swipe) { isBackground ->
-    if (isBackground) Box(Modifier.fillMaxSize().background(T.c.bg)) else
+    // Behind it while it is swiped: nothing of its own, so the window under the sheet shows through.
+    if (isBackground) Box(Modifier.fillMaxSize()) else
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ScreenScaffold(scrollState = state, contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = 28.dp, bottom = 30.dp), timeText = {}) { padding ->
             TransformingLazyColumn(
@@ -598,18 +599,6 @@ internal fun TaskCard(text: String, tint: Color, onOpen: () -> Unit) {
         }
         Spacer(Modifier.height(3.dp))
         Text(text.trim(), style = T.t.small, color = T.c.muted, maxLines = 5, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-/** Behind a helper's window while it is swiped away: the conversation it returns to. */
-@Composable
-internal fun MainBackdrop(store: Store, rootId: String) {
-    Box(Modifier.fillMaxSize().background(T.c.bg), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 30.dp)) {
-            WinAvatar(WinLook(Ic.Chat, T.c.accent, "Main"), if (store.busy.containsKey(rootId)) WinState.Working else WinState.Done, size = 36.dp, badge = false)
-            Spacer(Modifier.height(6.dp))
-            Text(store.session(rootId)?.title?.ifEmpty { "New session" } ?: "", style = T.t.body, color = T.c.muted, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
     }
 }
 

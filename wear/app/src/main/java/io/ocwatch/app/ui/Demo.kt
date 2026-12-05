@@ -351,6 +351,7 @@ private fun DemoAgents(open: String, navKey: String) {
             "time" to mapOf("created" to at, "updated" to at),
         ))
         if (store.sessions.none { it.id == root }) store.sessions.add(0, info(root, "build", "RTX 60 rumours, checked across sources", null, at = now - 300_000))
+        store.madeUpHelpers.addAll(kids.map { it.first })
         store.helpers["ses_demo_r1"] = info("ses_demo_r1", "research", kids[0].third, root, at = now - 260_000)
         store.helpers["ses_demo_r2"] = info("ses_demo_r2", "research", kids[1].third, root, outcome = "succeeded", at = now - 258_000)
         store.helpers["ses_demo_r3"] = info("ses_demo_r3", "research", kids[2].third, root, at = now - 255_000)
@@ -392,7 +393,7 @@ private fun DemoAgents(open: String, navKey: String) {
         val updater = kotlinx.coroutines.MainScope()
         nav.hold(navKey.ifEmpty { "demo-agents" }, create = { updater }, onGone = {
             (it as kotlinx.coroutines.CoroutineScope).coroutineContext[kotlinx.coroutines.Job]?.cancel()
-            for (k in kids) { store.busy.remove(k.first); store.helpers.remove(k.first) }
+            for (k in kids) { store.busy.remove(k.first); store.helpers.remove(k.first); store.madeUpHelpers.remove(k.first) }
             store.shells.remove(job)
             store.sessions.removeAll { s -> s.id == root }
         })
