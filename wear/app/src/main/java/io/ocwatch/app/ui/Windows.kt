@@ -340,7 +340,9 @@ internal fun stateLine(store: Store, w: Win, state: WinState): String {
         end > start -> end - start
         else -> 0L
     }
-    return stateWord(state) + if (took in 1000..(48 * 3600_000L)) " · " + spanShort(took) else ""
+    // A script runs; an agent works.
+    val word = if (w is Win.Job && state == WinState.Working) "Running" else stateWord(state)
+    return word + if (took in 1000..(48 * 3600_000L)) " · " + spanShort(took) else ""
 }
 
 // ------------------------------------------------------------------ the pill
@@ -514,7 +516,7 @@ internal fun HelperLine(store: Store, w: Win, grouped: Boolean, onOpen: () -> Un
         Column(Modifier.weight(1f)) {
             Text(winTitle(store, w), style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             // At work the turning ring says so: the line is its kind and time. Otherwise the line says how it ended.
-            val line = stateLine(store, w, state).let { if (state == WinState.Working) it.removePrefix(stateWord(state)).removePrefix(" · ") else it }
+            val line = stateLine(store, w, state).let { if (state == WinState.Working) it.substringAfter(" · ", "") else it }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(look.kind, style = T.t.tiny, color = look.tint.copy(alpha = 0.9f), maxLines = 1)
                 if (line.isNotEmpty()) Text(" · $line", style = T.t.tiny, color = if (state == WinState.Done || state == WinState.Working) T.c.muted else stateColor(state), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -603,16 +605,17 @@ internal fun MainBackdrop(store: Store, rootId: String) {
 internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: String?, onMain: () -> Unit) {
     val info = store.shells[w.shellId]
     // Its own folder (a helper's command can be in another one than the conversation's).
-    val owner = store.session(w.sessionId)
-    val dir = owner?.directory?.ifEmpty { null } ?: store.jobDir(info, rootDir)
+    // Its place is where it was started (kept with its record), else its session's folder.
+    val placed = info?.get("_loc").text.isNotEmpty() || store.session(w.sessionId) != null || w.sessionId.isEmpty()
+    val dir = info?.get("_loc").text.ifEmpty { null } ?: store.session(w.sessionId)?.directory?.ifEmpty { null } ?: store.jobDir(info, rootDir)
     // Read where it lives: once its session (and so its folder) is known, never from a guessed folder.
-    LaunchedEffect(w.shellId, owner != null) { if (owner != null || w.sessionId.isEmpty()) store.learnJob(w.shellId, dir) else store.learn(w.sessionId) }
+    LaunchedEffect(w.shellId, placed) { if (placed) store.learnJob(w.shellId, dir) else store.learn(w.sessionId) }
     val state = jobState(info)
     var output by remember(w.shellId) { mutableStateOf("") }
     var failed by remember(w.shellId) { mutableStateOf(false) }
     // Output is read where the command lives: not before its session's folder is known, and again if it changes.
-    LaunchedEffect(w.shellId, state == WinState.Working, dir, owner != null || w.sessionId.isEmpty()) {
-        if (owner == null && w.sessionId.isNotEmpty()) return@LaunchedEffect
+    LaunchedEffect(w.shellId, state == WinState.Working, dir, placed) {
+        if (!placed) return@LaunchedEffect
         // The output is paged by byte cursor from the start: read from near its end, then follow what is added
         // (jumping to the end again when it outruns the reading).
         var cursor = -1L
@@ -699,7 +702,7 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: Str
                 // that ended on its own meanwhile keeps its exit).
                 val r = store.api.post("/api/shell/${w.shellId}/stop", null, store.api.loc(dir))
                 val record = (r["data"] ?: r).obj?.takeIf { it["id"].text == w.shellId }
-                if (record != null) store.shells[w.shellId] = record
+                if (record != null) store.replaceShell(record, dir)
                 else store.learnAgain(w.shellId, dir)
             } else onMain()
         }
