@@ -651,8 +651,13 @@ fun WorkbenchScreen(sessionId: String?) {
                 val (r, _) = app.api.feed(if (stamp == null) jsonOf("op" to "cards") else jsonOf("op" to "cards", "since" to stamp, "wait" to 20))
                 // The side panel's 「整个桌面」 card is always there on the PC; on the watch the desktop is 应用 → 桌面
                 // (the whole screen, streamed), so it is not listed as one more window.
-                cards = r["cards"].arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["kind"].text != "desktop" }
-                stamp = r["stamp"].long.takeIf { it > 0 }
+                // A long poll that ran out with nothing new answers {"changed": false} and no list at all: what is
+                // shown stays (read as an empty list, every window dropped off this screen 20 s after it opened, and
+                // the PC's windows were left as rows that open another one).
+                val listed = r["cards"] as? kotlinx.serialization.json.JsonArray
+                if (listed != null || cards == null) cards = (listed ?: kotlinx.serialization.json.JsonArray(emptyList()))
+                    .mapNotNull { it.obj }.filter { !it["hidden"].bool && it["kind"].text != "desktop" }
+                stamp = r["stamp"].long.takeIf { it > 0 } ?: stamp
                 feedError = ""
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -880,6 +885,9 @@ fun WorkbenchScreen(sessionId: String?) {
                 val sameApp = pcWindows?.count { it["app"].text == c["app"].text && c["app"].text.isNotEmpty() } ?: 0
                 DesktopWindowRow(c, appIcons[c["app"].text], morph(ctx.spec)) {
                     val appId = c["app"].text
+                    // OpenCode's own screen is never mirrored (it would show the panel inside itself): the conversation
+                    // it shows opens here, on the watch, as the watch's own.
+                    c["opencode"].obj?.let { oc -> openOpencodeWindow(app, nav, oc); return@DesktopWindowRow }
                     if (!c["openable"].bool || appId.isEmpty()) { store.toast(if (appId.isEmpty()) "This window opens only on the PC" else "This one runs OpenCode itself: open it on the PC"); return@DesktopWindowRow }
                     openDesktopWindow(app, nav, c, sessionId ?: "", others = sameApp > 1)
                 }
@@ -947,8 +955,8 @@ fun WorkbenchScreen(sessionId: String?) {
             val rest = entries.drop(WB_AT_A_GLANCE)
             FoldRow(
                 open = showAll, count = rest.size,
-                icons = rest.take(4).map { (k, j) -> if (k == "win") appIcons[j["app"].text] else null },
-                names = rest.take(3).map { (k, j) -> if (k == "win") j["appName"].text.ifEmpty { j["title"].text } else cardName(j) },
+                icons = rest.take(4).map { (k, j) -> if (k == "win" && j["opencode"] == null) appIcons[j["app"].text] else null },
+                names = rest.take(3).map { (k, j) -> if (k == "win") j["opencode"].obj?.get("session")?.text?.ifEmpty { null } ?: j["appName"].text.ifEmpty { j["title"].text } else cardName(j) },
                 modifier = morph(ctx.spec),
             ) { showAll = !showAll }
         }
@@ -999,20 +1007,23 @@ private const val WB_AT_A_GLANCE = 3
 private fun DesktopWindowRow(w: JsonObject, icon: ImageBitmap?, modifier: Modifier, onClick: () -> Unit) {
     val ctx = LocalContext.current
     val press = rememberPress()
-    val openable = w["openable"].bool
-    val name = w["appName"].text.ifEmpty { w["wmClass"].text }
+    val opencode = w["opencode"].obj
+    val openable = w["openable"].bool || opencode != null
+    val name = if (opencode != null) "OpenCode" else w["appName"].text.ifEmpty { w["wmClass"].text }
     Row(
         modifier.fillMaxWidth().pressScale(press).clip(RoundedCornerShape(20.dp)).background(T.c.surface)
             .pressClick(press) { Haptics.tick(ctx); onClick() }.padding(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(66.dp, 46.dp).clip(RoundedCornerShape(8.dp)).background(T.c.surfaceHi), contentAlignment = Alignment.Center) {
-            if (icon != null) androidx.compose.foundation.Image(icon, null, Modifier.size(30.dp))
+            if (opencode != null) Icon(Ic.Chat, null, Modifier.size(24.dp), tint = T.c.accent)
+            else if (icon != null) androidx.compose.foundation.Image(icon, null, Modifier.size(30.dp))
             else Text(name.take(1).uppercase().ifEmpty { "·" }, style = T.t.title, color = T.c.accent)
         }
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
-            Text(w["title"].text.ifEmpty { name }, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = if (openable) T.c.text else T.c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val title = opencode?.get("session")?.text?.ifEmpty { null } ?: w["title"].text.ifEmpty { name }
+            Text(title, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = if (openable) T.c.text else T.c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Ic.Computer, null, Modifier.size(10.dp), tint = if (w["active"].bool) T.c.green else T.c.faint)
                 Spacer(Modifier.width(4.dp))
@@ -1238,6 +1249,30 @@ internal fun openDesktopWindow(app: io.ocwatch.app.App, nav: Nav, w: JsonObject,
         if (others && !r["exact"].bool) store.toast("Another window of ${w["appName"].text.ifEmpty { "it" }} came forward and opened")
         nav.go("card", id)
     }.invokeOnCompletion { openingApps.remove(key) }
+}
+
+/**
+ * A terminal on the PC that runs OpenCode: the side panel never mirrors it, so the conversation it shows (its title,
+ * "OC | <title>", cut at 38 characters with "…") opens on the watch: the one of that title in its folder, else of that
+ * title anywhere, newest first. On its home screen (no title) the watch's own list of conversations is shown.
+ */
+internal fun openOpencodeWindow(app: io.ocwatch.app.App, nav: Nav, oc: JsonObject) {
+    val store = app.store
+    val shown = oc["session"].text.trim()
+    val dir = oc["dir"].text
+    if (shown.isEmpty()) { nav.home(); return }
+    store.act("Open the conversation") {
+        val cut = shown.endsWith("…")
+        val wanted = shown.removeSuffix("…").trim()
+        fun fits(t: String) = if (cut) t.startsWith(wanted) else t == wanted
+        // Any conversation, a helper's too (the terminal may show a subagent's).
+        val r = app.api.get("/api/session", mapOf("limit" to "20", "order" to "desc", "search" to wanted))
+        val found = r["data"].arr.mapNotNull { it.obj }.filter { fits(it["title"].text.trim()) }
+            .sortedWith(compareBy<JsonObject>({ it.path("location", "directory").text != dir }, { -maxOf(it.path("time", "updated").long, it.path("time", "created").long) }))
+            .firstOrNull()
+        if (found == null) { store.toast("“$wanted” was not found on the PC"); return@act }
+        nav.go("session", found["id"].text)
+    }
 }
 
 // ------------------------------------------------------------- live windows
