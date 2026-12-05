@@ -177,11 +177,13 @@ def applications():
 UNIT = re.compile(r'^app-(?:([a-zA-Z]+)-)?(.+?)(?:-(\d+)\.scope|@[^.]*\.service|\.service|\.slice)$')
 PLAIN = re.compile(r'^app-(.+?)(?:-(\d+)\.scope|@[^.]*\.service|\.service|\.slice)$')
 # Launchers whose programs run in a sandbox of their own: the process seen here is not the one the unit was started with.
-SANDBOXED = {'flatpak', 'snap'}
-# Programs that start other programs for a person: what runs below one of them is that person's choice, not the unit's.
-SHELLS = {'sh', 'bash', 'dash', 'zsh', 'fish', 'ksh', 'tcsh', 'csh', 'nu', 'xonsh', 'tmux', 'screen', 'sudo', 'env',
-          'kitty', 'alacritty', 'wezterm', 'wezterm-gui', 'foot', 'xterm', 'urxvt', 'konsole', 'tilix', 'terminator',
-          'gnome-terminal-server', 'ptyxis', 'ptyxis-agent', 'kgx', 'xfce4-terminal', 'node', 'bun', 'python3', 'python'}
+SANDBOXED = {'flatpak'}
+# Terminals: what runs below one is what a person started there, not the program of the unit the terminal is in.
+TERMINALS = {'kitty', 'alacritty', 'wezterm', 'wezterm-gui', 'foot', 'xterm', 'urxvt', 'konsole', 'tilix', 'terminator',
+             'gnome-terminal-server', 'ptyxis', 'ptyxis-agent', 'kgx', 'xfce4-terminal', 'tmux', 'screen',
+             # coding agents run commands for a person the same way (Claude's Code tab runs `claude` inside Claude)
+             'claude', 'codex', 'opencode', 'aider', 'gemini'}
+SHELLS = {'sh', 'bash', 'dash', 'zsh', 'fish', 'ksh', 'tcsh', 'csh', 'nu', 'xonsh'}
 
 
 def units_of(pid):
@@ -206,28 +208,37 @@ def units_of(pid):
     return out
 
 
-def parent_of(pid):
+def stat_of(pid):
+    """(parent, controlling terminal) of a process, (0, 0) when it is gone."""
     try:
         stat = Path(f'/proc/{pid}/stat').read_text()
-        return int(stat[stat.rindex(')') + 2:].split()[1])
+        fields = stat[stat.rindex(')') + 2:].split()
+        return int(fields[1]), int(fields[4])
     except (OSError, ValueError, IndexError):
-        return 0
+        return 0, 0
+
+
+def parent_of(pid):
+    return stat_of(pid)[0]
 
 
 def started_by(pid, leader):
-    """Whether [pid] is [leader] or was started by it directly (through no shell or terminal on the way): a program the
-    unit's own program runs, not one a person started from a terminal or a shell inside it."""
+    """Whether [pid] is [leader] or was started by it with no person in between: no terminal and no interactive shell
+    (one with a controlling terminal) on the way up. A launcher script, Proton's python or an AppImage's AppRun runs with
+    no terminal and does not count; the window's own process is never judged."""
     if not leader:
         return False
-    for _ in range(16):
+    for step in range(16):
         if pid == leader:
             return True
         if pid <= 1:
             return False
-        names = exe_names(pid)
-        if any(n in SHELLS for n in names):
-            return False
-        pid = parent_of(pid)
+        parent, tty = stat_of(pid)
+        if step:
+            names = exe_names(pid)
+            if any(n in TERMINALS for n in names) or (tty and any(n in SHELLS for n in names)):
+                return False
+        pid = parent
     return False
 
 
@@ -388,13 +399,17 @@ def main():
         app = match(apps, by_lower, pid, wm_names, own_ids)
         if not title and not app:
             continue
+        # Only a window whose title says it shows OpenCode ("OC | <conversation>", "OpenCode" on its home screen): a
+        # terminal with OpenCode in one of its tabs runs every window in one process.
+        tl = str(title)
         runs_opencode = shows_opencode(pid)
+        names_opencode = runs_opencode and (tl.startswith('OC | ') or tl.strip() == 'OpenCode')
         out.append({
             'window': hex(wid), 'title': str(title)[:300], 'pid': int(pid), 'wmClass': wm[-1] if wm else '',
             'app': app, 'appName': apps[app][0] if app else '', 'active': wid == active,
             **({'card': cards[wid]} if wid in cards else {}),
             'openable': mirrors and bool(app) and not runs_opencode,
-            **({'opencode': opencode_of(pid, str(title))} if runs_opencode else {}),
+            **({'opencode': opencode_of(pid, tl)} if names_opencode else {}),
         })
     print(json.dumps({'known': True, 'windows': out}, ensure_ascii=False))
 

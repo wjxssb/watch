@@ -58,11 +58,16 @@ class Units(unittest.TestCase):
         400: (390, ['steam-game']), 390: (380, ['reaper']), 380: (1, ['steam']),
         500: (499, ['wechat']), 499: (1, ['sh']),  # a launcher script that did not exec
         600: (2, ['flat']),
+        700: (690, ['bash']), 690: (680, ['bash']), 680: (1, ['Foo.AppImage']),      # AppImage: AppRun runs the program
+        800: (790, ['wine64']), 790: (780, ['python3']), 780: (770, ['reaper']), 770: (1, ['steam']),   # Proton
+        900: (890, ['xclock']), 890: (880, ['zsh']), 880: (1, ['kitty']),             # typed in a kitty shell
+        950: (940, ['xclock']), 940: (930, ['bash']), 930: (920, ['claude']), 920: (100, ['disclaimer']),  # run by Claude Code
     }
+    TTY = {890: 34816, 150: 34817}
 
     def ids(self, pid, units):
         with mock.patch.object(dw, 'units_of', return_value=units), \
-                mock.patch.object(dw, 'parent_of', side_effect=lambda q: self.TREE.get(q, (0, []))[0]), \
+                mock.patch.object(dw, 'stat_of', side_effect=lambda q: (self.TREE.get(q, (0, []))[0], self.TTY.get(q, 0))), \
                 mock.patch.object(dw, 'exe_names', side_effect=lambda q: self.TREE.get(q, (0, []))[1]):
             return dw.unit_ids(pid, self.APPS)
 
@@ -78,6 +83,14 @@ class Units(unittest.TestCase):
 
     def test_the_entrys_own_executable_whatever_started_it(self):
         self.assertEqual(self.ids(500, [('wechat', 'gnome', 499)]), ['wechat'])
+
+    def test_launchers_without_a_person_count(self):
+        self.assertEqual(self.ids(700, [('Foo', 'gnome', 680)]), ['Foo'])
+        self.assertEqual(self.ids(800, [('steam', 'gnome', 770)]), ['steam'])
+
+    def test_a_program_typed_in_a_terminal_is_not_the_terminal(self):
+        self.assertEqual(self.ids(900, [('kitty', 'gnome', 880)]), [])
+        self.assertEqual(self.ids(950, [('com.anthropic.Claude', 'gnome', 100)]), [])
 
     def test_a_sandboxed_app(self):
         self.assertEqual(self.ids(600, [('org.example.Flat', 'flatpak', 12345)]), ['org.example.Flat'])

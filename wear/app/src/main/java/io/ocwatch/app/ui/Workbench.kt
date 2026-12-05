@@ -1265,7 +1265,8 @@ internal fun openOpencodeWindow(app: io.ocwatch.app.App, nav: Nav, oc: JsonObjec
         val cut = shown.endsWith("…")
         val wanted = shown.removeSuffix("…").trim()
         fun fits(t: String) = if (cut) t.startsWith(wanted) else t == wanted
-        val r = app.api.get("/api/session", mapOf("limit" to "20", "order" to "desc", "parentID" to "null", "search" to wanted))
+        // Any conversation, a helper's too (the terminal may show a subagent's).
+        val r = app.api.get("/api/session", mapOf("limit" to "20", "order" to "desc", "search" to wanted))
         val found = r["data"].arr.mapNotNull { it.obj }.filter { fits(it["title"].text.trim()) }
             .sortedWith(compareBy<JsonObject>({ it.path("location", "directory").text != dir }, { -maxOf(it.path("time", "updated").long, it.path("time", "created").long) }))
             .firstOrNull()
