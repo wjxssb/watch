@@ -293,6 +293,7 @@ class Store(val api: Api, val link: Link) {
 
     /** Reads the helpers of conversation [rootId]: its children (and theirs), and inline reviewer workers that name it. */
     suspend fun loadHelpers(rootId: String) {
+        var budget = 16
         suspend fun children(of: String, depth: Int) {
             val list = runCatching { api.get("/api/session", mapOf("parentID" to of, "limit" to "50"))["data"].arr.mapNotNull { it.obj } }.getOrNull() ?: return
             for (j in list) place(j)
@@ -301,7 +302,8 @@ class Store(val api: Api, val link: Link) {
                 val now = list.map { it["id"].text }.toSet()
                 helpers.values.filter { it.parentId == of && it.id !in now }.forEach { helpers.remove(it.id) }
             }
-            if (depth < 2) for (j in list) if (busy.containsKey(j["id"].text) || helpers.values.any { it.ownerId == j["id"].text }) children(j["id"].text, depth + 1)
+            // Their own helpers too (a subagent can send out a reviewer), done or not: a bounded number of reads.
+            if (depth < 2) for (j in list) if (budget-- > 0) children(j["id"].text, depth + 1)
         }
         children(rootId, 0)
         runCatching { api.get("/api/session", mapOf("search" to rootId, "limit" to "20"))["data"].arr.mapNotNull { it.obj } }.getOrNull()
@@ -336,9 +338,16 @@ class Store(val api: Api, val link: Link) {
             .take(shells.size - MAX_SHELLS).forEach { shells.remove(it["id"].text) }
     }
 
+    private var recheckCursor = 0
+
     private fun recheckJobs() {
         // Every one held as running, whether or not its session is still at work: it may have ended unseen either way.
-        for (info in shells.values.filter { jobRunning(it) }.sortedByDescending { it.path("time", "started").long }.take(24)) {
+        // Bounded, and in turns: each reconnect takes the next 24, so no command is left out for good.
+        val all = shells.values.filter { jobRunning(it) }.sortedBy { it["id"].text }
+        if (all.isEmpty()) return
+        val from = recheckCursor % all.size
+        recheckCursor = from + 24
+        for (info in (all.drop(from) + all.take(from)).take(24)) {
             val id = info["id"].text
             // Its location is its session's folder: while that session is not known (its conversation fell out of
             // the pages read), read the session first; a 404 from the wrong folder would say "gone" falsely.

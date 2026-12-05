@@ -610,7 +610,9 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: Str
     val state = jobState(info)
     var output by remember(w.shellId) { mutableStateOf("") }
     var failed by remember(w.shellId) { mutableStateOf(false) }
-    LaunchedEffect(w.shellId, state == WinState.Working) {
+    // Output is read where the command lives: not before its session's folder is known, and again if it changes.
+    LaunchedEffect(w.shellId, state == WinState.Working, dir, owner != null || w.sessionId.isEmpty()) {
+        if (owner == null && w.sessionId.isNotEmpty()) return@LaunchedEffect
         // The output is paged by byte cursor from the start: read from near its end, then follow what is added
         // (jumping to the end again when it outruns the reading).
         var cursor = -1L
@@ -692,7 +694,9 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: Str
             content = if (state == WinState.Working) Color(0xFF2A0B0E) else T.c.text,
         ) {
             if (state == WinState.Working) store.act("Stop") {
-                // What the PC answers is how it stands (a command that ended on its own meanwhile keeps its exit).
+                // OpenCode's `shell.stop` (POST /api/shell/:id/stop, protocol groups/shell.ts; the gateway forwards every
+                // /api/ path): kills it, keeps its record and output. What the PC answers is how it stands (a command
+                // that ended on its own meanwhile keeps its exit).
                 val r = store.api.post("/api/shell/${w.shellId}/stop", null, store.api.loc(dir))
                 val record = (r["data"] ?: r).obj?.takeIf { it["id"].text == w.shellId }
                 if (record != null) store.shells[w.shellId] = record
