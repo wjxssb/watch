@@ -186,7 +186,7 @@ fun WorktreesScreen() {
                             val mine = store.sessions.filter { it.directory == dir }
                             Tree(
                                 dir, d["strategy"].text.isEmpty(), vcs.path("branch", "current").text, status.size,
-                                status.sumOf { it["additions"].long }, status.sumOf { it["deletions"].long }, mine.size, mine.count { store.busy.containsKey(it.id) },
+                                status.sumOf { it["additions"].long }, status.sumOf { it["deletions"].long }, mine.size, mine.count { store.activeIn(it.id) },
                                 vcs["provider"].text.isNotEmpty() || vcs.path("branch", "current").text.isNotEmpty(),
                             )
                         }

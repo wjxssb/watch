@@ -46,14 +46,33 @@ class SessionInfo(json: JsonObject) {
     val outcome: String get() = json["outcome"].text
     val cost: Double get() = json["cost"].double
 
-    /**
-     * A session a tool runs for itself, not a conversation: one in tool-owned state on the PC (~/.local/share,
-     * ~/.local/state, never a user project), or the engineering-memory probe that comes and goes every half hour.
-     */
-    val machine: Boolean get() = title == "Memory probe" || MACHINE_DIR.containsMatchIn(directory)
+    /** What started it: "tui", "run" (a script's `opencode run`), "watch", … */
+    val client: String get() = json.path("metadata", "opencode.interactive", "client").text
+    val created: Long get() = json.path("time", "created").long
 
-    private companion object {
+    /**
+     * The session this one works for, when it is a helper and not a conversation of its own: its parent (a subagent,
+     * a reviewer it sent out), or the session an inline reviewer worker names in its title ("[Worker ses_…]", made
+     * without a parent). "" for a conversation.
+     */
+    val ownerId: String get() = parentId.ifEmpty {
+        // A fork is a conversation of its own, whatever title it carries over ("… [Worker ses_…] (fork #1)").
+        if (json["fork"] is JsonObject) "" else WORKER.find(title)?.groupValues?.get(1)?.takeIf { it != id }.orEmpty()
+    }
+
+    /**
+     * A session a tool or a script runs for itself, not a conversation: one in tool-owned state on the PC
+     * (~/.local/share, ~/.local/state, never a user project) or in a temporary folder, one a script started with
+     * `opencode run` (live checks, probes, scans), or the engineering-memory probe that comes and goes every half hour.
+     * Only top-level ones: a helper belongs to its conversation, whatever its folder.
+     */
+    val machine: Boolean get() = ownerId.isEmpty() &&
+        (title == "Memory probe" || client == "run" || MACHINE_DIR.containsMatchIn(directory) || TEMP_DIR.containsMatchIn(directory))
+
+    internal companion object {
         val MACHINE_DIR = Regex("(^|/)\\.local/(share|state)(/|$)")
+        val TEMP_DIR = Regex("^/(tmp|var/tmp)(/|$)")
+        val WORKER = Regex("\\[Worker (ses_[A-Za-z0-9]+)]")
     }
 }
 
@@ -119,7 +138,9 @@ class Store(val api: Api, val link: Link) {
     // The conversations opened most recently; older ones are dropped (and reloaded if opened again), so a
     // watch that has looked at many sessions does not keep all of them in memory or keep updating them.
     private val transcripts = LinkedHashMap<String, Transcript>()
-    private val keepTranscripts = 6
+    private val MAX_HELPERS = 240
+    private val MAX_SHELLS = 120
+    private val keepTranscripts = 10
 
     /** Things the UI should surface right away (new permission, finished run). */
     val alerts = MutableSharedFlow<Alert>(extraBufferCapacity = 16)
@@ -141,10 +162,16 @@ class Store(val api: Api, val link: Link) {
      */
     @Volatile var lastSessionId: String? = null
 
+    /** Changes when a conversation's transcript is taken in or dropped: what reads [heldTranscript] sees it. */
+    private var heldVersion by androidx.compose.runtime.mutableIntStateOf(0)
+
     fun transcript(id: String): Transcript {
-        val t = transcripts.remove(id) ?: Transcript(id)
+        val known = transcripts.remove(id)
+        val t = known ?: Transcript(id)
         transcripts[id] = t // most recent last
-        while (transcripts.size > keepTranscripts) transcripts.remove(transcripts.keys.first())
+        var changed = known == null
+        while (transcripts.size > keepTranscripts) { transcripts.remove(transcripts.keys.first()); changed = true }
+        if (changed) heldVersion++
         return t
     }
     /**
@@ -155,12 +182,27 @@ class Store(val api: Api, val link: Link) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SessionInfo>?) = size > 16
     }
 
-    fun session(id: String): SessionInfo? = sessions.firstOrNull { it.id == id } ?: offList[id]
+    /**
+     * Helpers ([SessionInfo.ownerId]): subagents, reviewers and their workers. They never join [sessions]: each is a
+     * window inside the conversation it works for (the user, 2026-12-04: three research agents were three more rows
+     * on the home page, mixed in with the conversations).
+     */
+    val helpers = mutableStateMapOf<String, SessionInfo>()
 
-    /** The conversations among [list]; the machine sessions in it go to [offList]. */
+    fun session(id: String): SessionInfo? = sessions.firstOrNull { it.id == id } ?: helpers[id] ?: offList[id]
+
+    /** The conversations among [list]; helpers go to [helpers] and machine sessions to [offList]. */
     private fun conversations(list: List<SessionInfo>): List<SessionInfo> {
         list.filter { it.machine }.forEach { offList[it.id] = it }
-        return list.filterNot { it.machine }
+        list.filter { it.ownerId.isNotEmpty() }.forEach { keepHelper(it) }
+        return list.filter { !it.machine && it.ownerId.isEmpty() }
+    }
+
+    private fun keepHelper(info: SessionInfo) {
+        helpers[info.id]?.let { it.json = info.json } ?: helpers.put(info.id, info)
+        // Bounded: the oldest helpers that are no longer working go first (a conversation reloads its own).
+        if (helpers.size > MAX_HELPERS) helpers.values.filter { !busy.containsKey(it.id) }.sortedBy { it.updated }
+            .take(helpers.size - MAX_HELPERS).forEach { helpers.remove(it.id) }
     }
 
     /** Puts a session read afresh where it belongs: updated in place, added to the list, or kept off it. */
@@ -169,12 +211,219 @@ class Store(val api: Api, val link: Link) {
         val info = SessionInfo(j)
         if (info.machine) {
             sessions.removeAll { it.id == id }
+            helpers.remove(id)
             offList[id]?.let { it.json = j } ?: offList.put(id, info)
             return
         }
         offList.remove(id)
+        if (info.ownerId.isNotEmpty()) {
+            sessions.removeAll { it.id == id }
+            keepHelper(info)
+            return
+        }
+        helpers.remove(id)
         val existing = sessions.firstOrNull { it.id == id }
         if (existing != null) existing.json = j else sessions.add(0, info)
+    }
+
+    /**
+     * The conversation [id] belongs to: itself for a conversation, else its owner's conversation (a reviewer of a
+     * subagent belongs to that subagent's conversation). As far as is known: an owner not read yet ends the walk.
+     */
+    fun rootOf(id: String): String {
+        var cur = id
+        repeat(8) {
+            val owner = session(cur)?.ownerId.orEmpty()
+            if (owner.isEmpty()) return cur
+            cur = owner
+        }
+        return cur
+    }
+
+    /** The helpers of conversation [rootId], nested ones too, oldest first (the order they were sent out). */
+    fun helpersOf(rootId: String): List<SessionInfo> =
+        helpers.values.filter { it.id != rootId && rootOf(it.id) == rootId }.sortedBy { it.created.takeIf { c -> c > 0 } ?: it.updated }
+
+    /** Background commands (scripts, watchers, servers) started from conversation [rootId] or one of its helpers. */
+    fun jobsOf(rootId: String): List<JsonObject> =
+        shells.values.filter { val s = it.path("metadata", "sessionID").text; s.isNotEmpty() && rootOf(s) == rootId }
+            .sortedBy { it.path("time", "started").long }
+
+    /** Something in conversation [rootId] is working: the conversation itself, a helper, or a background command. */
+    fun activeIn(rootId: String): Boolean =
+        busy.containsKey(rootId) || busy.keys.any { it != rootId && rootOf(it) == rootId } || jobsOf(rootId).any { jobRunning(it) }
+
+    /** Helpers and background commands of [rootId] working right now. */
+    fun workersIn(rootId: String): Int =
+        busy.keys.count { it != rootId && rootOf(it) == rootId } + jobsOf(rootId).count { jobRunning(it) }
+
+    /** A background command of a conversation, started within the last half hour, still running. */
+    fun youngJobRunning(now: Long = System.currentTimeMillis()): Boolean = shells.values.any {
+        jobRunning(it) && it.path("metadata", "sessionID").text.isNotEmpty() && now - it.path("time", "started").long < 30 * 60_000L
+    }
+
+    /** The folder (OpenCode location) a command lives in: its session's; [fallback] while that is not known. */
+    fun jobDir(info: JsonObject?, fallback: String?): String? =
+        info?.get("_loc").text.ifEmpty { null }
+            ?: info?.path("metadata", "sessionID")?.text?.let { session(it)?.directory?.ifEmpty { null } } ?: fallback
+
+    /** Conversations at work (not helpers, not scripts' own sessions): what "n running" counts. */
+    fun activeConversations(): Int = sessions.count { activeIn(it.id) }
+
+    private val learning = HashSet<String>()
+
+    /** Reads a session not known yet (a helper seen working before its conversation was opened), once at a time. */
+    fun learn(id: String) {
+        if (id.isEmpty() || session(id) != null || !learning.add(id)) return
+        scope.launch {
+            try { refreshSession(id) } finally { learning.remove(id) }
+            // A helper's conversation may be older than the pages read: learn it too (up its owners), or the work
+            // would be in no conversation on the home page.
+            learnOwners(id)
+            // Its commands held as running were waiting for its folder to be read where they live.
+            if (session(id) != null && shells.values.any { jobRunning(it) && it.path("metadata", "sessionID").text == id }) recheckJobs()
+        }
+    }
+
+    /** Reads the owners above [id] that are not known yet, up to its conversation. */
+    fun learnOwners(id: String) {
+        // rootOf stops at the first owner not read yet and names it: that is the one to read (learn goes on up).
+        val top = rootOf(id)
+        if (top != id && session(top) == null) learn(top)
+    }
+
+    /** Reads the helpers of conversation [rootId]: its children (and theirs), and inline reviewer workers that name it. */
+    suspend fun loadHelpers(rootId: String) {
+        var budget = 16
+        suspend fun children(of: String, depth: Int) {
+            val list = runCatching { api.get("/api/session", mapOf("parentID" to of, "limit" to "50"))["data"].arr.mapNotNull { it.obj } }.getOrNull() ?: return
+            for (j in list) place(j)
+            // A complete list: children kept here that the PC no longer has were deleted while the watch was away.
+            if (list.size < 50) {
+                val now = list.map { it["id"].text }.toSet()
+                helpers.values.filter { it.parentId == of && it.id !in now }.forEach { helpers.remove(it.id) }
+            }
+            // Their own helpers too (a subagent can send out a reviewer), done or not: a bounded number of reads.
+            if (depth < 2) for (j in list) if (budget-- > 0) children(j["id"].text, depth + 1)
+        }
+        children(rootId, 0)
+        // Inline reviewer workers have no parent; they name the session they review in their title. Searched for the
+        // conversation and its helpers (within the same budget), newest helpers first.
+        val named = listOf(rootId) + helpersOf(rootId).sortedByDescending { it.updated }.map { it.id }
+        for (id in named) {
+            if (id != rootId && budget-- <= 0) break
+            runCatching { api.get("/api/session", mapOf("search" to id, "limit" to "20"))["data"].arr.mapNotNull { it.obj } }.getOrNull()
+                ?.filter { SessionInfo(it).ownerId == id }?.forEach { place(it) }
+        }
+    }
+
+    /**
+     * The background commands of conversation [rootId] as the PC has them now: its folder's running ones are listed;
+     * one this watch saw running and the PC no longer lists has ended, and is read once more for how.
+     */
+    suspend fun loadJobs(rootId: String, dir: String?) {
+        val list = runCatching { api.data("/api/shell", api.loc(dir)).arr.mapNotNull { it.obj } }.getOrNull() ?: return
+        val now = list.associateBy { it["id"].text }
+        for (info in now.values) putShell(info, dir)
+        for (info in jobsOf(rootId)) {
+            val id = info["id"].text
+            if (id in now || !jobRunning(info)) continue
+            // Read where it lives: a helper's command may be in another folder than its conversation's. Not in a
+            // guessed folder: with its session not read yet, that is read first (a wrong folder's 404 says "gone").
+            val sid = info.path("metadata", "sessionID").text
+            if (info["_loc"].text.isEmpty() && sid.isNotEmpty() && session(sid) == null) { learn(sid); continue }
+            val where = jobDir(info, dir)
+            val read = runCatching { api.data("/api/shell/$id", api.loc(where)).obj }
+            read.getOrNull()?.let { putShell(it, where) } ?: if ((read.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 404) shells[id] = JsonObject(info + ("status" to kotlinx.serialization.json.JsonPrimitive("gone"))) else Unit
+        }
+    }
+
+    /**
+     * Every command an agent runs has a record and its event; only a few stay of interest. Ended ones beyond the
+     * newest [MAX_SHELLS] are dropped (a running one never is), so the map, read by every conversation row, stays small.
+     */
+    private fun trimShells() {
+        if (shells.size <= MAX_SHELLS) return
+        shells.values.filter { !jobRunning(it) }.sortedBy { it.path("time", "started").long }
+            .take(shells.size - MAX_SHELLS).forEach { shells.remove(it["id"].text) }
+    }
+
+    private var recheckCursor = 0
+
+    private fun recheckJobs() {
+        // Every one held as running, whether or not its session is still at work: it may have ended unseen either way.
+        // Bounded, and in turns: each reconnect takes the next 24, so no command is left out for good.
+        val all = shells.values.filter { jobRunning(it) }.sortedBy { it["id"].text }
+        if (all.isEmpty()) return
+        val from = recheckCursor % all.size
+        recheckCursor = from + 24
+        for (info in (all.drop(from) + all.take(from)).take(24)) {
+            val id = info["id"].text
+            // Its location is its session's folder: while that session is not known (its conversation fell out of
+            // the pages read), read the session first; a 404 from the wrong folder would say "gone" falsely.
+            val sid = info.path("metadata", "sessionID").text
+            if (info["_loc"].text.isEmpty() && sid.isNotEmpty() && session(sid) == null) { learn(sid); continue }
+            if (!jobReads.add(id)) continue
+            val dir = jobDir(info, null)
+            scope.launch {
+                try {
+                    val read = runCatching { api.data("/api/shell/$id", api.loc(dir)).obj }
+                    read.getOrNull()?.let { putShell(it, dir) }
+                        ?: if ((read.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 404) shells[id] = jsonOf("id" to id, "status" to "gone", "metadata" to info["metadata"]) else Unit
+                } finally { jobReads.remove(id) }
+            }
+        }
+    }
+
+    private val jobReads = HashSet<String>()
+
+    /** Reads a background command this watch has no record of (it started before the watch connected), once at a time. */
+    fun learnJob(shellId: String, dir: String?) {
+        if (shellId.isEmpty() || shells.containsKey(shellId) || !jobReads.add(shellId)) return
+        scope.launch {
+            try {
+                val read = runCatching { api.data("/api/shell/$shellId", api.loc(dir)).obj }
+                read.getOrNull()?.let { putShell(it, dir) }
+                // Gone from the PC (its record and output were removed): ended, nothing more to read.
+                    ?: if ((read.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 404) shells[shellId] = jsonOf("id" to shellId, "status" to "gone") else Unit
+            } finally { jobReads.remove(shellId) }
+        }
+    }
+
+    /** Reads a command's record again (after acting on it), whatever is held for it. */
+    fun learnAgain(shellId: String, dir: String?) {
+        if (!jobReads.add(shellId)) return
+        scope.launch {
+            try { runCatching { api.data("/api/shell/$shellId", api.loc(dir)).obj }.getOrNull()?.let { replaceShell(it, dir) } }
+            finally { jobReads.remove(shellId) }
+        }
+    }
+
+    /** A conversation's transcript if this watch holds it (no load, no reordering of what is kept). */
+    fun heldTranscript(id: String): Transcript? { heldVersion; return transcripts[id] }
+
+    /**
+     * Takes in a command record read from the PC. A command never runs again once it ended: a read that started
+     * before its end was heard (and so still says running) does not undo it.
+     */
+    /** Takes in what the PC answered about a command after acting on it, as it is (ended or not), keeping its place. */
+    fun replaceShell(info: JsonObject, where: String?) {
+        val id = info["id"].text
+        if (id.isEmpty()) return
+        val loc = shells[id]?.get("_loc").text.ifEmpty { null } ?: where
+        shells[id] = if (loc != null) JsonObject(info + ("_loc" to kotlinx.serialization.json.JsonPrimitive(loc))) else info
+    }
+
+    fun putShell(info: JsonObject, where: String? = null) {
+        val id = info["id"].text
+        if (id.isEmpty()) return
+        val held = shells[id]
+        if (held != null && !jobRunning(held) && jobRunning(info)) return
+        // Where it was started stays its place, even if its conversation later moves to another folder: kept as
+        // "_loc" (the folder it was listed in, else its session's folder when first seen).
+        val loc = held?.get("_loc").text.ifEmpty { null } ?: where
+            ?: info.path("metadata", "sessionID").text.let { session(it)?.directory?.ifEmpty { null } }
+        shells[id] = if (loc != null) JsonObject(info + ("_loc" to kotlinx.serialization.json.JsonPrimitive(loc))) else info
     }
 
     fun toast(message: String) {
@@ -292,6 +541,8 @@ class Store(val api: Api, val link: Link) {
         disconnect()
         sessions.clear()
         offList.clear()
+        helpers.clear()
+        shells.clear()
         sessionsLoaded = false
         busy.clear()
         permissions.clear()
@@ -387,6 +638,12 @@ class Store(val api: Api, val link: Link) {
         if (active != null && !overtaken()) {
             busy.clear()
             active.forEach { (id, v) -> busy[id] = v["type"].text.ifEmpty { v["status"].text.ifEmpty { "busy" } } }
+            // A working session not known yet may be a helper: learn whose it is, so it shows inside its conversation.
+            busy.keys.filter { session(it) == null }.take(12).forEach { learn(it) }
+            busy.keys.filter { session(it) != null }.forEach { learnOwners(it) }
+            // A command seen running before the link dropped may have ended unseen: read again how each stands, or a
+            // conversation would look at work on the home page for good.
+            recheckJobs()
         }
         // Pending requests are listed per project location. A request needs a running session, so it can only be
         // in a location the server has loaded: that list is the complete inventory. Without it (or past the
@@ -414,6 +671,14 @@ class Store(val api: Api, val link: Link) {
         val failedDirs = HashSet<String?>()
         val readDirs = HashSet<String>()
         for (dir in dirs) {
+            // Commands already running there (an idle conversation can have one in the background): the home page
+            // shows that conversation at work without it being opened first.
+            runCatching { api.data("/api/shell", api.loc(dir)).arr.mapNotNull { it.obj } }.getOrNull()?.forEach {
+                putShell(it, dir)
+                // Its conversation may be older than the pages read: learn it (and its owners) so the work shows.
+                val sid = it.path("metadata", "sessionID").text
+                if (sid.isNotEmpty()) { if (session(sid) == null) learn(sid) else learnOwners(sid) }
+            }
             val p = runCatching { list("/api/permission/request", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
             val f = runCatching { list("/api/form", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
             if (p != null && f != null) { perms.addAll(p); fms.addAll(f); dir?.let { readDirs.add(it) } }
@@ -469,7 +734,8 @@ class Store(val api: Api, val link: Link) {
     }
 
     suspend fun refreshSessions(search: String? = null) {
-        val r = api.get("/api/session", mapOf("limit" to "40", "order" to "desc", "search" to search?.ifBlank { null }))
+        // Conversations only (no parent): subagents never take a place in the 40 (OpenCode's `parentID=null`).
+        val r = api.get("/api/session", mapOf("limit" to "40", "order" to "desc", "parentID" to "null", "search" to search?.ifBlank { null }))
         val list = r["data"].arr.mapNotNull { it.obj }.map { SessionInfo(it) }
         sessions.clear()
         sessions.addAll(conversations(list))
@@ -479,7 +745,7 @@ class Store(val api: Api, val link: Link) {
 
     suspend fun moreSessions() {
         val cur = sessionsCursor ?: return
-        val r = api.get("/api/session", mapOf("limit" to "40", "cursor" to cur))
+        val r = api.get("/api/session", mapOf("limit" to "40", "cursor" to cur, "parentID" to "null"))
         val list = r["data"].arr.mapNotNull { it.obj }.map { SessionInfo(it) }
         val known = sessions.map { it.id }.toSet()
         sessions.addAll(conversations(list).filter { it.id !in known })
@@ -731,7 +997,7 @@ class Store(val api: Api, val link: Link) {
                     else -> ""
                 }
             }
-            type == "session.execution.started" -> busy[sid] = "busy"
+            type == "session.execution.started" -> { busy[sid] = "busy"; learn(sid) }
             type == "session.status" -> {
                 val s = d.path("status", "type").text.ifEmpty { d["status"].text }
                 if (s == "idle") busy.remove(sid) else busy[sid] = s
@@ -746,8 +1012,14 @@ class Store(val api: Api, val link: Link) {
                     scope.launch { refreshContext(t) }
                 }
                 scope.launch { refreshSession(sid) }
-                // A machine session finishing is no news for the wearer (no buzz, no notification).
-                if (wasBusy && type != "session.idle" && offList[sid] == null) alerts.tryEmit(Alert.Finished(sid, type.endsWith("succeeded")))
+                // Only a conversation finishing is news for the wearer (no buzz, no notification for a machine
+                // session, or for a helper: its conversation goes on and says when it is done).
+                if (wasBusy && type != "session.idle") {
+                    val ok = type.endsWith("succeeded")
+                    if (sessions.any { it.id == sid }) alerts.tryEmit(Alert.Finished(sid, ok))
+                    // Not known yet (new, or older than the pages read): decide once it is read what it is.
+                    else if (session(sid) == null) scope.launch { refreshSession(sid); if (sessions.any { it.id == sid }) alerts.tryEmit(Alert.Finished(sid, ok)) }
+                }
             }
             type == "session.usage.updated" -> Unit
             type.startsWith("session.inbox.") -> {
@@ -769,6 +1041,7 @@ class Store(val api: Api, val link: Link) {
             }
             type == "session.deleted" -> {
                 sessions.removeAll { it.id == sid }
+                helpers.remove(sid)
                 offList.remove(sid)
                 transcripts.remove(sid)
             }
@@ -794,8 +1067,17 @@ class Store(val api: Api, val link: Link) {
                 val info = d["info"].obj
                 val id = info["id"].text.ifEmpty { d["id"].text }
                 if (id.isNotEmpty()) {
-                    if (type == "shell.deleted" || type == "shell.removed") shells.remove(id)
-                    else if (info != null) shells[id] = info
+                    // Removed from the PC (retention, or deleted): kept as ended ("gone"), never read as running again.
+                    if (type == "shell.deleted" || type == "shell.removed") shells[id]?.let { old ->
+                        shells[id] = JsonObject(old + ("status" to kotlinx.serialization.json.JsonPrimitive(if (jobRunning(old)) "killed" else old["status"].text.let { s -> if (s == "exited" || s == "timeout") s else "gone" })))
+                    }
+                    else if (info != null) { putShell(info, d["location"].obj?.get("directory").text.ifEmpty { null }); trimShells() }
+                    else shells[id]?.let { old ->
+                        // An event without the whole record (exited, stopped): what it says is folded in.
+                        val st = d["status"].text.ifEmpty { if (type == "shell.exited") "exited" else "" }
+                        if (st.isNotEmpty()) shells[id] = JsonObject(old + ("status" to kotlinx.serialization.json.JsonPrimitive(st)) +
+                            listOf("exit", "signal").mapNotNull { k -> (d[k] as? kotlinx.serialization.json.JsonPrimitive)?.let { k to it } }.toMap())
+                    }
                 }
             }
             type == "tui.toast.show" -> toast(d["message"].text)
@@ -858,5 +1140,12 @@ class Store(val api: Api, val link: Link) {
     fun pendingFor(sessionId: String): Int =
         permissions.count { it["sessionID"].text == sessionId } + forms.count { it["sessionID"].text == sessionId }
 
+    /** Requests waiting in conversation [rootId] or any of its helpers (a subagent asking leaves its conversation waiting). */
+    fun pendingIn(rootId: String): Int =
+        permissions.count { rootOf(it["sessionID"].text) == rootId } + forms.count { rootOf(it["sessionID"].text) == rootId }
+
     fun isHidden(msg: Msg): Boolean = msg.json["hidden"].bool
 }
+
+/** A background command still going (OpenCode: running, then exited / timeout / killed). */
+fun jobRunning(info: JsonObject): Boolean = info["status"].text.let { it == "running" || it.isEmpty() }

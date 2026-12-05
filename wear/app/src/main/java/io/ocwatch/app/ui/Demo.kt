@@ -33,7 +33,7 @@ import kotlinx.serialization.json.JsonObject
  * the app itself, and nothing of the wearer's own conversations is in it.
  */
 @Composable
-fun DemoScreen(arg: String) {
+fun DemoScreen(arg: String, key: String = "") {
     if (!BuildConfig.DEBUG) return
     val what = arg.substringBefore(':')
     val dir = arg.substringAfter(':', "")
@@ -46,6 +46,7 @@ fun DemoScreen(arg: String) {
         "wb" -> DemoWorkbench(dir)
         "think" -> DemoThink()
         "signal" -> DemoSignal(dir)
+        "agents" -> DemoAgents(dir, key)
     }
 }
 
@@ -321,3 +322,101 @@ private fun DemoWorkbench(b64: String) {
 
 @Suppress("unused")
 private val keepImports: JsonObject = JsonObject(emptyMap())
+
+/**
+ * The real conversation screen over a made-up conversation that sent out three research agents and a reviewer and
+ * left a watcher script running in the background (`ocw_arg agents:`); `agents:<window>` opens that window first
+ * (r1, r2, r3, rv, or job).
+ */
+@Composable
+private fun DemoAgents(open: String, navKey: String) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val root = "ses_demo_agents"
+    val kids = listOf(
+        Triple("ses_demo_r1", "research", "Check the leak timeline and spec rumours"),
+        Triple("ses_demo_r2", "research", "Check NVIDIA's official word and earnings"),
+        Triple("ses_demo_r3", "research", "Check Chinese coverage and the supply chain"),
+        Triple("ses_demo_rv", "code-reviewer", "Review the summary against the sources"),
+    )
+    val job = "sh_demo_watch"
+    // Opened once; coming back to the demo from it leaves the demo (which ends its made-up state), never sets it up again.
+    val went = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    if (!went.value) remember {
+        val store = app.store
+        val now = System.currentTimeMillis()
+        fun info(id: String, agent: String, title: String, parent: String?, outcome: String? = null, at: Long = now) = io.ocwatch.app.data.SessionInfo(jsonOf(
+            "id" to id, "title" to title, "agent" to agent, "parentID" to parent, "outcome" to outcome,
+            "model" to mapOf("id" to "qwen4-35b"), "location" to mapOf("directory" to "/home/frank"),
+            "time" to mapOf("created" to at, "updated" to at),
+        ))
+        if (store.sessions.none { it.id == root }) store.sessions.add(0, info(root, "build", "RTX 60 rumours, checked across sources", null, at = now - 300_000))
+        store.helpers["ses_demo_r1"] = info("ses_demo_r1", "research", kids[0].third, root, at = now - 260_000)
+        store.helpers["ses_demo_r2"] = info("ses_demo_r2", "research", kids[1].third, root, outcome = "succeeded", at = now - 258_000)
+        store.helpers["ses_demo_r3"] = info("ses_demo_r3", "research", kids[2].third, root, at = now - 255_000)
+        store.helpers["ses_demo_rv"] = info("ses_demo_rv", "code-reviewer", kids[3].third, root, outcome = "failed", at = now - 90_000)
+        fun user(mid: String, text: String, at: Long) = Msg(mid, jsonOf("id" to mid, "type" to "user", "text" to text, "time" to mapOf("created" to at)))
+        fun tool(pid: String, name: String, input: Map<String, Any?>, meta: Map<String, Any?> = emptyMap(), status: String = "completed") = Part("tool", pid).apply {
+            this.name = name; this.status = status; this.input = jsonOf(*input.entries.map { it.key to it.value }.toTypedArray())
+            metadata = jsonOf(*meta.entries.map { it.key to it.value }.toTypedArray()); done = status == "completed" || status == "error"; started = now - 250_000
+        }
+        val t = store.transcript(root)
+        t.items.clear()
+        t.items.add(user("msg_u1", "Are the RTX 60 rumours real? Check several sources.", now - 300_000))
+        t.items.add(Msg("msg_a1", jsonOf("id" to "msg_a1", "type" to "assistant")).also { m ->
+            m.parts.add(Part("text").apply { text = "I'll send three researchers out in parallel and keep an eye on the feeds."; done = true })
+            for ((i, k) in kids.take(3).withIndex()) m.parts.add(tool("prt_s$i", "subagent", mapOf("agent" to k.second, "description" to k.third, "prompt" to "…"), mapOf("sessionID" to k.first, "status" to "running"), "running"))
+            m.parts.add(tool("prt_w", "bash", mapOf("command" to "while sleep 60; do curl -s https://videocardz.com/feed | grep -i rubin; done", "description" to "Watch the news feed for Rubin"),
+                mapOf("shellID" to job, "status" to "running")))
+            m.parts.add(tool("prt_r", "read", mapOf("filePath" to "/home/frank/notes/rtx60.md")))
+        })
+        t.items.add(Msg("msg_a2", jsonOf("id" to "msg_a2", "type" to "assistant")).also { m ->
+            m.parts.add(tool("prt_v", "subagent", mapOf("agent" to "code-reviewer", "description" to kids[3].third), mapOf("sessionID" to "ses_demo_rv")))
+        })
+        t.loaded = true
+        for ((i, k) in kids.withIndex()) {
+            val c = store.transcript(k.first)
+            c.items.clear()
+            c.items.add(user("msg_k${i}u", "Today is 2026-12-04. Task: ${k.third}. Use websearch for leads and webfetch to read the articles themselves, not the summaries. Report a compact list of evidence: claim, source read, quote, supports or not.", now - 250_000))
+            c.items.add(Msg("msg_k${i}a", jsonOf("id" to "msg_k${i}a", "type" to "assistant")).also { m ->
+                m.parts.add(Part("reasoning").apply { text = "**Finding the first sources**"; started = now - 240_000; ended = now - 236_000; done = true })
+                m.parts.add(tool("prt_k${i}1", "websearch", mapOf("query" to "kopite7kimi Rubin GeForce schedule")))
+                m.parts.add(tool("prt_k${i}2", "webfetch", mapOf("url" to "https://videocardz.com/newz/nvidia-reportedly-has-a-release-schedule")))
+                m.parts.add(Part("text").apply { text = if (i == 1) "## Findings\n\n- The earnings call **never mentions** RTX 60.\n- Revenue figures match the press release." else "Reading the second source…"; done = i == 1 })
+            })
+            c.loaded = true
+        }
+        store.shells[job] = jsonOf("id" to job, "status" to "running", "command" to "while sleep 60; do curl -s https://videocardz.com/feed | grep -i rubin; done",
+            "metadata" to mapOf("sessionID" to root), "time" to mapOf("started" to now - 250_000))
+        // Kept for as long as the demo's place in the navigation exists; when it goes, the made-up state goes too.
+        val updater = kotlinx.coroutines.MainScope()
+        nav.hold(navKey.ifEmpty { "demo-agents" }, create = { updater }, onGone = {
+            (it as kotlinx.coroutines.CoroutineScope).coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            for (k in kids) { store.busy.remove(k.first); store.helpers.remove(k.first) }
+            store.shells.remove(job)
+            store.sessions.removeAll { s -> s.id == root }
+        })
+        updater.launch {
+            // The PC's own lists do not know these: keep them as they are while the demo is up.
+            while (true) {
+                store.busy["ses_demo_r1"] = "running"; store.busy["ses_demo_r3"] = "running"
+                if (store.sessions.none { it.id == root }) store.sessions.add(0, info(root, "build", "RTX 60 rumours, checked across sources", null, at = now - 300_000))
+                // The PC has no such children, and a conversation's reload drops children it no longer has.
+                for ((i, k) in kids.withIndex()) if (store.helpers[k.first] == null)
+                    store.helpers[k.first] = info(k.first, k.second, k.third, root, outcome = listOf(null, "succeeded", null, "failed")[i], at = now - 260_000 + i * 1000)
+                if (store.shells[job]?.get("status").let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } != "killed")
+                    store.shells[job] = jsonOf("id" to job, "status" to "running", "command" to "while sleep 60; do curl -s https://videocardz.com/feed | grep -i rubin; done",
+                        "metadata" to mapOf("sessionID" to root), "time" to mapOf("started" to now - 250_000))
+                kotlinx.coroutines.delay(400)
+            }
+        }
+        0
+    }
+    LaunchedEffect(Unit) {
+        val id = when (open) { "r1" -> "ses_demo_r1"; "r2" -> "ses_demo_r2"; "r3" -> "ses_demo_r3"; "rv" -> "ses_demo_rv"; else -> root }
+        if (went.value) { nav.back(); return@LaunchedEffect }
+        if (open == "home") return@LaunchedEffect
+        went.value = true
+        nav.go("session", id)
+    }
+}

@@ -97,7 +97,9 @@ class App : Application() {
         if (System.currentTimeMillis() - store.lastActionAt <= 120_000) return false
         // Not read completely: busy for up to ten minutes; after that what is held is stale (the PC cannot be
         // reached) and must not keep the watch connected for ever.
-        val idle = store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty()
+        // A command a conversation left in the background counts while it is young: its end is news the wearer waits
+        // for. A watcher or server that runs for hours does not keep the watch connected (and its battery spent).
+        val idle = store.busy.isEmpty() && store.permissions.isEmpty() && store.forms.isEmpty() && !store.youngJobRunning()
         // A session that was producing output a moment ago may be between steps: give it a minute.
         if (System.currentTimeMillis() - store.lastLiveActivityAt < 60_000) return false
         if (!store.refreshIncomplete) return idle

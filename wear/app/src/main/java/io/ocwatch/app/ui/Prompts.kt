@@ -79,7 +79,7 @@ fun PermissionSheet(req: JsonObject) {
     if (more) {
         Box(Modifier.fillMaxSize().background(T.c.bg)) {
             ListScreen(overlay = { Bezel(attention = true) }) { lc ->
-                item { Heading(title, sub = store.session(req["sessionID"].text)?.title, modifier = morph(lc.spec)) }
+                item { Heading(title, sub = requesterLine(store, req["sessionID"].text), modifier = morph(lc.spec)) }
                 val message = req["message"].text
                 if (message.isNotEmpty()) item { Text(message, style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center, modifier = morph(lc.spec).padding(horizontal = 8.dp)) }
                 if (summary.isNotEmpty()) item { CodeBlock(summary) }

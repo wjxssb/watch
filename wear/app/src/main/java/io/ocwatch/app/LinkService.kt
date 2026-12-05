@@ -30,7 +30,8 @@ class LinkService : Service() {
         override fun run() {
             val app = application as App
             val store = app.store
-            val active = store.busy.size
+            // Conversations at work, not every agent and script inside them (three research agents are one conversation).
+            val active = store.activeConversations()
             val waiting = store.permissions.size + store.forms.size
             // The same test the app uses: also "a prompt was just sent" and "the last refresh was incomplete".
             if (app.quiet()) {
@@ -64,7 +65,7 @@ class LinkService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Notifier.channels(this)
         val store = (application as App).store
-        val n = status(store.busy.size, store.permissions.size + store.forms.size)
+        val n = status(store.activeConversations(), store.permissions.size + store.forms.size)
         try {
             if (Build.VERSION.SDK_INT >= 34) startForeground(STATUS_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(STATUS_ID, n)
         } catch (e: Exception) {

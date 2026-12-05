@@ -364,10 +364,10 @@ fun RequestsScreen() {
         val total = store.permissions.size + store.forms.size
         item { Heading("Waiting for you", sub = if (total == 0) "Nothing waiting on you" else "$total", modifier = morph(ctx.spec)) }
         for (p in store.permissions.toList()) item(key = "p" + p["id"].text) {
-            Item(p["title"].text.ifEmpty { p["action"].text }, sub = p["resources"].arr.joinToString(" ") { it.text }.take(70), icon = Ic.Shield, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", p["sessionID"].text) }
+            Item(p["title"].text.ifEmpty { p["action"].text }, sub = listOfNotNull(requesterLine(store, p["sessionID"].text), p["resources"].arr.joinToString(" ") { it.text }.take(70).ifEmpty { null }).joinToString(" · "), icon = Ic.Shield, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", p["sessionID"].text) }
         }
         for (f in store.forms.toList()) item(key = "f" + f["id"].text) {
-            Item(f["title"].text.ifEmpty { "Questions" }, sub = store.session(f["sessionID"].text)?.title, icon = Ic.Form, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", f["sessionID"].text) }
+            Item(f["title"].text.ifEmpty { "Questions" }, sub = requesterLine(store, f["sessionID"].text), icon = Ic.Form, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", f["sessionID"].text) }
         }
     }
 }
@@ -385,13 +385,22 @@ fun RunningScreen(sessionId: String) {
         }.getOrNull() else null
         shells to live
     }) { (shells, live), reload ->
-        val mine = shells.filter { sessionId.isEmpty() || it.path("metadata", "sessionID").text == sessionId }
+        // A conversation's commands include those of its agents.
+        val mine = shells.filter { sessionId.isEmpty() || store.rootOf(it.path("metadata", "sessionID").text) == store.rootOf(sessionId) }
         val agents = live["agents"].arr.mapNotNull { it.obj }
-        val busySessions = if (sessionId.isEmpty()) store.sessions.filter { store.busy.containsKey(it.id) } else emptyList()
+        // Conversations at work (their agents and background commands are inside them, opened from the row), then
+        // what scripts run for themselves (live checks, probes, scans): apart, never mixed into the conversations.
+        val busySessions = if (sessionId.isEmpty()) store.sessions.filter { store.activeIn(it.id) } else emptyList()
+        val scripts = if (sessionId.isEmpty()) store.busy.keys.mapNotNull { store.session(it) }.filter { it.machine } else emptyList()
         ListScreen { ctx ->
-            item { Heading("Running", sub = if (mine.isEmpty() && agents.isEmpty() && busySessions.isEmpty()) "None now" else null, modifier = morph(ctx.spec)) }
+            item { Heading("Running", sub = if (mine.isEmpty() && agents.isEmpty() && busySessions.isEmpty() && scripts.isEmpty()) "None now" else null, modifier = morph(ctx.spec)) }
             if (busySessions.isNotEmpty()) item { Section("Sessions", morph(ctx.spec)) }
             items(busySessions.size, key = { "s" + busySessions[it].id }) { i -> SessionRow(busySessions[i], morph(ctx.spec)) }
+            if (scripts.isNotEmpty()) item { Section("Scripts", morph(ctx.spec)) }
+            items(scripts.size, key = { "m" + scripts[it].id }) { i ->
+                val m = scripts[i]
+                Item(m.title.ifEmpty { "Script" }, sub = shortPath(m.directory), icon = Ic.Bolt, tint = T.c.muted, modifier = morph(ctx.spec)) { nav.go("session", m.id) }
+            }
             if (mine.isNotEmpty()) item { Section("Terminal commands", morph(ctx.spec)) }
             items(mine.size, key = { "h" + mine[it]["id"].text }) { i ->
                 val sh = mine[i]
@@ -402,8 +411,9 @@ fun RunningScreen(sessionId: String) {
             if (agents.isNotEmpty()) item { Section("Subagents", morph(ctx.spec)) }
             items(agents.size) { i ->
                 val a = agents[i]
-                Item(a["title"].text.ifEmpty { a["agent"].text.ifEmpty { "Subagents" } }, sub = a["status"].text, icon = Ic.Agent, tint = T.c.purple, modifier = morph(ctx.spec)) {
-                    val id = a["sessionID"].text
+                // The kernel names an agent's session "session" (it was read as "sessionID": the tap did nothing).
+                Item(a["title"].text.ifEmpty { a["agent"].text.ifEmpty { "Subagents" } }, sub = listOf(a["kind"].text, a["phase"].text.ifEmpty { a["status"].text }).filter { it.isNotEmpty() }.joinToString(" · "), icon = Ic.Agent, tint = T.c.purple, modifier = morph(ctx.spec)) {
+                    val id = a["session"].text.ifEmpty { a["sessionID"].text }
                     if (id.isNotEmpty()) nav.go("session", id)
                 }
             }
