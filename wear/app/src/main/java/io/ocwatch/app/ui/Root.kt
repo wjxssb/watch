@@ -418,6 +418,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "stats" to { _ -> StatsScreen() },
     "usageDay" to { k -> UsageDayScreen(LocalNav.current.arg<String>(k) ?: "") },
     "prices" to { _ -> PricesScreen() },
+    "usageAgent" to { k -> val nav = LocalNav.current; nav.arg<AgentUsageArgs>(k)?.let { AgentUsageScreen(it) } ?: LaunchedEffect(k) { nav.back() } },
     "price" to { k -> val nav = LocalNav.current; nav.arg<PriceArgs>(k)?.let { PriceScreen(it) } ?: LaunchedEffect(k) { nav.back() } },
     "worktrees" to { _ -> WorktreesScreen() },
     "worktree" to { k -> val nav = LocalNav.current; nav.arg<Tree>(k)?.let { WorktreeScreen(it) } ?: LaunchedEffect(k) { nav.back() } },
