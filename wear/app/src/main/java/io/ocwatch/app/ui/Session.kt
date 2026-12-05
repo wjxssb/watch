@@ -302,8 +302,11 @@ fun SessionScreen(sessionId: String) {
     }
     // Background commands named by the conversation whose PC record this watch has not read (ended ones are not
     // in the running list): read each once, so none shows as working only because it is unknown.
-    val unknownJobs = wins.filterIsInstance<Win.Job>().map { it.shellId }.filter { !store.shells.containsKey(it) }
-    LaunchedEffect(unknownJobs) { for (id in unknownJobs) store.learnJob(id, store.session(root)?.directory?.ifEmpty { null }) }
+    val unknownJobs = wins.filterIsInstance<Win.Job>().filter { !store.shells.containsKey(it.shellId) }
+    LaunchedEffect(unknownJobs.map { it.shellId }) {
+        // Each read where it lives: the folder of the session that started it.
+        for (j in unknownJobs) store.learnJob(j.shellId, store.session(j.sessionId)?.directory?.ifEmpty { null } ?: store.session(root)?.directory?.ifEmpty { null })
+    }
     val index = { w: Win -> wins.indexOfFirst { it.key == w.key }.let { if (it < 0) wins.size else it } }
     val open: (String) -> Unit = { key -> switcher = false; shownKey = key }
     val atMain = shown.key == root

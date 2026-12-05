@@ -254,6 +254,15 @@ class Store(val api: Api, val link: Link) {
     fun workersIn(rootId: String): Int =
         busy.keys.count { it != rootId && rootOf(it) == rootId } + jobsOf(rootId).count { jobRunning(it) }
 
+    /** A background command of a conversation, started within the last half hour, still running. */
+    fun youngJobRunning(now: Long = System.currentTimeMillis()): Boolean = shells.values.any {
+        jobRunning(it) && it.path("metadata", "sessionID").text.isNotEmpty() && now - it.path("time", "started").long < 30 * 60_000L
+    }
+
+    /** The folder (OpenCode location) a command lives in: its session's; [fallback] while that is not known. */
+    fun jobDir(info: JsonObject?, fallback: String?): String? =
+        info?.path("metadata", "sessionID")?.text?.let { session(it)?.directory?.ifEmpty { null } } ?: fallback
+
     /** Conversations at work (not helpers, not scripts' own sessions): what "n running" counts. */
     fun activeConversations(): Int = sessions.count { activeIn(it.id) }
 
@@ -305,7 +314,9 @@ class Store(val api: Api, val link: Link) {
         for (info in jobsOf(rootId)) {
             val id = info["id"].text
             if (id in now || !jobRunning(info)) continue
-            val read = runCatching { api.data("/api/shell/$id", api.loc(dir)).obj }
+            // Read where it lives: a helper's command may be in another folder than its conversation's.
+            val where = jobDir(info, dir)
+            val read = runCatching { api.data("/api/shell/$id", api.loc(where)).obj }
             read.getOrNull()?.let { putShell(it) } ?: if ((read.exceptionOrNull() as? io.ocwatch.app.net.ApiException)?.status == 404) shells[id] = JsonObject(info + ("status" to kotlinx.serialization.json.JsonPrimitive("gone"))) else Unit
         }
     }
@@ -622,7 +633,12 @@ class Store(val api: Api, val link: Link) {
         for (dir in dirs) {
             // Commands already running there (an idle conversation can have one in the background): the home page
             // shows that conversation at work without it being opened first.
-            runCatching { api.data("/api/shell", api.loc(dir)).arr.mapNotNull { it.obj } }.getOrNull()?.forEach { putShell(it) }
+            runCatching { api.data("/api/shell", api.loc(dir)).arr.mapNotNull { it.obj } }.getOrNull()?.forEach {
+                putShell(it)
+                // Its conversation may be older than the pages read: learn it (and its owners) so the work shows.
+                val sid = it.path("metadata", "sessionID").text
+                if (sid.isNotEmpty()) { if (session(sid) == null) learn(sid) else learnOwners(sid) }
+            }
             val p = runCatching { list("/api/permission/request", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
             val f = runCatching { list("/api/form", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
             if (p != null && f != null) { perms.addAll(p); fms.addAll(f); dir?.let { readDirs.add(it) } }

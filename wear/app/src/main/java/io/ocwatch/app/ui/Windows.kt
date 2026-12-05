@@ -595,8 +595,10 @@ internal fun MainBackdrop(store: Store, rootId: String) {
  * following while it runs. Stop while it runs; the main window otherwise.
  */
 @Composable
-internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, dir: String?, onMain: () -> Unit) {
+internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: String?, onMain: () -> Unit) {
     val info = store.shells[w.shellId]
+    // Its own folder (a helper's command can be in another one than the conversation's).
+    val dir = store.session(w.sessionId)?.directory?.ifEmpty { null } ?: store.jobDir(info, rootDir)
     LaunchedEffect(w.shellId) { store.learnJob(w.shellId, dir) }
     val state = jobState(info)
     var output by remember(w.shellId) { mutableStateOf("") }
