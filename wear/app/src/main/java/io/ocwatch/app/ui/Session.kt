@@ -7,6 +7,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import androidx.wear.compose.foundation.hierarchicalFocusGroup
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.DisposableEffect
 import android.graphics.BitmapFactory
@@ -270,38 +272,51 @@ object SessionViews {
 }
 
 /**
- * One conversation, with its windows (see Windows.kt): the main conversation, the agents it sent out, the commands it
- * left in the background. [sessionId] may be any of them (a notification about an agent opens the agent's window);
- * the window shown is switched in place, and swiping back in a helper's window returns to the main one.
+ * One conversation. Its windows (see Windows.kt: the agents it sent out, the commands it left in the background) open
+ * as a page of their own on top of it ("window"): swiping back is the app's ordinary page swipe (the user,
+ * 2026-12-04: a window swiped out by a swipe layer of its own flashed once more after it left; the ordinary way back
+ * never did). Opened with an agent's id (a notification, a link), it puts the conversation in place first and that
+ * agent's window over it.
  */
 @Composable
 fun SessionScreen(sessionId: String) {
-    val app = LocalApp.current
-    val store = app.store
-    val root = store.rootOf(sessionId)
+    val store = LocalApp.current.store
+    val nav = LocalNav.current
     LaunchedEffect(sessionId) {
-        // Opened by id before it was read (a notification, a link): learn whose it is, then its windows.
+        // Opened by id before it was read (a notification, a link): learn whose it is.
         if (store.session(sessionId) == null) store.learn(sessionId)
     }
+    val root = store.rootOf(sessionId)
+    if (root != sessionId) {
+        LaunchedEffect(root) { nav.replace("session", root); nav.go("window", windowArg(root, sessionId)) }
+        Box(Modifier.fillMaxSize().background(T.c.bg))
+        return
+    }
+    ConversationPage(root, root)
+}
+
+/** A window of a conversation, on its own page: `arg` = "<conversation>|<window key>". */
+@Composable
+fun WindowScreen(arg: String) {
+    val (root, key) = splitWindowArg(arg)
+    ConversationPage(root, key)
+}
+
+internal fun windowArg(root: String, key: String) = "$root|$key"
+internal fun splitWindowArg(arg: String): Pair<String, String> = arg.substringBefore('|') to arg.substringAfter('|', arg.substringBefore('|'))
+
+/** The windows of conversation [root], kept current, with what they need read in. */
+@Composable
+internal fun rememberWindows(root: String): List<Win> {
+    val store = LocalApp.current.store
     LaunchedEffect(root) {
         store.loadHelpers(root)
         store.loadJobs(root, store.session(root)?.directory?.ifEmpty { null })
     }
-    // Held first, so the windows below see the conversation's own calls (its background commands) as they load.
+    // Held first, so the windows see the conversation's own calls (its background commands) as they load.
     val rootTranscript = remember(root) { store.transcript(root) }
-    if (root != sessionId) LaunchedEffect(root) { store.loadTranscript(rootTranscript) }
-    var shownKey by rememberSaveable(sessionId) { mutableStateOf(sessionId) }
-    var switcher by rememberSaveable(sessionId) { mutableStateOf(false) }
+    LaunchedEffect(root) { store.loadTranscript(rootTranscript) }
     val wins by remember(root) { derivedStateOf { windowsOf(store, root) } }
-    // A window not (or no longer) known is shown as what it is: an agent's session id stays its window.
-    // A command that ended and is no longer listed stays on screen while it is being read (from its PC record).
-    val shown = wins.firstOrNull { it.key == shownKey } ?: when {
-        shownKey == root -> wins.first()
-        shownKey.startsWith(Win.JOB) -> store.shells[shownKey.removePrefix(Win.JOB)]?.let { info ->
-            Win.Job(info["id"].text, info.path("metadata", "sessionID").text, info["command"].text, "", info.path("time", "started").long)
-        } ?: wins.first()
-        else -> Win.Agent(shownKey)
-    }
     // Background commands named by the conversation whose PC record this watch has not read (ended ones are not
     // in the running list): read each once, so none shows as working only because it is unknown.
     val unknownJobs = wins.filterIsInstance<Win.Job>().filter { !store.shells.containsKey(it.shellId) }
@@ -316,73 +331,66 @@ fun SessionScreen(sessionId: String) {
     // Agents the conversation names whose session this watch has not read: read each, for its state and title.
     val unknownAgents = wins.filterIsInstance<Win.Agent>().map { it.id }.filter { store.session(it) == null }
     LaunchedEffect(unknownAgents) { unknownAgents.take(12).forEach { store.learn(it) } }
-    val index = { w: Win -> wins.indexOfFirst { it.key == w.key }.let { if (it < 0) wins.size else it } }
-    val open: (String) -> Unit = { key -> switcher = false; shownKey = key }
-    val atMain = shown.key == root
-    // A window asked for from the menu, once this conversation is on screen again.
-    val asked = WindowRequest.pending
-    LaunchedEffect(asked, root) {
-        if (asked != null && asked.first == root) {
-            WindowRequest.pending = null
-            if (asked.second == null) switcher = true else shownKey = asked.second!!
+    return wins
+}
+
+/** Window [key] of [root] as it is now; one no longer listed is still what it was (an ended command from its record). */
+internal fun resolveWindow(store: io.ocwatch.app.data.Store, wins: List<Win>, root: String, key: String): Win =
+    wins.firstOrNull { it.key == key } ?: when {
+        key == root -> wins.first()
+        key.startsWith(Win.JOB) -> store.shells[key.removePrefix(Win.JOB)]?.let { info ->
+            Win.Job(info["id"].text, info.path("metadata", "sessionID").text, info["command"].text, "", info.path("time", "started").long)
+        } ?: Win.Job(key.removePrefix(Win.JOB), root, "", "", 0L)
+        else -> Win.Agent(key)
+    }
+
+/**
+ * One page of a conversation: the conversation itself ([key] == [root]), or a window page (an agent or a command;
+ * another window is switched to in place there, never by replacing the page, which drew black frames between).
+ * The switcher is a sheet over the page, closed by back or by swiping it away.
+ */
+@Composable
+private fun ConversationPage(root: String, key: String) {
+    val app = LocalApp.current
+    val store = app.store
+    val nav = LocalNav.current
+    val wins = rememberWindows(root)
+    val atMain = key == root
+    var shownKey by rememberSaveable(key) { mutableStateOf(key) }
+    val shown = resolveWindow(store, wins, root, shownKey)
+    var switcher by rememberSaveable(key) { mutableStateOf(false) }
+    // From the conversation a window opens as a page on top; on a window page another one takes its place in it;
+    // the conversation from a window page is the ordinary back.
+    val open: (String) -> Unit = { k ->
+        switcher = false
+        when {
+            k == shownKey -> Unit
+            k == root -> nav.back()
+            atMain -> nav.go("window", windowArg(root, k))
+            else -> shownKey = k
         }
     }
-    BackHandler(enabled = !atMain && !switcher) { shownKey = root }
+    // A window (or the switcher) asked for from the menu, once this conversation is on screen again.
+    if (atMain) {
+        val asked = WindowRequest.pending
+        LaunchedEffect(asked, root) {
+            if (asked != null && asked.first == root) {
+                WindowRequest.pending = null
+                if (asked.second == null) switcher = true else open(asked.second!!)
+            }
+        }
+    }
+    BackHandler(enabled = switcher) { switcher = false }
     val dir = store.session(root)?.directory?.ifEmpty { null }
     val rootTitle = store.session(root)?.title?.ifEmpty { "New session" } ?: "Conversation"
     androidx.compose.runtime.CompositionLocalProvider(LocalOpenWindow provides open) {
         Box(Modifier.fillMaxSize().background(T.c.bg)) {
-            // The main conversation is always there, underneath, never rebuilt: an agent's or a script's window
-            // slides in over it and away again, so going back uncovers it exactly as it was (the user, 2026-12-04:
-            // coming back from a research agent flashed and stuck; the main window had been made anew each time).
-            // Only the window on top takes the bezel.
-            Box(Modifier.fillMaxSize().hierarchicalFocusGroup(active = atMain && !switcher)) {
-                ConversationBody(root, root, wins.first(), rootTitle, pill = wins.size > 1) { }
-            }
-            var swiped by remember { mutableStateOf(false) }
-            val over: Win? = if (atMain) null else shown
-            LaunchedEffect(over?.key) { if (over != null) swiped = false }
-            androidx.compose.animation.AnimatedContent(
-                over, label = "window", contentKey = { it?.key }, modifier = Modifier.fillMaxSize(),
-                transitionSpec = {
-                    val none = androidx.compose.animation.EnterTransition.None.togetherWith(androidx.compose.animation.ExitTransition.None)
-                    val from = initialState
-                    val to = targetState
-                    when {
-                        // Swiped away by hand: it already left; the main one is simply there.
-                        to == null && swiped -> none
-                        // Opening one: it comes in from the right over the conversation, which stays still.
-                        from == null -> (androidx.compose.animation.slideInHorizontally(tween(280, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { it } +
-                            androidx.compose.animation.fadeIn(tween(160))).togetherWith(androidx.compose.animation.ExitTransition.None)
-                        // Closing one (back, Main): it goes out to the right, uncovering the conversation.
-                        to == null -> androidx.compose.animation.EnterTransition.None.togetherWith(
-                            androidx.compose.animation.slideOutHorizontally(tween(240, easing = androidx.compose.animation.core.FastOutLinearInEasing)) { it } +
-                                androidx.compose.animation.fadeOut(tween(200, delayMillis = 60)))
-                        // One helper to another (the switcher): a short slide the way the list goes.
-                        else -> {
-                            val forward = index(to) >= index(from)
-                            (androidx.compose.animation.slideInHorizontally(tween(260)) { if (forward) it / 4 else -it / 4 } + androidx.compose.animation.fadeIn(tween(200)))
-                                .togetherWith(androidx.compose.animation.fadeOut(tween(140)))
-                        }
-                    }.apply { targetContentZIndex = if (to == null) -1f else 1f }
-                },
-            ) { w ->
-                if (w == null) return@AnimatedContent
-                // Swiped like a page: under it is the conversation itself (nothing of its own behind it).
-                val swipe = androidx.wear.compose.foundation.rememberSwipeToDismissBoxState()
-                androidx.wear.compose.foundation.BasicSwipeToDismissBox(
-                    onDismissed = { swiped = true; shownKey = root },
-                    state = swipe, backgroundKey = "under", contentKey = w.key,
-                ) { isBackground ->
-                    if (!isBackground) Box(
-                        Modifier.fillMaxSize().background(T.c.bg).hierarchicalFocusGroup(active = !switcher)
-                            // Every touch on it is its own: nothing reaches the conversation underneath.
-                            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final) } },
-                    ) {
-                        when (w) {
-                            is Win.Job -> JobWindow(store, w, rootTitle, dir) { shownKey = root }
-                            else -> ConversationBody(w.key, root, w, rootTitle, pill = wins.size > 1) { shownKey = root }
-                        }
+            Box(Modifier.fillMaxSize().hierarchicalFocusGroup(active = !switcher)) {
+                if (atMain) ConversationBody(root, root, shown, rootTitle, pill = wins.size > 1) { }
+                else androidx.compose.animation.Crossfade(shown, label = "window", animationSpec = tween(220)) { w ->
+                    when (w) {
+                        is Win.Job -> JobWindow(store, w, rootTitle, dir) { nav.back() }
+                        else -> ConversationBody(w.key, root, w, rootTitle, pill = wins.size > 1) { nav.back() }
                     }
                 }
             }
@@ -395,9 +403,13 @@ fun SessionScreen(sessionId: String) {
             }
             androidx.compose.animation.AnimatedVisibility(
                 switcher,
-                enter = androidx.compose.animation.fadeIn(tween(180)) + androidx.compose.animation.scaleIn(tween(220), initialScale = 0.92f),
-                exit = androidx.compose.animation.fadeOut(tween(140)) + androidx.compose.animation.scaleOut(tween(160), targetScale = 0.94f),
-            ) { Box(Modifier.hierarchicalFocusGroup(active = true)) { WindowSwitcher(store, wins, shown, onPick = { open(it.key) }, onClose = { switcher = false }) } }
+                enter = androidx.compose.animation.fadeIn(tween(160)) + androidx.compose.animation.scaleIn(tween(200), initialScale = 0.94f),
+                exit = androidx.compose.animation.fadeOut(tween(120)),
+            ) {
+                SwipeAway(onGone = { switcher = false }) {
+                    Box(Modifier.hierarchicalFocusGroup(active = true)) { WindowSwitcher(store, wins, shown, onPick = { open(it.key) }) }
+                }
+            }
             // A request from any window of the conversation comes up over whichever window is shown (a script's
             // too): it holds an agent up, and the wearer should not have to find its window first. The shown
             // window's own request first.
@@ -407,6 +419,47 @@ fun SessionScreen(sessionId: String) {
             else if (form != null) FormSheet(form)
         }
     }
+}
+
+/**
+ * A sheet that a swipe to the right takes away: it follows the finger and, let go past a third of the dial (or
+ * flung), slides out and is gone; otherwise it springs back. Every touch on it is its own (nothing reaches the page
+ * under it, and the page's own swipe-back does not start). Its own and simple, so it never snaps back for a frame
+ * after leaving, as the platform's swipe box did.
+ */
+@Composable
+private fun SwipeAway(onGone: () -> Unit, content: @Composable () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val offset = remember { androidx.compose.animation.core.Animatable(0f) }
+    var width by remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    Box(
+        Modifier.fillMaxSize()
+            .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
+            .graphicsLayer { translationX = offset.value; alpha = 1f - (offset.value / width).coerceIn(0f, 1f) * 0.5f }
+            .background(T.c.bg)
+            .pointerInput(Unit) {
+                val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { change, dx ->
+                        change.consume()
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        scope.launch { offset.snapTo((offset.value + dx).coerceAtLeast(0f)) }
+                    },
+                    onDragCancel = { scope.launch { offset.animateTo(0f) } },
+                    onDragEnd = {
+                        val v = tracker.calculateVelocity().x
+                        tracker.resetTracking()
+                        scope.launch {
+                            if (offset.value > width / 3 || v > 1200f) {
+                                offset.animateTo(width, tween(160))
+                                onGone()
+                            } else offset.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 500f))
+                        }
+                    },
+                )
+            }
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final) } },
+    ) { content() }
 }
 
 @Composable
