@@ -256,7 +256,18 @@ class Store(val api: Api, val link: Link) {
     /** Reads a session not known yet (a helper seen working before its conversation was opened), once at a time. */
     fun learn(id: String) {
         if (id.isEmpty() || session(id) != null || !learning.add(id)) return
-        scope.launch { try { refreshSession(id) } finally { learning.remove(id) } }
+        scope.launch {
+            try { refreshSession(id) } finally { learning.remove(id) }
+            // A helper's conversation may be older than the pages read: learn it too (up its owners), or the work
+            // would be in no conversation on the home page.
+            learnOwners(id)
+        }
+    }
+
+    /** Reads the owners above [id] that are not known yet, up to its conversation. */
+    fun learnOwners(id: String) {
+        val top = rootOf(id)
+        session(top)?.ownerId?.takeIf { it.isNotEmpty() && session(it) == null }?.let { learn(it) }
     }
 
     /** Reads the helpers of conversation [rootId]: its children (and theirs), and inline reviewer workers that name it. */
@@ -264,6 +275,11 @@ class Store(val api: Api, val link: Link) {
         suspend fun children(of: String, depth: Int) {
             val list = runCatching { api.get("/api/session", mapOf("parentID" to of, "limit" to "50"))["data"].arr.mapNotNull { it.obj } }.getOrNull() ?: return
             for (j in list) place(j)
+            // A complete list: children kept here that the PC no longer has were deleted while the watch was away.
+            if (list.size < 50) {
+                val now = list.map { it["id"].text }.toSet()
+                helpers.values.filter { it.parentId == of && it.id !in now }.forEach { helpers.remove(it.id) }
+            }
             if (depth < 2) for (j in list) if (busy.containsKey(j["id"].text) || helpers.values.any { it.ownerId == j["id"].text }) children(j["id"].text, depth + 1)
         }
         children(rootId, 0)
@@ -544,6 +560,7 @@ class Store(val api: Api, val link: Link) {
             active.forEach { (id, v) -> busy[id] = v["type"].text.ifEmpty { v["status"].text.ifEmpty { "busy" } } }
             // A working session not known yet may be a helper: learn whose it is, so it shows inside its conversation.
             busy.keys.filter { session(it) == null }.take(12).forEach { learn(it) }
+            busy.keys.filter { session(it) != null }.forEach { learnOwners(it) }
             // A command seen running before the link dropped may have ended unseen: read again how each stands, or a
             // conversation would look at work on the home page for good.
             recheckJobs()
@@ -931,6 +948,7 @@ class Store(val api: Api, val link: Link) {
             }
             type == "session.deleted" -> {
                 sessions.removeAll { it.id == sid }
+                helpers.remove(sid)
                 offList.remove(sid)
                 transcripts.remove(sid)
             }

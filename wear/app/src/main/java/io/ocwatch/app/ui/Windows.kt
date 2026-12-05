@@ -139,6 +139,15 @@ internal fun windowsOf(store: Store, rootId: String): List<Win> {
         val input = p.input.obj
         jobs[id] = Win.Job(id, t.sessionId, input["command"].text, input["description"].text, p.started.takeIf { it > 0 } ?: m.created)
     }
+    // A command that reported back (ended, or went quiet) is a window even when the call that started it is in a part
+    // of the conversation this watch has not read.
+    for (t in held) for (m in t.items) {
+        if (m.type != "synthetic" && m.type != "system") continue
+        val key = returnedWindow(m) ?: continue
+        if (!key.startsWith(Win.JOB)) continue
+        val id = key.removePrefix(Win.JOB)
+        if (id !in jobs) jobs[id] = Win.Job(id, t.sessionId, m.json["description"].text, "", m.created)
+    }
     // A command the PC says is still running for a session that is not waiting on it is in the background too, even
     // when the call that started it is in a part of the conversation this watch has not read.
     for (info in store.jobsOf(rootId)) {
@@ -593,10 +602,31 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, dir: String?
     var output by remember(w.shellId) { mutableStateOf("") }
     var failed by remember(w.shellId) { mutableStateOf(false) }
     LaunchedEffect(w.shellId, state == WinState.Working) {
+        // The output is paged by byte cursor from the start: read from near its end, then follow what is added
+        // (jumping to the end again when it outruns the reading).
+        var cursor = -1L
+        var text = ""
         while (true) {
-            val r = runCatching { store.api.data("/api/shell/${w.shellId}/output", store.api.loc(dir) + mapOf("limit" to "16000"))["output"].text }
-            r.getOrNull()?.let { output = it; failed = false } ?: run { failed = output.isEmpty() }
-            if (state != WinState.Working) break
+            val ok = runCatching {
+                suspend fun page(from: Long, limit: Long) = store.api.data("/api/shell/${w.shellId}/output", store.api.loc(dir) + mapOf("cursor" to from.toString(), "limit" to limit.toString())).obj
+                if (cursor < 0) {
+                    val size = page(0, 1)["size"].long
+                    cursor = (size - TAIL_BYTES).coerceAtLeast(0)
+                    text = ""
+                }
+                val r = page(cursor, TAIL_BYTES)
+                text = (text + r["output"].text).takeLast(TAIL_BYTES.toInt())
+                cursor = r["cursor"].long
+                val size = r["size"].long
+                if (size - cursor > TAIL_BYTES) cursor = -1
+                output = text
+                failed = false
+                cursor in 0..size && cursor >= size
+            }
+            if (ok.isFailure) failed = output.isEmpty()
+            // Ended and read to its end: nothing more will come.
+            if (state != WinState.Working && ok.getOrNull() == true) break
+            if (state != WinState.Working && ok.isFailure) break
             delay(1500)
         }
     }
@@ -659,6 +689,9 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, dir: String?
         }
     }
 }
+
+/** How much of a background command's output its window keeps (its end). */
+private const val TAIL_BYTES = 16_000L
 
 /** A call that is a window of the conversation: a subagent (once it has a session, or while it starts) or a background command. */
 fun isHelperPart(p: Part): Boolean =

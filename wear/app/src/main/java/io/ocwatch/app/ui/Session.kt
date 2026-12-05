@@ -292,7 +292,14 @@ fun SessionScreen(sessionId: String) {
     var switcher by rememberSaveable(sessionId) { mutableStateOf(false) }
     val wins by remember(root) { derivedStateOf { windowsOf(store, root) } }
     // A window not (or no longer) known is shown as what it is: an agent's session id stays its window.
-    val shown = wins.firstOrNull { it.key == shownKey } ?: if (shownKey.startsWith(Win.JOB) || shownKey == root) wins.first() else Win.Agent(shownKey)
+    // A command that ended and is no longer listed stays on screen while it is being read (from its PC record).
+    val shown = wins.firstOrNull { it.key == shownKey } ?: when {
+        shownKey == root -> wins.first()
+        shownKey.startsWith(Win.JOB) -> store.shells[shownKey.removePrefix(Win.JOB)]?.let { info ->
+            Win.Job(info["id"].text, info.path("metadata", "sessionID").text, info["command"].text, "", info.path("time", "started").long)
+        } ?: wins.first()
+        else -> Win.Agent(shownKey)
+    }
     val index = { w: Win -> wins.indexOfFirst { it.key == w.key }.let { if (it < 0) wins.size else it } }
     val open: (String) -> Unit = { key -> switcher = false; shownKey = key }
     val atMain = shown.key == root
@@ -380,8 +387,9 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
     var verbose by remember { mutableStateOf(view.verbose) }
     val expanded = view.expanded
 
-    // Quotes and "ask" go to the conversation, never to one of its agents.
-    LaunchedEffect(sessionId) { store.lastSessionId = root; store.loadTranscript(t) }
+    // Quotes and "ask" go to the conversation, never to one of its agents (again once the conversation is known).
+    LaunchedEffect(root) { store.lastSessionId = root }
+    LaunchedEffect(sessionId) { store.loadTranscript(t) }
 
     // A plain set, not state: it only remembers, it never makes the rows be worked out again. Kept with the
     // reading position, so a thought opened on its own page and finished there is still a row on coming back.
