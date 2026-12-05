@@ -206,10 +206,10 @@ internal fun TokenKinds(tokens: JsonObject?, models: List<JsonObject>, modifier:
                 }
                 Spacer(Modifier.width(7.dp))
                 Text(k.name, style = T.t.tiny, color = T.c.muted, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Text(compactNumber(v), style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = if (v > 0) T.c.text else T.c.faint, maxLines = 1)
-                if (cost != null) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(money(cost), style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = if (cost > 0) T.c.accent else T.c.faint, maxLines = 1, textAlign = TextAlign.End, modifier = Modifier.width(40.dp))
+                // The amount, and under it (once a price is set) what it costs: the name keeps the whole width.
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(compactNumber(v), style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = if (v > 0) T.c.text else T.c.faint, maxLines = 1)
+                    if (cost != null && cost > 0) Text(money(cost), style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent, maxLines = 1)
                 }
             }
         }
