@@ -955,8 +955,8 @@ fun WorkbenchScreen(sessionId: String?) {
             val rest = entries.drop(WB_AT_A_GLANCE)
             FoldRow(
                 open = showAll, count = rest.size,
-                icons = rest.take(4).map { (k, j) -> if (k == "win") appIcons[j["app"].text] else null },
-                names = rest.take(3).map { (k, j) -> if (k == "win") j["appName"].text.ifEmpty { j["title"].text } else cardName(j) },
+                icons = rest.take(4).map { (k, j) -> if (k == "win" && j["opencode"] == null) appIcons[j["app"].text] else null },
+                names = rest.take(3).map { (k, j) -> if (k == "win") j["opencode"].obj?.get("session")?.text?.ifEmpty { null } ?: j["appName"].text.ifEmpty { j["title"].text } else cardName(j) },
                 modifier = morph(ctx.spec),
             ) { showAll = !showAll }
         }
