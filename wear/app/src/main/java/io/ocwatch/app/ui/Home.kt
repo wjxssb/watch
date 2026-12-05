@@ -41,11 +41,15 @@ fun Home() {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
 
-    val attention = store.sessions.filter { store.pendingFor(it.id) > 0 }
-    val orphanRequests = (store.permissions + store.forms).map { it["sessionID"].text }.distinct().filter { id -> store.sessions.none { it.id == id } }
-    val running = store.sessions.filter { store.busy.containsKey(it.id) && store.pendingFor(it.id) == 0 }
+    // Conversations only: the agents, reviewers and background commands of one are windows inside it (a request or
+    // work in any of them marks the conversation), and sessions scripts run for themselves are not listed at all.
+    val attention = store.sessions.filter { store.pendingIn(it.id) > 0 }
+    val orphanRequests = (store.permissions + store.forms).map { it["sessionID"].text }.distinct()
+        .filter { id -> store.rootOf(id).let { r -> store.sessions.none { it.id == r } } }
+        .distinctBy { store.rootOf(it) }
+    val running = store.sessions.filter { store.activeIn(it.id) && store.pendingIn(it.id) == 0 }
     // Newest first by when each last changed (the list keeps its own order when one is updated in place).
-    val rest = store.sessions.filter { it.parentId.isEmpty() && it !in attention && it !in running }.sortedByDescending { it.updated }
+    val rest = store.sessions.filter { it !in attention && it !in running }.sortedByDescending { it.updated }
     val earlier = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
 
     ListScreen(
@@ -72,7 +76,8 @@ fun Home() {
         // own mark says which, so no headings.
         items(attention.size, key = { "a" + attention[it].id }) { i -> SessionRow(attention[i], morph(ctx.spec)) }
         items(orphanRequests.size, key = { "o" + orphanRequests[it] }) { i ->
-            Item("Waiting for you", icon = Ic.Shield, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", orphanRequests[i]) }
+            val id = orphanRequests[i]
+            Item(store.session(store.rootOf(id))?.title?.ifEmpty { null } ?: "Waiting for you", icon = Ic.Shield, tint = T.c.yellow, modifier = morph(ctx.spec)) { nav.go("session", id) }
         }
         items(running.size, key = { "r" + running[it].id }) { i -> SessionRow(running[i], morph(ctx.spec)) }
         // The three latest; the earlier ones only when the wearer scrolls down and opens them.
@@ -117,8 +122,11 @@ fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
     val store = LocalApp.current.store
     val nav = LocalNav.current
     val ctx = LocalContext.current
-    val pending = store.pendingFor(s.id)
-    val busy = store.busy.containsKey(s.id)
+    val pending = store.pendingIn(s.id)
+    val busy = store.activeIn(s.id)
+    // Helpers at work inside it: agents (their mark) or, when only commands run in the background, a terminal.
+    val agentsWorking = store.busy.keys.any { it != s.id && store.rootOf(it) == s.id }
+    val jobsWorking = !agentsWorking && store.workersIn(s.id) > 0
     val title = s.title.trim().ifEmpty { "New session" }
     val project = projectName(s.directory)
     val tint = projectColor(project)
@@ -126,7 +134,8 @@ fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
     val ago = shortAgo(s.updated)
     // Heard as seen: a time ahead of this watch's clock is said as its date, like the row shows it.
     val spokenTime = if (s.updated - System.currentTimeMillis() > 120_000) ago else relativeTime(s.updated)
-    val said = listOf(title, if (pending > 0) "Waiting on you" else if (busy) "Running" else if (s.outcome == "failed") "Failed" else spokenTime, project)
+    val helpers = if (agentsWorking) "agents working" else if (jobsWorking) "running in the background" else ""
+    val said = listOf(title, if (pending > 0) "Waiting on you" else if (busy) "Running" else if (s.outcome == "failed") "Failed" else spokenTime, helpers, project)
         .filter { it.isNotEmpty() }.joinToString(", ")
     Row(
         modifier.fillMaxWidth().heightIn(min = 58.dp).clip(RoundedCornerShape(28.dp)).background(T.c.surface).focusRing(RoundedCornerShape(28.dp))
@@ -134,9 +143,23 @@ fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
             .clickable { Haptics.tick(ctx); nav.go("session", s.id) }.padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(38.dp).clip(CircleShape).background(tint.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
-            if (topic != null) Icon(topic, null, Modifier.size(20.dp), tint = tint)
-            else Text(project.firstOrNull()?.uppercase() ?: "·", style = T.t.body.copy(fontWeight = FontWeight.Bold), color = tint, maxLines = 1)
+        Box(Modifier.size(38.dp)) {
+            Box(Modifier.size(38.dp).clip(CircleShape).background(tint.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
+                if (topic != null) Icon(topic, null, Modifier.size(20.dp), tint = tint)
+                // No project (a conversation in the home folder) and no topic: a speech mark, never a lone dot.
+                else if (project.isEmpty()) Icon(Ic.Chat, null, Modifier.size(18.dp), tint = tint)
+                else Text(project.first().uppercase(), style = T.t.body.copy(fontWeight = FontWeight.Bold), color = tint, maxLines = 1)
+            }
+            // Its helpers at work, as one small mark on the conversation's own: never rows of their own.
+            androidx.compose.animation.AnimatedVisibility(
+                agentsWorking || jobsWorking, Modifier.align(Alignment.BottomEnd),
+                enter = androidx.compose.animation.scaleIn(), exit = androidx.compose.animation.scaleOut(),
+            ) {
+                val c = if (agentsWorking) T.c.purple else T.c.green
+                Box(Modifier.size(16.dp).clip(CircleShape).background(T.c.surface).padding(1.5.dp).clip(CircleShape).background(c.copy(alpha = 0.3f)), contentAlignment = Alignment.Center) {
+                    Icon(if (agentsWorking) Ic.Agent else Ic.Terminal, null, Modifier.size(9.dp), tint = c)
+                }
+            }
         }
         Spacer(Modifier.width(10.dp))
         Text(title, style = T.t.body.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

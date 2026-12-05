@@ -110,7 +110,8 @@ fun SessionMenu(sessionId: String) {
 
         item { Section("See", morph(ctx.spec)) }
         item { Item("File changes", icon = Ic.Diff, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(sessionId = sessionId)) } }
-        item { Item("Sub-sessions", icon = Ic.Branch, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("children", sessionId) } }
+        // The agents and background commands are windows of the conversation: this opens its switcher, in place.
+        item { Item("Windows", sub = "Agents · background", icon = Ic.Stack, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { WindowRequest.ask(store.rootOf(sessionId), null); nav.back() } }
         item { Item("Workbench", sub = "Files · apps · web · terminals", icon = Ic.Windows, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("workbench", sessionId) } }
         item { Toggle("Show the thinking", app.ui.showThinking, morph(ctx.spec), icon = Ic.Thought) { app.ui.showThinking = it; app.ui.save() } }
 
@@ -385,12 +386,17 @@ fun ContextScreen(sessionId: String) {
 @Composable
 fun ChildrenScreen(sessionId: String) {
     val store = LocalApp.current.store
+    val nav = LocalNav.current
     Loaded("children$sessionId", "Sub-sessions", load = {
         store.api.get("/api/session", mapOf("parentID" to sessionId, "limit" to "50"))["data"].arr.mapNotNull { it.obj }.map { io.ocwatch.app.data.SessionInfo(it) }
     }) { list, _ ->
         ListScreen { ctx ->
             item { Heading("Sub-sessions", sub = if (list.isEmpty()) "This session sent out no subagents" else "${list.size}", modifier = morph(ctx.spec)) }
-            items(list.size, key = { list[it].id }) { i -> SessionRow(list[i], morph(ctx.spec)) }
+            // Each opens as a window of this conversation (going back to it), never as a conversation of its own.
+            items(list.size, key = { list[it].id }) { i ->
+                val w = Win.Agent(list[i].id)
+                HelperLine(store, w, grouped = false) { WindowRequest.ask(store.rootOf(sessionId), w.key); nav.back() }
+            }
         }
     }
 }

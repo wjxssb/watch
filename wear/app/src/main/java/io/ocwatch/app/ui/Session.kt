@@ -4,6 +4,8 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.DisposableEffect
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -60,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -111,6 +114,8 @@ private fun rowVersion(r: TRow, open: Boolean, t: Transcript): Any = when (r) {
     is TRow.Say -> r.part.text
     is TRow.Think -> "think"      // one height, live or done: it never opens in place
     is TRow.Tools -> listOf(open, r.parts.map { listOf(it.name, it.status, it.inputText, it.input, it.content, it.error, it.metadata) })
+    is TRow.Helpers -> r.parts.map { listOf(it.status, it.metadata) }
+    is TRow.Returned -> r.msg.json
     is TRow.Files -> r.parts.map { it.input }
     // The card changes when it is answered, which is a message of its own arriving after it.
     is TRow.Card -> listOf(r.part.input, r.part.status, t.items.lastOrNull()?.id, t.items.size)
@@ -125,11 +130,15 @@ sealed class TRow(val key: String) {
     class Block(val msg: Msg, val block: MdBlock, i: Int, n: Int) : TRow("b" + msg.id + i + "-" + n)
     class Think(val msg: Msg, val part: Part, i: Int) : TRow("r" + msg.id + i)
     class Tools(val msg: Msg, val parts: List<Part>, i: Int) : TRow("x" + msg.id + i)
+    /** Agents a step sent out and commands it left running in the background: each is a window of the conversation. */
+    class Helpers(val msg: Msg, val parts: List<Part>, i: Int) : TRow("h" + msg.id + i)
     /** Files the answer itself carries: pictures, films, recordings, documents. */
     class Files(val msg: Msg, val parts: List<Part>, i: Int) : TRow("f" + msg.id + i)
     /** The card the agent leaves at the end of a turn (`next_step`): a recap, a question, its answers. */
     class Card(val msg: Msg, val part: Part) : TRow("c" + msg.id + part.id)
     class Note(val msg: Msg) : TRow("n" + msg.id)
+    /** An agent or a background command reporting back to the conversation (its result is in its window). */
+    class Returned(val msg: Msg, val window: String) : TRow("w" + msg.id)
     class Failure(val msg: Msg) : TRow("e" + msg.id)
 }
 
@@ -181,8 +190,23 @@ internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean, s
                             // unless the call failed, which the card has nothing to say about: a failed one stays
                             // an ordinary tool line, with its error and its details (Codex on #1, round 2).
                             val card = { p: Part -> p.name == NEXT_STEP && p.status != "error" && p.error.isEmpty() }
-                            val rest = group.filterNot(card)
-                            if (rest.isNotEmpty()) rows.add(TRow.Tools(m, rest, start))
+                            // Agents and background commands are windows, not tool lines: they get rows of their own
+                            // (never folded into "n tool calls"), in the order the step made them.
+                            var run = ArrayList<Part>()
+                            var runHelpers = false
+                            var runStart = start
+                            fun flush() {
+                                if (run.isNotEmpty()) rows.add(if (runHelpers) TRow.Helpers(m, run, runStart) else TRow.Tools(m, run, runStart))
+                                run = ArrayList()
+                            }
+                            for ((k, p) in group.withIndex()) {
+                                if (card(p)) continue
+                                val h = isHelperPart(p)
+                                if (run.isNotEmpty() && h != runHelpers) flush()
+                                if (run.isEmpty()) { runHelpers = h; runStart = start + k }
+                                run.add(p)
+                            }
+                            flush()
                             for (p in group) if (card(p)) rows.add(TRow.Card(m, p))
                         }
                     }
@@ -193,7 +217,9 @@ internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean, s
             "idle" -> if (m.json["outcome"].text != "succeeded") rows.add(TRow.Note(m))
             // What OpenCode adds into the model's context ("files changed on disk", a loaded AGENTS.md) is not the
             // conversation: between every pair of tool calls it buried them. The detailed view shows it.
-            "system", "synthetic" -> if (verbose) rows.add(TRow.Note(m))
+            // An agent sent out in the background, or a command left running, reports back the same way: one quiet
+            // line that opens its window (the report itself is for the model; the window has the whole of it).
+            "system", "synthetic" -> returnedWindow(m)?.let { rows.add(TRow.Returned(m, it)) } ?: if (verbose) rows.add(TRow.Note(m)) else Unit
             else -> rows.add(TRow.Note(m))
         }
     }
@@ -241,8 +267,91 @@ object SessionViews {
     }
 }
 
+/**
+ * One conversation, with its windows (see Windows.kt): the main conversation, the agents it sent out, the commands it
+ * left in the background. [sessionId] may be any of them (a notification about an agent opens the agent's window);
+ * the window shown is switched in place, and swiping back in a helper's window returns to the main one.
+ */
 @Composable
 fun SessionScreen(sessionId: String) {
+    val app = LocalApp.current
+    val store = app.store
+    val root = store.rootOf(sessionId)
+    LaunchedEffect(sessionId) {
+        // Opened by id before it was read (a notification, a link): learn whose it is, then its windows.
+        if (store.session(sessionId) == null) store.learn(sessionId)
+    }
+    LaunchedEffect(root) {
+        store.loadHelpers(root)
+        store.loadJobs(root, store.session(root)?.directory?.ifEmpty { null })
+    }
+    // Held first, so the windows below see the conversation's own calls (its background commands) as they load.
+    val rootTranscript = remember(root) { store.transcript(root) }
+    if (root != sessionId) LaunchedEffect(root) { store.loadTranscript(rootTranscript) }
+    var shownKey by rememberSaveable(sessionId) { mutableStateOf(sessionId) }
+    var switcher by rememberSaveable(sessionId) { mutableStateOf(false) }
+    val wins by remember(root) { derivedStateOf { windowsOf(store, root) } }
+    // A window not (or no longer) known is shown as what it is: an agent's session id stays its window.
+    val shown = wins.firstOrNull { it.key == shownKey } ?: if (shownKey.startsWith(Win.JOB) || shownKey == root) wins.first() else Win.Agent(shownKey)
+    val index = { w: Win -> wins.indexOfFirst { it.key == w.key }.let { if (it < 0) wins.size else it } }
+    val open: (String) -> Unit = { key -> switcher = false; shownKey = key }
+    val atMain = shown.key == root
+    // A window asked for from the menu, once this conversation is on screen again.
+    val asked = WindowRequest.pending
+    LaunchedEffect(asked, root) {
+        if (asked != null && asked.first == root) {
+            WindowRequest.pending = null
+            if (asked.second == null) switcher = true else shownKey = asked.second!!
+        }
+    }
+    BackHandler(enabled = !atMain && !switcher) { shownKey = root }
+    val dir = store.session(root)?.directory?.ifEmpty { null }
+    val rootTitle = store.session(root)?.title?.ifEmpty { "New session" } ?: "Conversation"
+    androidx.compose.runtime.CompositionLocalProvider(LocalOpenWindow provides open) {
+        Box(Modifier.fillMaxSize().background(T.c.bg)) {
+            // A helper's window can be swiped away like a page, uncovering the conversation it belongs to.
+            val swipe = androidx.wear.compose.foundation.rememberSwipeToDismissBoxState()
+            androidx.wear.compose.foundation.BasicSwipeToDismissBox(
+                onDismissed = { shownKey = root },
+                state = swipe,
+                backgroundKey = "main:$root",
+                contentKey = shown.key,
+                userSwipeEnabled = !atMain,
+            ) { isBackground ->
+                if (isBackground) MainBackdrop(store, root)
+                else androidx.compose.animation.AnimatedContent(
+                    shown, label = "window", contentKey = { it.key },
+                    transitionSpec = {
+                        val forward = index(targetState) >= index(initialState)
+                        val dx = { full: Int -> if (forward) full / 4 else -full / 4 }
+                        (androidx.compose.animation.slideInHorizontally(tween(260)) { dx(it) } + androidx.compose.animation.fadeIn(tween(220)))
+                            .togetherWith(androidx.compose.animation.slideOutHorizontally(tween(260)) { -dx(it) } + androidx.compose.animation.fadeOut(tween(160)))
+                    },
+                ) { w ->
+                    when (w) {
+                        is Win.Job -> JobWindow(store, w, rootTitle, dir) { shownKey = root }
+                        else -> ConversationBody(w.key, root, w, rootTitle, pill = wins.size > 1) { shownKey = root }
+                    }
+                }
+            }
+            if (wins.size > 1 && !switcher) {
+                // The pill gets a darker band behind it, so the transcript never shows through around it.
+                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(46.dp).background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(0f to T.c.bg, 0.6f to T.c.bg.copy(alpha = 0.85f), 1f to Color.Transparent),
+                ))
+                WindowPill(store, wins, shown) { switcher = true }
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                switcher,
+                enter = androidx.compose.animation.fadeIn(tween(180)) + androidx.compose.animation.scaleIn(tween(220), initialScale = 0.92f),
+                exit = androidx.compose.animation.fadeOut(tween(140)) + androidx.compose.animation.scaleOut(tween(160), targetScale = 0.94f),
+            ) { WindowSwitcher(store, wins, shown, onPick = { open(it.key) }, onClose = { switcher = false }) }
+        }
+    }
+}
+
+@Composable
+private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitle: String, pill: Boolean, onMain: () -> Unit) {
     val app = LocalApp.current
     val store = app.store
     val nav = LocalNav.current
@@ -250,9 +359,13 @@ fun SessionScreen(sessionId: String) {
     val scope = rememberCoroutineScope()
     val t = remember(sessionId) { store.transcript(sessionId) }
     val info = store.session(sessionId)
+    val helper = sessionId != root
     val busy = store.busy.containsKey(sessionId)
-    val permission = store.permissions.firstOrNull { it["sessionID"].text == sessionId }
-    val form = store.forms.firstOrNull { it["sessionID"].text == sessionId }
+    // A request from any window of the conversation comes up in the one on screen: it holds that window's agent up,
+    // and the wearer should not have to find the window first.
+    val permission = store.permissions.firstOrNull { it["sessionID"].text == sessionId } ?: store.permissions.firstOrNull { store.rootOf(it["sessionID"].text) == root }
+    val form = store.forms.firstOrNull { it["sessionID"].text == sessionId } ?: store.forms.firstOrNull { store.rootOf(it["sessionID"].text) == root }
+    val look = if (helper) winLook(store, win) else null
     // The card the agent left at the end of its newest answer, while nothing has answered it yet. It is a row of
     // the conversation like any other, never a sheet over it: a wearer who opens the conversation to read it was
     // pushed into a full-screen question and lost the place they were reading (2026-12-04, the user). Only a
@@ -267,7 +380,8 @@ fun SessionScreen(sessionId: String) {
     var verbose by remember { mutableStateOf(view.verbose) }
     val expanded = view.expanded
 
-    LaunchedEffect(sessionId) { store.lastSessionId = sessionId; store.loadTranscript(t) }
+    // Quotes and "ask" go to the conversation, never to one of its agents.
+    LaunchedEffect(sessionId) { store.lastSessionId = root; store.loadTranscript(t) }
 
     // A plain set, not state: it only remembers, it never makes the rows be worked out again. Kept with the
     // reading position, so a thought opened on its own page and finished there is still a row on coming back.
@@ -345,7 +459,8 @@ fun SessionScreen(sessionId: String) {
         ScreenScaffold(
             scrollState = state,
             // Room below the footer for the floating Reply/Stop capsule.
-            contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = 30.dp, bottom = 46.dp),
+            // More room at the top under the window pill.
+            contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = if (pill) 42.dp else 30.dp, bottom = 46.dp),
             timeText = {},
             scrollIndicator = null,     // the whole rim is the conversation's position instead (RimPosition)
         ) { padding ->
@@ -355,9 +470,10 @@ fun SessionScreen(sessionId: String) {
             ) {
                 item(key = "head") {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(title, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 14.dp))
+                        if (helper) HelperHead(store, win, rootTitle, onMain)
+                        else Text(title, style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 14.dp))
                         val where = shortPath(info?.directory ?: "")
-                        if (where.isNotEmpty() && where != "~") Text(where, style = T.t.tiny, color = T.c.muted, maxLines = 1)
+                        if (!helper && where.isNotEmpty() && where != "~") Text(where, style = T.t.tiny, color = T.c.muted, maxLines = 1)
                         if (t.olderCursor != null) {
                             Spacer(Modifier.height(5.dp))
                             PillButton(if (t.loading) "Loading…" else "Earlier messages", primary = false, icon = Ic.Up) { scope.launch { store.loadOlder(t) } }
@@ -378,22 +494,28 @@ fun SessionScreen(sessionId: String) {
                     // that follows a stream never wobbles.
                     Box(Modifier.animateItem(fadeInSpec = tween(280), placementSpec = null, fadeOutSpec = null).then(morph(spec))) {
                     when (val r = rows[i]) {
-                        is TRow.User -> UserBubble(r.msg) { nav.go("message", MessageArgs(sessionId, r.msg)) }
+                        is TRow.User ->
+                            // In an agent's window its first message is the task it was given, not something the wearer said.
+                            if (helper && look != null && r.msg === t.items.firstOrNull { it.type == "user" }) TaskCard(r.msg.json["text"].text, look.tint) { nav.go("message", MessageArgs(sessionId, r.msg)) }
+                            else UserBubble(r.msg) { nav.go("message", MessageArgs(sessionId, r.msg)) }
                         is TRow.Block -> MarkdownBlock(r.block, Modifier.padding(horizontal = 4.dp))
                         is TRow.Say -> AssistantText(r.part)
                         is TRow.Think -> ThinkRow(r.part) { nav.go("thought", ThoughtArgs(t, r.msg.id, r.msg.parts.indexOf(r.part).coerceAtLeast(0), r.part)) }
                         is TRow.Tools -> ToolGroup(r, expanded.contains(r.key), onToggle = { if (!expanded.remove(r.key)) expanded.add(r.key) }) { p -> nav.go("tool", p) }
+                        is TRow.Helpers -> HelperGroup(r, t.sessionId) { p -> nav.go("tool", p) }
                         is TRow.Files -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (p in r.parts) AttachmentView(remember(p.input) { messageFile(p) }, large = true)
                         }
                         is TRow.Card -> NextStepRow(t, r.msg, r.part)
                         is TRow.Note -> if (r.msg.type == "shell") ShellCard(t, r.msg) { nav.go("note", r.msg) } else NoteRow(r.msg) { nav.go("note", r.msg) }
+                        is TRow.Returned -> ReturnedRow(r)
                         is TRow.Failure -> ErrorCard(r.msg.json.path("error", "message").text.ifEmpty { "The model's request failed" })
                     }
                     }
                 }
                 item(key = "foot") {
-                    SessionFooter(sessionId, t, busy, onMenu = { nav.go("sessionMenu", sessionId) }, onVerbose = { verbose = !verbose }, verbose = verbose)
+                    if (helper) HelperFooter(t, busy, onMain)
+                    else SessionFooter(sessionId, t, busy, onMenu = { nav.go("sessionMenu", sessionId) }, onVerbose = { verbose = !verbose }, verbose = verbose)
                 }
             }
         }
@@ -415,7 +537,12 @@ fun SessionScreen(sessionId: String) {
         // Over both fades: the rim is never dimmed at the top or the bottom of the dial.
         RimPosition(state, keys = rimRows, gap = 7.dp, earlier = t.olderCursor != null)
         // Reply (or Stop while it works) appears when the wearer reaches the end, like the edge button did.
-        FloatingAction(
+        // An agent's window has no Reply: the conversation talks to it. Stop while it works, else back to the main window.
+        if (helper) FloatingAction(
+            if (busy) "Stop" else "Main", if (busy) Ic.Stop else Ic.Back, visible = atEnd() && !sheet,
+            container = if (busy) T.c.red else T.c.surfaceHi, content = if (busy) Color(0xFF2A0B0E) else T.c.text,
+        ) { if (busy) store.act("Stop") { store.interrupt(sessionId) } else onMain() }
+        else FloatingAction(
             if (busy) "Stop" else "Reply", if (busy) Ic.Stop else Ic.Reply, visible = atEnd() && !sheet,
             container = if (busy) T.c.red else T.c.accent, content = if (busy) Color(0xFF2A0B0E) else T.c.onAccent,
         ) { if (busy) store.act("Stop") { store.interrupt(sessionId) } else nav.go("compose", Drafts.forSession(sessionId)) }
@@ -452,6 +579,114 @@ fun SessionScreen(sessionId: String) {
         if (permission != null) PermissionSheet(permission)
         else if (form != null) FormSheet(form)
     }
+    }
+}
+
+/** The window a report from a helper belongs to ("job:<shell>" or an agent's session), or null for other inserts. */
+internal fun returnedWindow(m: Msg): String? {
+    val meta = m.json["metadata"].obj ?: return null
+    return when (meta["source"].text) {
+        "subagent" -> meta["childID"].text.ifEmpty { null }
+        "shell", "shell-watch" -> meta["shellID"].text.ifEmpty { null }?.let { Win.JOB + it }
+        else -> null
+    }
+}
+
+/** A helper reporting back: its mark, what it was, how it ended (or that it went quiet). Tap: its window. */
+@Composable
+private fun ReturnedRow(r: TRow.Returned) {
+    val store = LocalApp.current.store
+    val open = LocalOpenWindow.current
+    val meta = r.msg.json["metadata"].obj
+    val job = r.window.startsWith(Win.JOB)
+    val w: Win = if (job) Win.Job(r.window.removePrefix(Win.JOB), "", r.msg.json["description"].text, "", r.msg.created) else Win.Agent(r.window)
+    val look = winLook(store, w)
+    val stateText = meta["state"].text
+    val (word, color) = when {
+        meta["source"].text == "shell-watch" -> "Quiet" to T.c.muted
+        stateText == "completed" -> "Returned" to T.c.green
+        stateText == "cancelled" -> "Stopped" to T.c.muted
+        stateText == "error" -> "Failed" to T.c.red
+        else -> "Reported" to T.c.muted
+    }
+    val title = if (job) r.msg.json["description"].text.lineSequence().firstOrNull().orEmpty().ifEmpty { "Command" } else winTitle(store, w)
+    val press = rememberPress()
+    val ctx = LocalContext.current
+    Row(
+        Modifier.fillMaxWidth().pressScale(press).clip(RoundedCornerShape(12.dp))
+            .pressClick(press) { Haptics.tick(ctx); open?.invoke(r.window) }.padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(Ic.Reply, null, Modifier.size(11.dp).graphicsLayerFlip(), tint = color)
+        Spacer(Modifier.width(4.dp))
+        WinAvatar(look, WinState.Done, size = 16.dp, badge = false)
+        Spacer(Modifier.width(5.dp))
+        Text("$word · ", style = T.t.tiny.copy(fontWeight = FontWeight.Medium), color = color, maxLines = 1)
+        Text(if (job) title else "${look.kind} · $title", style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+    }
+}
+
+/** The reply arrow turned to point back into the conversation. */
+private fun Modifier.graphicsLayerFlip(): Modifier = this.then(Modifier.graphicsLayer { scaleX = -1f })
+
+/** The end of an agent's window: what it is doing now while it works, and the way back to the main window. */
+@Composable
+private fun HelperFooter(t: Transcript, busy: Boolean, onMain: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        androidx.compose.animation.AnimatedVisibility(
+            busy,
+            enter = androidx.compose.animation.fadeIn(tween(220)) + androidx.compose.animation.expandVertically(tween(220)),
+            exit = androidx.compose.animation.fadeOut(tween(180)) + androidx.compose.animation.shrinkVertically(tween(220)),
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                LiveStatus(t)
+                Spacer(Modifier.height(5.dp))
+            }
+        }
+        // While it works the capsule below is Stop, so the way back is here; once it is done the capsule is the way back.
+        if (busy) RoundAction(Ic.Back, size = 36.dp, description = "Main conversation", onClick = onMain)
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+/** The agents and background commands of one step, as one card: a line each, opening its window. */
+@Composable
+private fun HelperGroup(row: TRow.Helpers, sessionId: String, onTool: (Part) -> Unit) {
+    val store = LocalApp.current.store
+    val open = LocalOpenWindow.current
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).animateContentSize(tween(240))) {
+        for ((i, p) in row.parts.withIndex()) {
+            if (i > 0) Box(Modifier.padding(start = 36.dp).fillMaxWidth().height(1.dp).background(T.c.line.copy(alpha = 0.7f)))
+            val agent = agentSessionId(p)
+            val shell = backgroundShellId(p)
+            val w: Win? = when {
+                agent != null -> Win.Agent(agent)
+                shell != null -> p.input.obj.let { Win.Job(shell, sessionId, it["command"].text, it["description"].text, p.started) }
+                else -> null
+            }
+            if (w != null && open != null) HelperLine(store, w, grouped = true) { open(w.key) }
+            else StartingAgentLine(p) { onTool(p) }
+        }
+    }
+}
+
+/** A subagent call whose agent has not started yet (no session of its own): its task, starting. */
+@Composable
+private fun StartingAgentLine(p: Part, onClick: () -> Unit) {
+    val input = p.input.obj
+    val look = agentLook(input["agent"].text)
+    val failed = p.status == "error"
+    val press = rememberPress(0.98f)
+    Row(
+        Modifier.fillMaxWidth().pressScale(press).pressClick(press, onClick = onClick).padding(start = 6.dp, end = 9.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        WinAvatar(look, if (failed) WinState.Failed else WinState.Working, size = 24.dp)
+        Spacer(Modifier.width(6.dp))
+        Column(Modifier.weight(1f)) {
+            Text(input["description"].text.ifEmpty { look.kind }, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(look.kind + " · " + if (failed) errorLine(p.error).ifEmpty { "Failed" } else "Starting", style = T.t.tiny, color = if (failed) T.c.red else T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
