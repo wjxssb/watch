@@ -77,7 +77,7 @@ case ${1:-} in
     # The user, 2026-11-30: after quitting GTA V or Forza on the watch the cards stayed with the games (Steam and
     # Nexus stay open after their game, and gpu-mode gives the cards back only once both are closed), so the local
     # model never came back. Games and the models are switched on the watch, either way, at any time.
-    GPU=$HOME/.local/bin/gpu-mode
+    GPU=${OCW_GPU_MODE:-$HOME/.local/bin/gpu-mode}
     [ -x "$GPU" ] || { echo "没有 gpu-mode"; exit 3; }
     mkdir -p "$RUN/opencode-watch"
     # One switch at a time, and no launch while it is under way: game-launch.sh takes this lock while it checks and

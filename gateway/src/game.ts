@@ -10,7 +10,8 @@ import { feedCall } from "./docs"
 const HOME = process.env.HOME ?? "/home/" + (process.env.USER ?? "")
 const SUNSHINE_UNIT = "app-dev.lizardbyte.app.Sunshine.service"
 const SUNSHINE_BIN = "/usr/bin/sunshine"
-const GPU_MODE = join(HOME, ".local/bin/gpu-mode")
+// Optional (not part of this repo): hands the NVIDIA cards between local models and games. Absent: gpu "none".
+const GPU_MODE = process.env.OCW_GPU_MODE || join(HOME, ".local/bin/gpu-mode")
 const SUNSHINE_STATE = join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "sunshine/sunshine_state.json")
 // The ports Sunshine uses by default (port = 47989): HTTP 47989, HTTPS 47984, web UI 47990 (this PC only).
 const WATCH_DEVICE = "ocwatch" // the device name the watch's pairing requests carry (NvHTTP.DEVICE_NAME)

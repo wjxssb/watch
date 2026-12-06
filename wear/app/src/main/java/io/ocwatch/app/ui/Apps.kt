@@ -406,11 +406,12 @@ fun AppsScreen(sessionId: String) {
                 // A game that takes the NVIDIA cards starts without asking only when the PC says, right now, that they
                 // are already given to games; otherwise a second tap, which tells the PC (its launch script refuses
                 // without it: the local models never stop unasked). Tied to this screen: leaving cancels it.
+                // A PC without gpu-mode ("none") has no cards to hand over: its games start at once.
                 if (armed == g.appId) {
                     armed = null
                     store.api.post("/watch/game/allow", buildJsonObject { put("app", JsonPrimitive(g.appName)) })
                     startGame(g)
-                } else if (GameHub.gpuNow(app) == "game") startGame(g) else { armed = g.appId; gpuArmed = false }
+                } else if (GameHub.gpuNow(app).let { it == "game" || it == "none" }) startGame(g) else { armed = g.appId; gpuArmed = false }
             }
         }
 
