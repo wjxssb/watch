@@ -675,18 +675,22 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
             enter = androidx.compose.animation.fadeIn(tween(180)) + androidx.compose.animation.scaleIn(tween(220), initialScale = 0.6f),
             exit = androidx.compose.animation.fadeOut(tween(140)) + androidx.compose.animation.scaleOut(tween(160), targetScale = 0.6f),
         ) {
-            Box(
-                Modifier.size(30.dp).pressScale(jumpPress).shadow(6.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
-                    .clip(CircleShape).background(T.c.surfaceHi).border(1.dp, T.c.line, CircleShape)
-                    .pressClick(jumpPress) { Haptics.tick(ctx); follow = true; scope.launch { runCatching { state.animateScrollToItem(rows.size + 1) } } },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Ic.ArrowDown, if (card != null) "A question below" else if (newBelow) "Something new below" else "To the latest", Modifier.size(16.dp), tint = T.c.accent)
+            // The mark sits on the button's rim, outside its round clip: inside it, the circle cut the dot into a
+            // half-moon smudge at the top right (seen on the watch 2026-12-05). A ring of the page's black keeps it apart.
+            Box(Modifier.size(30.dp).pressScale(jumpPress)) {
+                Box(
+                    Modifier.matchParentSize().shadow(6.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                        .clip(CircleShape).background(T.c.surfaceHi).border(1.dp, T.c.line, CircleShape)
+                        .pressClick(jumpPress) { Haptics.tick(ctx); follow = true; scope.launch { runCatching { state.animateScrollToItem(rows.size + 1) } } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Ic.ArrowDown, if (card != null) "A question below" else if (newBelow) "Something new below" else "To the latest", Modifier.size(16.dp), tint = T.c.accent)
+                }
                 androidx.compose.animation.AnimatedVisibility(
-                    newBelow, Modifier.align(Alignment.TopEnd).padding(2.dp),
-                    enter = androidx.compose.animation.scaleIn(androidx.compose.animation.core.spring(dampingRatio = 0.45f, stiffness = 500f)),
+                    newBelow, Modifier.align(Alignment.TopEnd).offset(x = 1.dp, y = (-1).dp),
+                    enter = androidx.compose.animation.scaleIn(androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = 500f)),
                     exit = androidx.compose.animation.scaleOut(),
-                ) { Box(Modifier.size(7.dp).clip(CircleShape).background(T.c.accent)) }
+                ) { Box(Modifier.size(10.dp).background(T.c.bg, CircleShape).padding(1.5.dp).background(T.c.accent, CircleShape)) }
             }
         }
     }
