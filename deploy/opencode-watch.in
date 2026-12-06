@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Installed by OpenCode Watch scripts/install-pc.sh: the gateway's admin command (status, approve, revoke).
+exec "@BUN_ABS@" "@APP_ABS@/gateway/src/cli.ts" "$@"

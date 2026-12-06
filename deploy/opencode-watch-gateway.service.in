@@ -1,0 +1,19 @@
+# Installed by OpenCode Watch scripts/install-pc.sh (re-run it to update; put local changes in a drop-in).
+[Unit]
+Description=OpenCode Watch gateway (watch <-> local OpenCode over Tailscale)
+Documentation=https://github.com/wjxssb/watch
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=@BUN@ @APP@/gateway/src/main.ts
+Restart=on-failure
+RestartSec=3
+# /watch/media hands a recording to ffmpeg, which runs in this unit's own cgroup: 4K scaled to the dial peaks at about
+# 530 MB resident, 1080p at about 210 MB, the gateway itself holds 35-60 MB. One transcode runs at a time, so this
+# bounds the whole unit.
+MemoryMax=1200M
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

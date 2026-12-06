@@ -1,9 +1,11 @@
+# Installed by OpenCode Watch scripts/install-pc.sh (re-run it to update; put local changes in a drop-in).
 [Unit]
 Description=OpenCode Watch: stream sound router (only the opened app's sound to the watch; the PC keeps playing)
+Documentation=https://github.com/wjxssb/watch
 After=pipewire.service wireplumber.service
 
 [Service]
-ExecStart=/usr/bin/python3 -I %h/opencode-watch/scripts/stream-audio.py run
+ExecStart=/usr/bin/python3 -I @APP@/scripts/stream-audio.py run
 Restart=always
 RestartSec=2
 Nice=5

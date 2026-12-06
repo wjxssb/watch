@@ -5,7 +5,10 @@
 set -euo pipefail
 source "$(dirname "$0")/../env.sh"
 here="$(cd "$(dirname "$0")" && pwd)"
-dev="${VAAPI_DEVICE:-/dev/dri/renderD130}"
+# The device Sunshine encodes on (sunshine.conf adapter_name), else the first render node.
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/sunshine/sunshine.conf"
+dev="${VAAPI_DEVICE:-$(sed -n 's/^[[:space:]]*adapter_name[[:space:]]*=[[:space:]]*//p' "$conf" 2>/dev/null | head -1)}"
+[ -n "$dev" ] || dev=$(ls /dev/dri/renderD* 2>/dev/null | head -1)
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 javac -d "$tmp" "$here/../wear/app/src/main/java/com/limelight/binding/video/HevcSpsCrop.java" "$here/HevcCropCheck.java"
 fail=0

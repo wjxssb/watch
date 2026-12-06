@@ -1,0 +1,16 @@
+# Sunshine for OpenCode Watch (written by scripts/install-pc.sh; yours to edit, it is not overwritten later).
+sunshine_name = @HOSTNAME@
+# The web UI answers on this PC only: the watch pairs through the OpenCode Watch gateway, never through it.
+origin_web_ui_allowed = pc
+# Never ask the router to open ports: the watch reaches Sunshine through its own Tailscale node.
+upnp = off
+min_log_level = info
+# Sound: only what is streamed reaches the watch and the PC keeps playing as it was. Sunshine records this sink only;
+# scripts/stream-audio.py (opencode-watch-stream-audio.service) keeps it there and routes the opened app into it.
+audio_sink = opencode-watch-stream
+# Capture and encoder are left to Sunshine. On a PC whose desktop runs on an AMD or Intel GPU, KMS capture with VAAPI
+# encodes on that GPU without copying frames through the CPU (measured: 2.5 ms a frame, 5 % of one core), and other
+# GPUs stay free for games or local models. Pick the render node of the GPU that drives the desktop:
+# capture = kms
+# encoder = vaapi
+# adapter_name = /dev/dri/renderD128
