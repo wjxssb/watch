@@ -96,7 +96,7 @@ scripts/install-pc.sh             # 安装或更新
 | `--sunshine-config` | 已有 Sunshine 配置也换成模板（旧的先备份） |
 | `--no-enable` | 只写文件，不调用 systemctl |
 | `--dry-run` | 只说会做什么，什么都不改 |
-| `--uninstall [--purge]` | 卸载；`--purge` 连已配对的手表和设置一起删 |
+| `--uninstall [--purge]` | 卸载；`--purge` 连已配对的手表、设置和缓存一起删（`~/.local/state/opencode-watch`、`~/.config/opencode-watch`、`~/.cache/opencode-watch`） |
 
 - **可以重复运行**：内容相同的文件不动；不同的先备份成 `<文件>.bak-<时间>` 再替换，程序目录整体备份成 `app.bak-<时间>`。
   更新就是 `git pull` 后再运行一次（文件有变化时会重启对应服务，手表会自己重连）。
@@ -307,7 +307,8 @@ ls app/build/outputs/apk/release/      # app-armeabi-v7a-release.apk、app-arm64
 ```
 
 - 单元测试：`./gradlew :app:testDebugUnitTest`；网关测试：`cd gateway && bun test`；
-  电脑端脚本测试：`tests/game-state.sh`、`tests/game-identity.sh`、`tests/game-launch-direct.sh`、
+  电脑端脚本测试：`tests/install-pc.sh`（临时 HOME 里装、卸载、清除）、`tests/check-hevc-crop-device.sh`、
+  `tests/game-state.sh`、`tests/game-identity.sh`、`tests/game-launch-direct.sh`、
   `python3 -m unittest tests/test_desktop_windows.py`（游戏的几项会起替身进程并结束它们，建议在独立的 PID 命名空间里跑：
   `unshare -Upf --map-current-user --mount-proc bash tests/game-state.sh`）。
 - 发布版开了 R8 压缩：Moonlight（`com.limelight.**`）和 BouncyCastle（`org.bouncycastle.**`）靠名字/反射加载，

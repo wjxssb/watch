@@ -39,7 +39,11 @@ done
 : "${HOME:?HOME is not set}"
 CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}
-STATE=${XDG_STATE_HOME:-$HOME/.local/state}
+# Where the gateway keeps its pairings and settings: the very defaults of gateway/src/main.ts and cli.ts (they read
+# OCW_STATE_DIR / OCW_CONFIG, not the XDG variables), and its regenerable caches (media.ts, main.ts: XDG_CACHE_HOME).
+GW_STATE=${OCW_STATE_DIR:-$HOME/.local/state/opencode-watch}
+GW_CONFIG=${OCW_CONFIG:-$HOME/.config/opencode-watch/gateway.json}
+GW_CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/opencode-watch
 RUNDIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 UNIT_DIR=$CONFIG/systemd/user
 BIN_DIR=$HOME/.local/bin
@@ -324,9 +328,19 @@ uninstall() {
   if [ -n "$app_dir" ] && [ "$in_place" != 1 ] && [ "$app_dir" = "$OWN/app" ] && [ -d "$app_dir" ]; then run rm -rf "$app_dir"; info "删除  $app_dir"; fi
   run rm -f "$MANIFEST"
   if [ "$PURGE" -eq 1 ]; then
-    run rm -rf "$STATE/opencode-watch" "$CONFIG/opencode-watch"; info "删除配对和设置（$STATE/opencode-watch、$CONFIG/opencode-watch）"
+    # The gateway's own folders only: its settings file alone when OCW_CONFIG names one elsewhere, and never a folder
+    # that is the home itself or above it.
+    for f in "$GW_STATE" "$GW_CACHE"; do
+      case $f in /|"$HOME"|"$HOME"/) warn "不删除 $f"; continue ;; esac
+      [ -e "$f" ] && { run rm -rf "$f"; info "删除  $f"; }
+    done
+    if [ -n "${OCW_CONFIG:-}" ]; then
+      [ -e "$GW_CONFIG" ] && { run rm -f "$GW_CONFIG"; info "删除  $GW_CONFIG"; }
+    elif [ -e "$HOME/.config/opencode-watch" ]; then
+      run rm -rf "$HOME/.config/opencode-watch"; info "删除  $HOME/.config/opencode-watch"
+    fi
   else
-    info "保留配对和设置：$STATE/opencode-watch（--purge 一并删除）"
+    info "保留配对和设置：$GW_STATE、$GW_CONFIG（--purge 一并删除）"
   fi
   info "Sunshine 和它的配置（$CONFIG/sunshine）没有动；不再需要时：systemctl --user disable --now $SUNSHINE_UNIT"
   ls -d "$OWN"/app.bak-* >/dev/null 2>&1 && info "旧版本备份：$OWN/app.bak-*（可删）"
