@@ -5,7 +5,17 @@
 set -euo pipefail
 source "$(dirname "$0")/../env.sh"
 here="$(cd "$(dirname "$0")" && pwd)"
-dev="${VAAPI_DEVICE:-/dev/dri/renderD130}"
+# The device Sunshine encodes on (sunshine.conf adapter_name), else the first render node.
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/sunshine/sunshine.conf"
+# (Each lookup may find nothing: a missing sunshine.conf or no render node is not an error under errexit/pipefail.)
+dev=${VAAPI_DEVICE:-}
+if [ -z "$dev" ] && [ -r "$conf" ]; then
+  dev=$(sed -n 's/^[[:space:]]*adapter_name[[:space:]]*=[[:space:]]*//p' "$conf" | head -1) || dev=""
+fi
+if [ -z "$dev" ]; then
+  for node in /dev/dri/renderD*; do [ -e "$node" ] && { dev=$node; break; }; done
+fi
+[ -n "$dev" ] || { echo "check-hevc-crop.sh: no VAAPI render node (/dev/dri/renderD*); set VAAPI_DEVICE" >&2; exit 2; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 javac -d "$tmp" "$here/../wear/app/src/main/java/com/limelight/binding/video/HevcSpsCrop.java" "$here/HevcCropCheck.java"
 fail=0

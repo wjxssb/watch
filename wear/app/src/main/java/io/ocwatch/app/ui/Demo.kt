@@ -241,7 +241,7 @@ private fun DemoConvo(mode: String) {
         t.items.clear()
         if (store.sessions.none { it.id == id }) store.sessions.add(0, io.ocwatch.app.data.SessionInfo(jsonOf(
             "id" to id, "title" to "Smooth the conversation", "agent" to "build",
-            "model" to mapOf("id" to "qwen4-35b", "variant" to "xhigh"), "location" to mapOf("directory" to "/home/frank/opencode-watch"),
+            "model" to mapOf("id" to "qwen4-35b", "variant" to "xhigh"), "location" to mapOf("directory" to "/home/alice/opencode-watch"),
         )))
         val now = System.currentTimeMillis()
         fun user(mid: String, text: String, at: Long) = Msg(mid, jsonOf("id" to mid, "type" to "user", "text" to text, "time" to mapOf("created" to at)))
@@ -253,7 +253,7 @@ private fun DemoConvo(mode: String) {
         t.items.add(user("msg_u1", "Why does the list jump when the answer streams?", now - 600_000))
         t.items.add(assistant("msg_a1").also { m ->
             m.parts.add(Part("reasoning").apply { text = "**Reading the list code**\n\nThe view follows the stream."; started = now - 590_000; ended = now - 583_000; done = true })
-            m.parts.add(tool("prt_1", "read", mapOf("filePath" to "/home/frank/opencode-watch/wear/app/src/main/java/io/ocwatch/app/ui/Session.kt")))
+            m.parts.add(tool("prt_1", "read", mapOf("filePath" to "/home/alice/opencode-watch/wear/app/src/main/java/io/ocwatch/app/ui/Session.kt")))
             m.parts.add(tool("prt_2", "grep", mapOf("pattern" to "scrollToItem")))
             m.parts.add(tool("prt_3", "grep", mapOf("pattern" to "reasoning_effort"), "error", "Search path does not exist: /tmp/x"))
             m.parts.add(Part("text").apply { text = "## What happens\n\nThe thought row showed **the newest 220 characters**, so it grew on every word.\n\n- It folded when done\n- Everything below jumped\n\nThe fix keeps the row at `one height`."; done = true })
@@ -347,7 +347,7 @@ private fun DemoAgents(open: String, navKey: String) {
         val now = System.currentTimeMillis()
         fun info(id: String, agent: String, title: String, parent: String?, outcome: String? = null, at: Long = now) = io.ocwatch.app.data.SessionInfo(jsonOf(
             "id" to id, "title" to title, "agent" to agent, "parentID" to parent, "outcome" to outcome,
-            "model" to mapOf("id" to "qwen4-35b"), "location" to mapOf("directory" to "/home/frank"),
+            "model" to mapOf("id" to "qwen4-35b"), "location" to mapOf("directory" to "/home/alice"),
             "time" to mapOf("created" to at, "updated" to at),
         ))
         if (store.sessions.none { it.id == root }) store.sessions.add(0, info(root, "build", "RTX 60 rumours, checked across sources", null, at = now - 300_000))
@@ -369,7 +369,7 @@ private fun DemoAgents(open: String, navKey: String) {
             for ((i, k) in kids.take(3).withIndex()) m.parts.add(tool("prt_s$i", "subagent", mapOf("agent" to k.second, "description" to k.third, "prompt" to "…"), mapOf("sessionID" to k.first, "status" to "running"), "running"))
             m.parts.add(tool("prt_w", "bash", mapOf("command" to "while sleep 60; do curl -s https://videocardz.com/feed | grep -i rubin; done", "description" to "Watch the news feed for Rubin"),
                 mapOf("shellID" to job, "status" to "running")))
-            m.parts.add(tool("prt_r", "read", mapOf("filePath" to "/home/frank/notes/rtx60.md")))
+            m.parts.add(tool("prt_r", "read", mapOf("filePath" to "/home/alice/notes/rtx60.md")))
         })
         t.items.add(Msg("msg_a2", jsonOf("id" to "msg_a2", "type" to "assistant")).also { m ->
             m.parts.add(tool("prt_v", "subagent", mapOf("agent" to "code-reviewer", "description" to kids[3].third), mapOf("sessionID" to "ses_demo_rv")))

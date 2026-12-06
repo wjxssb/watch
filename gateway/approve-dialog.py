@@ -6,9 +6,31 @@ Exit status: 0 = approved, 3 = denied, 2 = closed or expired without an answer
 """
 
 import argparse
+import os
+import subprocess
 import sys
 
-import gi
+
+def session_display() -> None:
+    """The gateway starts at boot, before the desktop session, without DISPLAY: take the session's display from the
+    user's systemd manager (GNOME and other desktops import it there at login). Each one not given is taken from the
+    session; values already given are kept."""
+    keys = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")
+    if all(os.environ.get(k) for k in keys):
+        return
+    try:
+        out = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    for row in out.splitlines():
+        key, _, value = row.partition("=")
+        if key in keys and value and not value.startswith("$'") and not os.environ.get(key):
+            os.environ[key] = value
+
+
+session_display()
+
+import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")

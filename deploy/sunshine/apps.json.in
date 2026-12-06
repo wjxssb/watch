@@ -1,0 +1,17 @@
+{
+  "env": {
+    "PATH": "$(PATH):$(HOME)/.local/bin"
+  },
+  "apps": [
+    {
+      "name": "Desktop",
+      "image-path": "desktop.png",
+      "prep-cmd": [
+        {
+          "do": "/usr/bin/python3 -I \"@APP_ABS@/scripts/stream-audio.py\" start desktop",
+          "undo": "/usr/bin/python3 -I \"@APP_ABS@/scripts/stream-audio.py\" stop"
+        }
+      ]
+    }
+  ]
+}

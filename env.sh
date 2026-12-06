@@ -1,5 +1,6 @@
 # Build environment for OpenCode Watch (source this file).
-export OCW_OPT="$HOME/.local/opt"
+# Where the toolchain lives (docs/INSTALL.md lists the versions); override OCW_OPT to use another place.
+export OCW_OPT="${OCW_OPT:-$HOME/.local/opt}"
 export JAVA_HOME="$OCW_OPT/jdk-17"
 export ANDROID_HOME="$OCW_OPT/android-sdk"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"

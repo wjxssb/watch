@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Installs the release build on the Galaxy Watch over wireless debugging.
+# install-watch.sh [app.apk]  — installs the release build on the Galaxy Watch over wireless debugging.
 # The debugging port changes every time wireless debugging is re-enabled, so it is discovered via mDNS.
+# Without an argument: this checkout's own release build (armeabi-v7a, the Galaxy Watch's userspace).
+# Needs adb (Android platform-tools); the build toolchain (env.sh) only when adb is not on PATH already.
 set -euo pipefail
-source "$(dirname "$0")/../env.sh"
-apk="$(dirname "$0")/../wear/app/build/outputs/apk/release/app-armeabi-v7a-release.apk"
-[ -f "$apk" ] || { echo "还没有构建：cd ~/opencode-watch/wear && ./gradlew :app:assembleRelease"; exit 1; }
+here="$(cd "$(dirname "$0")/.." && pwd)"
+command -v adb >/dev/null || source "$here/env.sh"
+command -v adb >/dev/null || { echo "没有 adb：sudo apt install adb（或 android-sdk-platform-tools）"; exit 1; }
+apk="${1:-$here/wear/app/build/outputs/apk/release/app-armeabi-v7a-release.apk}"
+[ -f "$apk" ] || { echo "找不到安装包：$apk（自己编译：cd $here/wear && ./gradlew :app:assembleRelease）"; exit 1; }
 serial="${WATCH_SERIAL:-}"
 if [ -z "$serial" ]; then
   for _ in 1 2 3 4; do
@@ -19,7 +23,7 @@ if [ -z "$serial" ]; then
 fi
 # mDNS does not always cross to the watch (this machine is on two networks at once: 2026-12-03, the watch was on
 # the Wi-Fi subnet while avahi saw nothing). Then the watch is found by its own open debugging port instead.
-if [ -z "$serial" ]; then
+if [ -z "$serial" ] && command -v nmap >/dev/null; then
   # Every network this machine is really on (its own /24s, docker's left out), woken so the watch answers ARP.
   bases=$(ip -4 -o addr show scope global | awk '$2 !~ /^(br-|docker|veth|tailscale|virbr|lo)/ {print $4}' | cut -d/ -f1 |
     grep -v '^172\.' | awk -F. '{print $1"."$2"."$3}' | sort -u)

@@ -10,7 +10,8 @@ import sys
 import urllib.request
 
 try:
-    path = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'opencode-watch', 'sunshine-web.json')
+    # The gateway's own state folder, with its very default (gateway/src/main.ts: OCW_STATE_DIR, else ~/.local/state).
+    path = os.path.join(os.environ.get('OCW_STATE_DIR') or os.path.expanduser('~/.local/state/opencode-watch'), 'sunshine-web.json')
     login = json.load(open(path))
     if login.get('applied') is False:
         sys.exit(1)

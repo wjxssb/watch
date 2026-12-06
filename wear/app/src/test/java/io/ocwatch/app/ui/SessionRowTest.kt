@@ -8,11 +8,11 @@ import java.time.ZoneId
 /** The conversation row's pieces: project from the folder, topic icon from the title, the short time. */
 class SessionRowTest {
     @Test fun projectFromFolder() {
-        assertEquals("opencode", projectName("/home/frank/opencode"))
-        assertEquals("opencode", projectName("/home/frank/opencode/work/2026-11-30-x"))
-        assertEquals("opencode-watch", projectName("/home/frank/opencode-watch-wt/home-rows"))
-        assertEquals("myapp", projectName("/home/frank/src/myapp"))
-        assertEquals("", projectName("/home/frank"))
+        assertEquals("opencode", projectName("/home/alice/opencode"))
+        assertEquals("opencode", projectName("/home/alice/opencode/work/2026-11-30-x"))
+        assertEquals("opencode-watch", projectName("/home/alice/opencode-watch-wt/home-rows"))
+        assertEquals("myapp", projectName("/home/alice/src/myapp"))
+        assertEquals("", projectName("/home/alice"))
         assertEquals("", projectName(""))
     }
 

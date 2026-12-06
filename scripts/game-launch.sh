@@ -17,6 +17,15 @@ up() { cut -d' ' -f1 /proc/uptime | cut -d. -f1; }
 age_of() { local t; t=$(sed -n "${2}p" "$1" 2>/dev/null); case $t in ''|*[!0-9]*) echo $(( $(date +%s) - $(stat -c %Y "$1") )) ;; *) echo $(( $(up) - t )) ;; esac; }
 # The one record of what the game is doing (scripts/game-state.py): each step of this launch is written there.
 state() { /usr/bin/python3 -I "$(dirname "$0")/game-state.py" set "$@" >/dev/null 2>&1 || true; }
+# gpu-mode (optional, not part of this repo) hands the NVIDIA cards between local models and games. Without it there is
+# nothing to hand over: the game starts at once through its own launcher (Steam, or Nexus at OCW_NEXUS_APP).
+GPU=${OCW_GPU_MODE:-$HOME/.local/bin/gpu-mode}
+if [ ! -x "$GPU" ] && [ "$how" = nexus ] && { [ -z "${OCW_NEXUS_APP:-}" ] || [ ! -x "$OCW_NEXUS_APP" ]; }; then
+  notify-send -a opencode-watch "游戏没有启动" "没有 gpu-mode，也没有设置 OCW_NEXUS_APP（Nexus 启动器）" 2>/dev/null
+  state refused "$name" pc "没有设置 Nexus 启动器（OCW_NEXUS_APP）"
+  ( /usr/bin/python3 -I "$(dirname "$0")/sunshine-close.py" ) >/dev/null 2>&1 &
+  exit 1
+fi
 # A Nexus game is started by Nexus itself, straight into the game (2026-11-30: opening the launcher alone left its page
 # with the game's Play button on the screen and nothing started). Its id and Nexus profile come from the shortcut Nexus
 # made for it; no such game in Nexus: nothing is opened.
@@ -121,17 +130,24 @@ printf '%s\n%s\n\n%s\n%s\n' "$name" "$mine" "$(up)" "$$:$(awk '{sub(/.*\) /,"");
 state launching "$name" watch "手表点了 $name"
 exec 9>&- 6>&-                # the claim is the file; the lock was only for checking and claiming at once
 ALLOW=$RUN/opencode-watch/game-allow
-GPU=$HOME/.local/bin/gpu-mode
-mode=$("$GPU" status 2>/dev/null | sed -n 's/^模式:[[:space:]]*//p' | head -1)
+if [ -x "$GPU" ]; then
+  mode=$("$GPU" status 2>/dev/null | sed -n 's/^模式:[[:space:]]*//p' | head -1)
+else
+  mode=none
+fi
 # Right before starting: this launch is still its claim's and no quit is cancelling it (a quit confirmed while the
 # checks above took their time); else nothing starts. (A quit after this point watches this very process.)
 go() {
   if [ "$(sed -n 2p "$RES" 2>/dev/null)" != "$mine" ] || /usr/bin/python3 -I "$(dirname "$0")/game-state.py" quit-alive 2>/dev/null; then
     refuse "启动前已被取消：$name 没有开"
   fi
-  exec "$GPU" "$how" "$@"
+  [ "$mode" = none ] || exec "$GPU" "$how" "$@"
+  case $how in
+    game) exec steam "$@" ;;
+    nexus) cd "$(dirname "$OCW_NEXUS_APP")" && exec "$OCW_NEXUS_APP" --no-sandbox "$@" ;;   # checked at the top
+  esac
 }
-case $mode in *游戏*) go "$@" ;; esac
+case $mode in none|*游戏*) go "$@" ;; esac
 claim=$ALLOW.$$
 if mv "$ALLOW" "$claim" 2>/dev/null; then
   age=$(age_of "$claim" 2)

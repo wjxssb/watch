@@ -35,19 +35,19 @@ class SessionKindTest {
 
     @Test fun aScriptsOwnSessionIsNotAConversation() {
         // `opencode run` from a script: live checks, probes, port scans.
-        assertTrue(s("title" to "扫描 192.168.0.0/26 常见端口", "metadata" to mapOf("opencode.interactive" to mapOf("client" to "run")), "location" to mapOf("directory" to "/home/frank/opencode")).machine)
+        assertTrue(s("title" to "扫描 10.0.0.0/26 常见端口", "metadata" to mapOf("opencode.interactive" to mapOf("client" to "run")), "location" to mapOf("directory" to "/home/alice/opencode")).machine)
         assertTrue(s("title" to "读取 probe.png", "location" to mapOf("directory" to "/tmp/claude-1000/x/scratchpad/live-probe")).machine)
         assertTrue(s("title" to "Memory probe").machine)
-        assertTrue(s("location" to mapOf("directory" to "/home/frank/.local/share/opencode-visual")).machine)
+        assertTrue(s("location" to mapOf("directory" to "/home/alice/.local/share/opencode-visual")).machine)
     }
 
     @Test fun theWearersConversationsStay() {
-        val c = s("title" to "60系显卡传闻的多来源核实", "agent" to "build", "metadata" to mapOf("opencode.interactive" to mapOf("client" to "tui", "sessionID" to "ses_me")), "location" to mapOf("directory" to "/home/frank"))
+        val c = s("title" to "60系显卡传闻的多来源核实", "agent" to "build", "metadata" to mapOf("opencode.interactive" to mapOf("client" to "tui", "sessionID" to "ses_me")), "location" to mapOf("directory" to "/home/alice"))
         assertEquals("", c.ownerId)
         assertFalse(c.machine)
         // Started on the watch, or forked, or in a folder named like a temp one but inside home.
         assertFalse(s("metadata" to mapOf("client" to "watch")).machine)
-        assertFalse(s("title" to "CNN 架构讲解 (fork #1)", "location" to mapOf("directory" to "/home/frank/tmp")).machine)
+        assertFalse(s("title" to "CNN 架构讲解 (fork #1)", "location" to mapOf("directory" to "/home/alice/tmp")).machine)
         // A title that only mentions a worker of itself names no owner.
         assertEquals("", s("title" to "[Worker ses_me]").ownerId)
     }
@@ -153,15 +153,15 @@ class HelperRowsTest {
 /** Folder names on the worktree page read as names, not path fragments. */
 class FolderTitleTest {
     @Test fun datedWorkPackagesLoseDateAndId() {
-        assertEquals("session", folderTitle("/home/frank/opencode/work/2026-12-04-session-e8a2af"))
+        assertEquals("session", folderTitle("/home/alice/opencode/work/2026-12-04-session-e8a2af"))
         assertEquals("panel batch1 core", folderTitle("2026-12-04-panel-batch1-core"))
-        assertEquals("opencode-watch", folderTitle("/home/frank/opencode-watch/"))
+        assertEquals("opencode-watch", folderTitle("/home/alice/opencode-watch/"))
     }
 
     @Test fun whereIsReadable() {
-        assertEquals("~/.config", whereTitle("/home/frank/.config"))
-        assertEquals("~", whereTitle("/home/frank"))
-        assertEquals("…/opencode/work/session", whereTitle("/home/frank/x/opencode/work/2026-12-04-session-e8a2af"))
+        assertEquals("~/.config", whereTitle("/home/alice/.config"))
+        assertEquals("~", whereTitle("/home/alice"))
+        assertEquals("…/opencode/work/session", whereTitle("/home/alice/x/opencode/work/2026-12-04-session-e8a2af"))
         assertEquals("/srv/data", whereTitle("/srv/data"))
     }
 }
