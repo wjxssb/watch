@@ -147,14 +147,14 @@ Wear OS 没有应用商店以外的安装入口，用 adb 的**无线调试**装
 5. **安装并启动**：
 
    ```bash
-   adb -s 192.168.1.23:41623 install -r opencode-watch-1.6.10-armeabi-v7a.apk
+   adb -s 192.168.1.23:41623 install -r opencode-watch-1.6.11-armeabi-v7a.apk
    adb -s 192.168.1.23:41623 shell am start -n io.ocwatch.app/.MainActivity
    ```
 
    也可以用仓库里的脚本，它会自己找手表的端口（mDNS，找不到时扫描本机所在网段，需要 `nmap`）：
 
    ```bash
-   scripts/install-watch.sh ~/Downloads/opencode-watch-1.6.10-armeabi-v7a.apk
+   scripts/install-watch.sh ~/Downloads/opencode-watch-1.6.11-armeabi-v7a.apk
    ```
 
 6. 装好后可以把「无线调试」关掉（省电）。以后更新重复第 4、5 步。

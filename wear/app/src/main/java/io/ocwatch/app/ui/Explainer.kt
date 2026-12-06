@@ -308,7 +308,7 @@ fun ExplainerScreen(path: String) {
         val steps = v.steps
         val step = place.step.coerceIn(0, steps.lastIndex)
         val frame = steps[step]
-        var zoomed by remember { mutableStateOf(false) }
+        val look = remember(path) { PictureLook() }
         var captionOpen by remember { mutableStateOf(false) }
         val fv = rememberFrame(frame.uri(1400), 1400)
         val bmp = fv.shown?.takeIf { fv.current } // full screen shows only the selected step's pixels
@@ -320,7 +320,7 @@ fun ExplainerScreen(path: String) {
         val chrome = rememberChrome(path)
         Box(Modifier.fillMaxSize().background(T.c.bg).pokesChrome(chrome)) {
             ZoomableImage(
-                bmp, frame.frame, onPage = { go(step + it) }, onZoomChanged = { zoomed = it },
+                bmp, frame.frame, onPage = { go(step + it) }, look = look,
                 // Long-press quotes this step's frame into the message being gathered, as on the card.
                 onLongPress = bmp?.let { b -> { Haptics.click(ctx); quoteImage(app, frame.frame, b, origin = frame.frame) } },
             )
@@ -330,11 +330,14 @@ fun ExplainerScreen(path: String) {
             )
             ChromeLock(chrome)
             ChromeNote(frame.caption.substringBefore('\n').trim().ifEmpty { "Step ${step + 1}" }, "${frame.frame}", chrome)
-            if (!zoomed && chrome.shown) {
-                // The step's name at the top; a tap opens the whole caption over the frame (and closes it again).
-                val head = frame.caption.substringBefore('\n').trim()
-                if (head.isNotEmpty() || captionOpen) Column(
-                    Modifier.align(Alignment.TopCenter).padding(top = 38.dp, start = 30.dp, end = 30.dp).clip(RoundedCornerShape(14.dp))
+            // The step's name at the top; a tap opens the whole caption over the frame (and closes it again).
+            val head = frame.caption.substringBefore('\n').trim()
+            androidx.compose.animation.AnimatedVisibility(
+                chrome.shown && (head.isNotEmpty() || captionOpen), Modifier.align(Alignment.TopCenter).padding(top = 38.dp, start = 30.dp, end = 30.dp),
+                enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(),
+            ) {
+                Column(
+                    Modifier.clip(RoundedCornerShape(14.dp))
                         .background(Color(0xE6151518)).clickable { captionOpen = !captionOpen }.padding(horizontal = 10.dp, vertical = 5.dp).animateContentSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -344,37 +347,30 @@ fun ExplainerScreen(path: String) {
                         if (rest.isNotEmpty()) Text(rest, style = T.t.tiny, color = T.c.muted, modifier = Modifier.padding(top = 2.dp))
                     }
                 }
-                // Controls: slim, at the bottom edge, like the page viewer: ‹ n/N ›, a variant switch, ✎.
-                Row(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).height(24.dp).clip(CircleShape).background(Color(0xE6151518)),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = step > 0) { go(step - 1) }, contentAlignment = Alignment.Center) {
-                        Icon(Ic.Back, "Back", Modifier.size(12.dp), tint = if (step > 0) T.c.text else T.c.faint)
+            }
+            // Controls: slim, at the bottom edge like the page viewer, there at every zoom: ‹ n/N ›, a variant switch, ✎.
+            PictureBar(chrome.shown) {
+                PictureKey(Ic.Back, "Back", enabled = step > 0) { go(step - 1) }
+                Text("${step + 1} / ${steps.size}", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 4.dp))
+                PictureKey(Ic.Forward, "Next", enabled = step < steps.lastIndex) { go(step + 1) }
+                // Each switch cycles through its options: one tap shows the other variant at the same step.
+                for (c in d.controls) {
+                    val cur = place.values[c.id] ?: v.values[c.id] ?: c.options.first().first
+                    val label = c.options.firstOrNull { it.first == cur }?.second ?: cur
+                    Text(
+                        shortOption(label), style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent, maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 2.dp).clip(CircleShape).background(T.c.accentDim).clickable {
+                            val i = c.options.indexOfFirst { it.first == cur }
+                            Haptics.tick(ctx); place.choose(d, c.id, c.options[(i + 1) % c.options.size].first)
+                        }.padding(horizontal = 7.dp, vertical = 1.dp),
+                    )
+                }
+                MarkKey(enabled = bmp != null) {
+                    bmp?.let { b ->
+                        // The frame of this step is a file on the PC: the agent can look at it whole.
+                        val from = place.variant(d).steps.getOrNull(step)?.frame
+                        nav.go("mark", MarkArgs(b, "${d.title.ifEmpty { "Explainer" }}, step ${step + 1}", app.store.lastSessionId, source = from, view = look.view()))
                     }
-                    Text("${step + 1} / ${steps.size}", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 4.dp))
-                    Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = step < steps.lastIndex) { go(step + 1) }, contentAlignment = Alignment.Center) {
-                        Icon(Ic.Forward, "Next", Modifier.size(12.dp), tint = if (step < steps.lastIndex) T.c.text else T.c.faint)
-                    }
-                    // Each switch cycles through its options: one tap shows the other variant at the same step.
-                    for (c in d.controls) {
-                        val cur = place.values[c.id] ?: v.values[c.id] ?: c.options.first().first
-                        val label = c.options.firstOrNull { it.first == cur }?.second ?: cur
-                        Text(
-                            shortOption(label), style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent, maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 2.dp).clip(CircleShape).background(T.c.accentDim).clickable {
-                                val i = c.options.indexOfFirst { it.first == cur }
-                                Haptics.tick(ctx); place.choose(d, c.id, c.options[(i + 1) % c.options.size].first)
-                            }.padding(horizontal = 7.dp, vertical = 1.dp),
-                        )
-                    }
-                    Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = bmp != null) {
-                        bmp?.let { b ->
-                            // The frame of this step is a file on the PC: the agent can look at it whole.
-                            val from = place.variant(d).steps.getOrNull(step)?.frame
-                            nav.go("mark", MarkArgs(b, "${d.title.ifEmpty { "Explainer" }}, step ${step + 1}", app.store.lastSessionId, source = from))
-                        }
-                    }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "Mark this step", Modifier.size(11.dp), tint = T.c.text) }
                 }
             }
         }

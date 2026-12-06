@@ -1,5 +1,11 @@
 package io.ocwatch.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,6 +19,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,13 +59,16 @@ import kotlin.math.min
 
 /**
  * A picture to look at closely: pinch, double-tap where you want to look, or turn the bezel to zoom; drag to
- * move around once zoomed (never so far that the picture leaves the screen). When [onPage] is given and the
+ * move around once zoomed (the picture always keeps most of the dial). When [onPage] is given and the
  * picture is not zoomed, a swipe turns the page (left/up for the next one, right/down for the previous).
+ * Zoomed in, the picture may go a little past the dial's edges, so its corners can be brought into the round screen
+ * (the reach a live window and the mark screen have too). [look] tells the screen where the wearer is looking, so
+ * marking opens on the same spot.
  */
 @Composable
 fun ZoomableImage(
     bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)? = null, onZoomChanged: (Boolean) -> Unit = {},
-    onMark: ((ImageBitmap) -> Unit)? = null, onLongPress: (() -> Unit)? = null,
+    look: PictureLook? = null, onLongPress: (() -> Unit)? = null,
 ) {
     var scale by remember(resetKey) { mutableFloatStateOf(1f) }
     var offset by remember(resetKey) { mutableStateOf(Offset.Zero) }
@@ -76,10 +88,15 @@ fun ZoomableImage(
         val dw = (b?.width ?: 1) * fit
         val dh = (b?.height ?: 1) * fit
         val center = Offset(w / 2, h / 2)
+        val margin = min(w, h) * 0.146f
         fun clamp(o: Offset, s: Float): Offset {
-            val mx = max(0f, (dw * s - w) / 2)
-            val my = max(0f, (dh * s - h) / 2)
+            if (s <= 1.01f) return Offset.Zero
+            val mx = max(0f, (dw * s - w) / 2) + margin
+            val my = max(0f, (dh * s - h) / 2) + margin
             return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
+        }
+        SideEffect {
+            look?.now = { PictureView(0.5f - offset.x / (dw * scale), 0.5f - offset.y / (dh * scale), scale) }
         }
         /** Zoom to [s2] keeping the content under [p] where it is. */
         fun zoomAt(p: Offset, s2: Float) {
@@ -164,14 +181,48 @@ fun ZoomableImage(
                 modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
             )
         }
-        if (b != null && scale <= 1.01f && onMark != null) Row(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).height(24.dp).clip(CircleShape).background(Color(0xE6151518))
-                .clickable { onMark(b) }.padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Ic.Pencil, null, Modifier.size(11.dp), tint = T.c.text)
-            Text(" marked", style = T.t.tiny, color = T.c.text)
-        }
+    }
+}
+
+/**
+ * The slim capsule of tools at the bottom of a picture screen (a picture, a document's pages, an explainer). It
+ * belongs to the dial, not to the picture: zoomed in or out, it stays at the bottom edge, in reach of the thumb, so
+ * a detail can be zoomed in on and then marked. It comes and goes with the lock, with a short fade and rise.
+ */
+@Composable
+fun BoxScope.PictureBar(shown: Boolean, content: @Composable RowScope.() -> Unit) {
+    AnimatedVisibility(
+        shown, Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp),
+        enter = fadeIn(tween(180, delayMillis = 40)) + slideInVertically(tween(220)) { it / 2 },
+        exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
+    ) {
+        Row(
+            Modifier.height(26.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 1.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, content = content,
+        )
+    }
+}
+
+/** One round key on a [PictureBar] (the action gives its own tick: turning a page does). */
+@Composable
+fun PictureKey(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        Modifier.size(24.dp).clip(CircleShape).clickable(enabled = enabled, onClickLabel = label) { onClick() },
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, Modifier.size(12.dp), tint = if (enabled) T.c.text else T.c.faint) }
+}
+
+/** The ✎ on a [PictureBar]: a word beside it where there is room (a picture's bar has nothing else on it). */
+@Composable
+fun MarkKey(enabled: Boolean, withWord: Boolean = false, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    Row(
+        Modifier.height(24.dp).clip(CircleShape).clickable(enabled = enabled, onClickLabel = "Mark") { Haptics.click(ctx); onClick() }
+            .padding(horizontal = if (withWord) 10.dp else 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Ic.Pencil, if (withWord) null else "Mark", Modifier.size(12.dp), tint = if (enabled) T.c.text else T.c.faint)
+        if (withWord) Text("Mark", style = T.t.tiny, color = if (enabled) T.c.text else T.c.faint, modifier = Modifier.padding(start = 5.dp))
     }
 }
 
@@ -185,10 +236,13 @@ fun ImageScreen(uri: String) {
     val bmp by produceState<ImageBitmap?>(null, uri) { value = loadImage(app, uri, 1400) }
     // All picture; the mark tool waits behind the lock (see Chrome.kt).
     val chrome = rememberChrome(uri)
+    val look = remember(uri) { PictureLook() }
     Box(Modifier.fillMaxSize().pokesChrome(chrome)) {
-        ZoomableImage(
-            bmp, uri,
-            onMark = if (chrome.shown) ({ b ->
+        ZoomableImage(bmp, uri, look = look)
+        ChromeLock(chrome)
+        PictureBar(chrome.shown && bmp != null) {
+            MarkKey(enabled = bmp != null, withWord = true) {
+                val b = bmp ?: return@MarkKey
                 // A picture that is a file on the PC is named by it, and a picture of a web page by its address,
                 // so the agent can open the thing itself and not only the pixels that were marked.
                 val page = uri.substringAfter("/watch/web/image?", "").split('&')
@@ -199,10 +253,9 @@ fun ImageScreen(uri: String) {
                     from != null -> from.substringAfterLast('/')
                     else -> "This picture"
                 }
-                nav.go("mark", MarkArgs(b, what, app.store.lastSessionId, source = from))
-            }) else null,
-        )
-        ChromeLock(chrome)
+                nav.go("mark", MarkArgs(b, what, app.store.lastSessionId, source = from, view = look.view()))
+            }
+        }
     }
 }
 
@@ -215,7 +268,7 @@ fun PagesScreen(a: PagesArgs) {
     val nav = LocalNav.current
     val ctx = LocalContext.current
     var page by rememberSaveable(a.path) { mutableStateOf(a.start.coerceIn(1, a.pages.coerceAtLeast(1))) }
-    var zoomed by remember { mutableStateOf(false) }
+    val look = remember(a.path) { PictureLook() }
     fun uri(n: Int) = pageUri(a.path, a.digest, n, 1200, trim = a.trim)
     // Cleared the moment the page changes: never the old page under the new number while the new one loads.
     val bmp by produceState<ImageBitmap?>(null, page) { value = null; value = loadImage(app, uri(page), 1200) }
@@ -228,27 +281,20 @@ fun PagesScreen(a: PagesArgs) {
     // All page: the page controls wait behind the lock (see Chrome.kt); turning a page says where you are for a moment.
     val chrome = rememberChrome(a.path)
     Box(Modifier.fillMaxSize().pokesChrome(chrome)) {
-        ZoomableImage(bmp, page, onPage = { turn(it) }, onZoomChanged = { zoomed = it })
+        ZoomableImage(bmp, page, onPage = { turn(it) }, look = look)
         ChromeLock(chrome)
         if (a.pages > 1) ChromeNote("$page / ${a.pages}", page, chrome)
-        // Page controls: slim, at the bottom edge, and out of the way while zoomed in. The ✎ is there for every
-        // document, one page or many.
-        if (!zoomed && chrome.shown) Row(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).height(24.dp).clip(CircleShape).background(Color(0xE6151518)),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
-        ) {
+        // Page controls: slim, at the bottom edge, there at every zoom (zoom in on a detail, then mark it). The ✎ is
+        // there for every document, one page or many.
+        PictureBar(chrome.shown) {
             if (a.pages > 1) {
-                Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = page > 1) { turn(-1) }, contentAlignment = Alignment.Center) {
-                    Icon(Ic.Back, "Back", Modifier.size(12.dp), tint = if (page > 1) T.c.text else T.c.faint)
-                }
+                PictureKey(Ic.Back, "Back", enabled = page > 1) { turn(-1) }
                 Text("$page / ${a.pages}", style = T.t.tiny, color = T.c.text, modifier = Modifier.padding(horizontal = 4.dp))
-                Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = page < a.pages) { turn(1) }, contentAlignment = Alignment.Center) {
-                    Icon(Ic.Forward, "Next", Modifier.size(12.dp), tint = if (page < a.pages) T.c.text else T.c.faint)
-                }
+                PictureKey(Ic.Forward, "Next", enabled = page < a.pages) { turn(1) }
             }
-            Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = bmp != null) {
-                bmp?.let { b -> nav.go("mark", MarkArgs(b, "${a.path.substringAfterLast('/')}, page $page", app.store.lastSessionId, source = a.path)) }
-            }, contentAlignment = Alignment.Center) { Icon(Ic.Pencil, "Mark this page", Modifier.size(11.dp), tint = T.c.text) }
+            MarkKey(enabled = bmp != null, withWord = a.pages <= 1) {
+                bmp?.let { b -> nav.go("mark", MarkArgs(b, "${a.path.substringAfterLast('/')}, page $page", app.store.lastSessionId, source = a.path, view = look.view())) }
+            }
         }
     }
 }

@@ -1450,6 +1450,8 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     val mouseDown = remember(cardId) { mutableStateOf(false) }
     var zoom by remember(cardId) { mutableFloatStateOf(1f) }
     var pan by remember(cardId) { mutableStateOf(Offset.Zero) }
+    // Where on the window the wearer is looking, for marking: the mark screen opens zoomed in on the same spot.
+    val look = remember(cardId) { PictureLook() }
     var menu by remember { mutableStateOf(false) }
     /** The key pad (copy, paste, Enter, Delete, arrows...) over the window. */
     var keys by remember { mutableStateOf(false) }
@@ -1797,6 +1799,14 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             val py = c.y - v * imgH(n) - (h - imgH(n)) / 2f
             zoom = if (n <= 1.01f) 1f else n
             pan = if (n <= 1.01f) Offset.Zero else clampPan(Offset(px, py), n)
+        }
+        androidx.compose.runtime.SideEffect {
+            look.now = now@{
+                if (zoom <= 1.01f || bw <= 0 || bh <= 0) return@now PictureView()
+                // The mark screen's zoom 1 is the window fitted to the dial (not by its diagonal, as here).
+                val markFit = kotlin.math.min(w / bw, h / bh) * bw
+                PictureView((w / 2 - posX()) / imgW(), (h / 2 - posY()) / imgH(), imgW() / markFit)
+            }
         }
         /** The nearest point on the window to [p]: a drag carried past its edge ends at the edge, not before it. */
         fun onWindow(p: Offset): Offset = Offset(
@@ -2172,13 +2182,13 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                     .clickable(enabled = frame != null || liveOk) {
                         Haptics.click(ctx)
                         val label = "${title.ifEmpty { "Window" }} window (card $cardId)"
-                        if (!liveOk) frame?.let { f -> nav.go("mark", MarkArgs(f, label, store.lastSessionId)) }
+                        if (!liveOk) frame?.let { f -> nav.go("mark", MarkArgs(f, label, store.lastSessionId, view = look.view())) }
                         // Live, the still picture is old: mark up the window as it is now.
                         else scope.launch {
                             runCatching {
                                 val (_, bytes) = app.api.feed(jsonOf("op" to "card", "card" to cardId, "max" to listOf(1600, 1600), "quality" to 85))
                                 bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
-                            }.onFailure { status = store.describe(it) }.getOrNull()?.let { f -> frame = f; nav.go("mark", MarkArgs(f, label, store.lastSessionId)) }
+                            }.onFailure { status = store.describe(it) }.getOrNull()?.let { f -> frame = f; nav.go("mark", MarkArgs(f, label, store.lastSessionId, view = look.view())) }
                         }
                     },
                 contentAlignment = Alignment.Center,

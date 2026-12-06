@@ -5,19 +5,27 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -34,8 +44,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -55,7 +67,25 @@ import kotlin.math.min
  * null). Both travel with the picture: a marked frame without its moment, or a page without its document, is a
  * picture of nothing in particular, and the agent cannot go back to the thing itself.
  */
-class MarkArgs(val image: ImageBitmap, val subject: String, val sessionId: String?, val source: String? = null)
+class MarkArgs(val image: ImageBitmap, val subject: String, val sessionId: String?, val source: String? = null, val view: PictureView? = null)
+
+/**
+ * Where the wearer was looking at a picture: the picture's point at the middle of the dial ([cx], [cy], fractions of
+ * its width and height) and how far in ([zoom], 1 = the whole picture fitted to the dial). Marking opens where the
+ * wearer was, so zooming in to see a detail and then marking it is one motion, not two.
+ */
+data class PictureView(val cx: Float = 0.5f, val cy: Float = 0.5f, val zoom: Float = 1f) {
+    val zoomed: Boolean get() = zoom > 1.01f
+}
+
+/** What a zoomable picture is showing right now, read at the moment it is asked (a press of ✎), never kept stale. */
+class PictureLook {
+    internal var now: () -> PictureView = { PictureView() }
+    fun view(): PictureView = now()
+}
+
+/** As far in as a picture goes: a pixel of a 1400-pixel picture then covers a few of the dial's. */
+const val PICTURE_MAX_ZOOM = 8f
 
 /** What the agent is told a mark is a picture of: the subject, and under it the file it came from. */
 fun markSubject(subject: String, source: String?): String =
@@ -110,6 +140,15 @@ fun MarkScreen(a: MarkArgs) {
         }
     }
 
+    // Where on the picture the wearer is looking: opened where they were (zoomed in on a detail, the detail is what
+    // fills the dial here too), then pinch, two-finger drag or the bezel to look elsewhere. One finger draws.
+    var zoom by remember { mutableFloatStateOf((a.view?.zoom ?: 1f).coerceIn(1f, PICTURE_MAX_ZOOM)) }
+    var cx by remember { mutableFloatStateOf(if ((a.view?.zoom ?: 1f) > 1.01f) a.view!!.cx else 0.5f) }
+    var cy by remember { mutableFloatStateOf(if ((a.view?.zoom ?: 1f) > 1.01f) a.view!!.cy else 0.5f) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    val hostView = androidx.compose.ui.platform.LocalView.current
+
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val w = with(density) { maxWidth.toPx() }
         val h = with(density) { maxHeight.toPx() }
@@ -117,33 +156,89 @@ fun MarkScreen(a: MarkArgs) {
         val fit = min(w / img.width, h / img.height)
         val dw = img.width * fit
         val dh = img.height * fit
-        val left = (w - dw) / 2
-        val top = (h - dh) / 2
-        fun toPicture(p: Offset) = Offset(((p.x - left) / dw).coerceIn(0f, 1f), ((p.y - top) / dh).coerceIn(0f, 1f))
-        fun toScreen(p: Offset) = Offset(left + p.x * dw, top + p.y * dh)
+        // Zoomed in, the picture may go a little past the dial's edges, so its corners can be brought into the round
+        // screen and its bottom edge up above the tools (the same reach a live window has).
+        val margin = min(w, h) * 0.146f
+        // Read at the moment of use (gestures, drawing), never captured from an older composition.
+        fun pw() = dw * zoom
+        fun ph() = dh * zoom
+        fun left() = w / 2 - cx * pw()
+        fun top() = h / 2 - cy * ph()
+        fun toPicture(p: Offset) = Offset(((p.x - left()) / pw()).coerceIn(0f, 1f), ((p.y - top()) / ph()).coerceIn(0f, 1f))
+        fun toScreen(p: Offset) = Offset(left() + p.x * pw(), top() + p.y * ph())
+        fun clampAxis(c: Float, size: Float, screen: Float): Float {
+            if (zoom <= 1.01f) return 0.5f
+            val lim = (max(0f, size - screen) / 2f + margin) / size
+            return c.coerceIn(0.5f - lim, 0.5f + lim)
+        }
+        fun settle() { cx = clampAxis(cx, pw(), w); cy = clampAxis(cy, ph(), h) }
+        fun panBy(d: Offset) { if (zoom > 1.01f) { cx -= d.x / pw(); cy -= d.y / ph(); settle() } }
+        /** Zoom to [z] keeping the picture's point under [p] where it is. */
+        fun zoomAt(p: Offset, z: Float) {
+            val u = (p.x - left()) / pw()
+            val v = (p.y - top()) / ph()
+            val n = z.coerceIn(1f, PICTURE_MAX_ZOOM)
+            if (n <= 1.01f) { zoom = 1f; cx = 0.5f; cy = 0.5f; return }
+            zoom = n
+            cx = u - (p.x - w / 2) / pw()
+            cy = v - (p.y - h / 2) / ph()
+            settle()
+        }
 
-        Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        Image(
+            img, null, contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = zoom; scaleY = zoom
+                translationX = (0.5f - cx) * dw * zoom; translationY = (0.5f - cy) * dh * zoom
+            },
+        )
         Canvas(
-            Modifier.fillMaxSize().pointerInput(tool) {
-                if (tool == null) return@pointerInput
-                detectDragGestures(
-                    onDragStart = { p -> current = listOf(toPicture(p)) },
-                    onDragEnd = {
+            Modifier.fillMaxSize()
+                .onRotaryScrollEvent { e -> zoomAt(Offset(w / 2, h / 2), zoom * (1f + e.verticalScrollPixels / 500f)); true }
+                .focusRequester(focus).focusable()
+                .pointerInput(tool, img) {
+                    val slop = viewConfiguration.touchSlop
+                    val edge = 24.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        // Strokes and drags go every way here: away from the left edge they are kept from the watch's
+                        // swipe-to-dismiss (the edge still goes back).
+                        if (down.position.x >= edge) hostView.parent?.requestDisallowInterceptTouchEvent(true)
+                        var travel = Offset.Zero
+                        var drawing = false
+                        var multi = false // two fingers: this gesture moves and zooms the picture, it never draws
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (!multi && event.changes.count { it.pressed } >= 2) {
+                                multi = true
+                                current = emptyList() // a stroke that was the first finger of a pinch is no mark
+                            }
+                            if (multi || tool == null) {
+                                val c = event.calculateCentroid(useCurrent = true)
+                                val z = event.calculateZoom()
+                                if (z != 1f && c != Offset.Unspecified) zoomAt(c, zoom * z)
+                                panBy(event.calculatePan())
+                                event.changes.forEach { it.consume() }
+                            } else {
+                                val ch = event.changes.firstOrNull { it.id == down.id } ?: event.changes.first()
+                                travel += ch.position - ch.previousPosition
+                                if (!drawing && travel.getDistance() > slop) { drawing = true; current = listOf(toPicture(down.position)) }
+                                if (drawing) { current = current + toPicture(ch.position); ch.consume() }
+                            }
+                            if (event.changes.none { it.pressed }) break
+                        }
                         val pts = current
                         current = emptyList()
-                        // A real mark, not a stray touch.
-                        val span = pts.maxOfOrNull { it.x }!! - pts.minOf { it.x } + pts.maxOf { it.y } - pts.minOf { it.y }
-                        if (pts.size >= 2 && span > 0.03f) {
-                            marks.add(Mark(box, if (box) listOf(pts.first(), pts.last()) else pts))
-                            Haptics.tick(ctx)
+                        if (drawing && !multi && pts.size >= 2) {
+                            // A real mark, not a stray touch: measured on the dial, so a small mark made zoomed in counts.
+                            val span = (pts.maxOf { it.x } - pts.minOf { it.x }) * pw() + (pts.maxOf { it.y } - pts.minOf { it.y }) * ph()
+                            if (span > 0.03f * min(dw, dh) + 6.dp.toPx()) {
+                                marks.add(Mark(box, if (box) listOf(pts.first(), pts.last()) else pts))
+                                Haptics.tick(ctx)
+                            }
                         }
-                    },
-                    onDragCancel = { current = emptyList() },
-                ) { change, _ ->
-                    change.consume()
-                    current = current + toPicture(change.position)
-                }
-            },
+                    }
+                },
         ) {
             val inkW = 3.dp.toPx()
             val haloW = inkW + 2.5.dp.toPx()
@@ -173,17 +268,17 @@ fun MarkScreen(a: MarkArgs) {
                         close()
                     }
                 })
-                val full = Path().apply { addRect(androidx.compose.ui.geometry.Rect(left, top, left + dw, top + dh)) }
+                val full = Path().apply { addRect(androidx.compose.ui.geometry.Rect(left(), top(), left() + pw(), top() + ph())) }
                 drawPath(Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, full, holes), Color.Black.copy(alpha = 0.55f))
             }
             for (m in marks) draw(m.box, m.points)
             draw(box, if (box && current.size >= 2) listOf(current.first(), current.last()) else current)
         }
-        // Numbers beside the marks when there are several, as in the picture that is sent.
+        // Numbers beside the marks when there are several, as in the picture that is sent; they ride with the picture.
         if (marks.size > 1) marks.forEachIndexed { i, m ->
-            val p = toScreen(Offset(m.points.minOf { it.x }, m.points.minOf { it.y }))
+            val corner = Offset(m.points.minOf { it.x }, m.points.minOf { it.y })
             Box(
-                Modifier.offset(with(density) { (p.x - 8.dp.toPx()).toDp() }, with(density) { (p.y - 8.dp.toPx()).toDp() })
+                Modifier.graphicsLayer { val p = toScreen(corner); translationX = p.x - 8.dp.toPx(); translationY = p.y - 8.dp.toPx() }
                     .size(16.dp).clip(CircleShape).background(INK),
                 contentAlignment = Alignment.Center,
             ) { Text("${i + 1}", style = T.t.tiny, color = Color.White) }
@@ -191,28 +286,62 @@ fun MarkScreen(a: MarkArgs) {
 
         // Top: what to do, until the first mark is made.
         if (marks.isEmpty() && current.isEmpty()) Text(
-            when (tool) { "box" -> "Box what matters"; "pen" -> "Circle what matters"; else -> "Pick a tool" }, style = T.t.tiny, color = T.c.text,
+            when (tool) {
+                "box" -> "Box what matters"
+                "pen" -> "Circle what matters"
+                else -> if (zoom > 1.01f) "Drag to look around" else "Pick a tool"
+            },
+            style = T.t.tiny, color = T.c.text,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 22.dp).clip(CircleShape).background(Color(0xE6151518)).padding(horizontal = 11.dp, vertical = 4.dp),
         )
-        // Bottom: one slim capsule with the tools, in reach of the thumb and clear of the picture's middle.
-        Row(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).height(28.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            // Leave marking without the side key.
-            ToolDot(Ic.Close, "Leave marking") { nav.back() }
-            ToolDot(Ic.Pencil, "Circle", selected = tool == "pen") { tool = if (tool == "pen") null else "pen" }
-            ToolDot(Ic.Expand, "Box", selected = tool == "box") { tool = if (tool == "box") null else "box" }
-            ToolDot(Ic.Undo, "Undo", enabled = marks.isNotEmpty()) { if (marks.isNotEmpty()) marks.removeAt(marks.lastIndex) }
-            Box(
-                Modifier.size(24.dp).clip(CircleShape).background(if (marks.isNotEmpty() && !busy) T.c.accent else Color(0xFF2E2E35))
-                    .clickable(enabled = marks.isNotEmpty() && !busy) { Haptics.click(ctx); done() },
-                contentAlignment = Alignment.Center,
+        // Bottom: one slim capsule with the tools, in reach of the thumb and clear of the picture's middle. It belongs
+        // to the dial, not the picture: at every zoom it stays where it is, and so does the zoom chip above it.
+        Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            ZoomChip(zoom) { Haptics.tick(ctx); zoom = 1f; cx = 0.5f; cy = 0.5f }
+            Row(
+                Modifier.height(28.dp).clip(CircleShape).background(Color(0xF0151518)).padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (busy) Dots(T.c.onAccent) else Icon(Ic.Check, "Done", Modifier.size(12.dp), tint = if (marks.isNotEmpty()) T.c.onAccent else T.c.faint)
+                // Leave marking without the side key.
+                ToolDot(Ic.Close, "Leave marking") { nav.back() }
+                ToolDot(Ic.Pencil, "Circle", selected = tool == "pen") { tool = if (tool == "pen") null else "pen" }
+                ToolDot(Ic.Expand, "Box", selected = tool == "box") { tool = if (tool == "box") null else "box" }
+                ToolDot(Ic.Undo, "Undo", enabled = marks.isNotEmpty()) { if (marks.isNotEmpty()) marks.removeAt(marks.lastIndex) }
+                Box(
+                    Modifier.size(24.dp).clip(CircleShape).background(if (marks.isNotEmpty() && !busy) T.c.accent else Color(0xFF2E2E35))
+                        .clickable(enabled = marks.isNotEmpty() && !busy) { Haptics.click(ctx); done() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (busy) Dots(T.c.onAccent) else Icon(Ic.Check, "Done", Modifier.size(12.dp), tint = if (marks.isNotEmpty()) T.c.onAccent else T.c.faint)
+                }
             }
         }
     }
+}
+
+/**
+ * How far in the picture is, while it is zoomed: a small chip that also takes it back to the whole picture with a
+ * tap. Comes and goes with a short fade, so it never pops.
+ */
+@Composable
+fun ZoomChip(zoom: Float, onFit: () -> Unit) {
+    androidx.compose.animation.AnimatedVisibility(
+        zoom > 1.01f,
+        enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)) + androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(160)),
+        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140)) + androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(140)),
+    ) {
+        Text(
+            zoomLabel(zoom), style = T.t.tiny, color = T.c.text, maxLines = 1,
+            modifier = Modifier.padding(bottom = 4.dp).height(20.dp).clip(CircleShape).background(Color(0xE6151518))
+                .clickable(onClickLabel = "Whole picture") { onFit() }.padding(horizontal = 9.dp).wrapContentHeight(Alignment.CenterVertically),
+        )
+    }
+}
+
+/** "2.6×", "8×": one decimal below 10, whole numbers above, never a trailing ".0". */
+fun zoomLabel(z: Float): String {
+    val r = kotlin.math.round(z * 10f) / 10f
+    return (if (r >= 10f || r % 1f == 0f) "${r.toInt()}" else "$r") + "×"
 }
 
 @Composable
