@@ -116,6 +116,8 @@ fun parseMarkdown(src: String): List<MdBlock> {
                 if (tail.isNotBlank() && i < lines.size) { lines[i] = tail.trimStart(); i-- } // parsed next
             }
             t.isEmpty() -> flush()
+            // A diagram drawn with frame characters straight into the text: kept line for line, not run together.
+            textArtRun(lines, i).let { n -> if (n > 0) { flush(); out.add(MdBlock.Code("", lines.subList(i, i + n).joinToString("\n"))); i += n - 1; true } else false } -> Unit
             Regex("^!\\[[^\\]]*\\]\\([^)\\s]+\\)$").matches(t) -> {
                 flush()
                 out.add(MdBlock.Image(t.substringAfter("![").substringBefore("]"), t.substringAfterLast("(").removeSuffix(")")))
@@ -453,7 +455,7 @@ fun mdColors(): MdColors = MdColors(T.c.mdStrong, T.c.mdEmph, T.c.mdCode, T.c.su
 fun markdownBlocks(text: String): List<MdBlock> {
     val out = ArrayList<MdBlock>()
     for (b in parseMarkdown(text)) {
-        if (b is MdBlock.Code && b.lang != "math" && !isDiagram(b.lang, b.text)) {
+        if (b is MdBlock.Code && b.lang != "math" && !isDiagram(b.lang, b.text) && !isTextArt(b.lang, b.text)) {
             val lines = b.text.split('\n')
             if (lines.size > 16) {
                 val chunks = lines.chunked(12)
@@ -495,7 +497,11 @@ fun MarkdownBlock(b: MdBlock, modifier: Modifier = Modifier, color: Color = T.c.
                     color = if (b.level <= 3) T.c.mdHeading else color,
                 )
             }
-            is MdBlock.Code -> if (b.piece == 0 && b.lang.trim().equals("mermaid", true)) DiagramBlock(b.text) else CodeBlock(b.text, b.lang, piece = b.piece)
+            is MdBlock.Code -> when {
+                b.piece == 0 && b.lang.trim().equals("mermaid", true) -> DiagramBlock(b.text)
+                b.piece == 0 && isTextArt(b.lang, b.text) -> ArtBlock(b.text)
+                else -> CodeBlock(b.text, b.lang, piece = b.piece)
+            }
             // OpenCode's step-by-step explainer: shown as one (stepper, switches, captions), not as a broken picture.
             is MdBlock.Image -> if (isExplainerPath(b.url)) {
                 val base = LocalLinkBase.current
