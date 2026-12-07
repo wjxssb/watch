@@ -261,12 +261,23 @@ private const val SEP_NODE = 18f       // between neighbouring nodes in a row
 private const val SEP_PATH = 9f        // beside an edge path passing through a row
 private const val MARGIN = 14f
 
+/** Something drawn in units (a chart, a text diagram), painted as a picture at any size. */
+interface Drawing {
+    val width: Float
+    val height: Float
+    val bg: Int
+    /** Paints at unit size, from the top-left corner. */
+    fun paint(cv: android.graphics.Canvas)
+}
+
 /** A chart placed on a plane, in drawing units, ready to paint at any size. */
 class DiagramLayout internal constructor(
-    val width: Float, val height: Float, internal val nodes: List<PlacedNode>, internal val edges: List<PlacedEdge>,
+    override val width: Float, override val height: Float, internal val nodes: List<PlacedNode>, internal val edges: List<PlacedEdge>,
     internal val groups: List<PlacedGroup>, internal val colors: DiagramColors,
-) {
+) : Drawing {
     val nodeCount: Int get() = nodes.size
+    override val bg: Int get() = colors.bg
+    override fun paint(cv: android.graphics.Canvas) = paintDiagram(this, cv)
 }
 
 internal class PlacedNode(val shape: NodeShape, val text: StaticLayout, val box: RectF)
@@ -561,7 +572,7 @@ fun layoutDiagram(f: Flowchart, c: DiagramColors): DiagramLayout {
  * Paints [l] [scale] times its unit size (the bitmap is never larger than [maxPixels]). [round]: on a square
  * canvas whose side is the chart's diagonal, so a picture fitted to the dial shows the whole chart inside the circle.
  */
-fun renderDiagram(l: DiagramLayout, scale: Float, maxPixels: Int = 4_200_000, round: Boolean = false): Bitmap {
+fun renderDrawing(l: Drawing, scale: Float, maxPixels: Int = 4_200_000, round: Boolean = false): Bitmap {
     val cw = if (round) sqrt(l.width * l.width + l.height * l.height) else l.width
     val ch = if (round) cw else l.height
     var s = scale
@@ -570,10 +581,15 @@ fun renderDiagram(l: DiagramLayout, scale: Float, maxPixels: Int = 4_200_000, ro
     val bh = (ch * s).roundToInt().coerceAtLeast(1)
     val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
     val cv = android.graphics.Canvas(bmp)
-    val c = l.colors
-    cv.drawColor(c.bg)
+    cv.drawColor(l.bg)
     cv.scale(s, s)
     cv.translate((cw - l.width) / 2f, (ch - l.height) / 2f)
+    l.paint(cv)
+    return bmp
+}
+
+private fun paintDiagram(l: DiagramLayout, cv: android.graphics.Canvas) {
+    val c = l.colors
     val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND }
 
@@ -643,7 +659,6 @@ fun renderDiagram(l: DiagramLayout, scale: Float, maxPixels: Int = 4_200_000, ro
         val t = n.text
         cv.save(); cv.translate(b.centerX() - t.width / 2f, b.centerY() - t.height / 2f); t.draw(cv); cv.restore()
     }
-    return bmp
 }
 
 private fun toward(p: PointF2, from: PointF2, d: Float, vertical: Boolean): PointF2 =
@@ -666,29 +681,25 @@ private fun arrow(cv: android.graphics.Canvas, tip: PointF2, from: PointF2, size
 // ------------------------------------------------------------------------------------------------- screens
 
 /**
- * A flowchart in a reading list: the whole chart, fitted to the row (a tall chart is kept to a little more than a
- * square, centred). A tap opens it full screen to zoom in, pan and mark.
+ * A chart or a text diagram in a reading list: the whole picture, fitted to the row (a tall one is kept to a little
+ * more than a square, centred; a narrow one is never drawn larger than [maxUnit] pixels per unit). A tap opens it
+ * full screen to zoom in, pan and mark.
  */
 @Composable
-fun DiagramBlock(src: String, modifier: Modifier = Modifier) {
+private fun DrawingBlock(d: Drawing, label: String, open: DiagramArgs, modifier: Modifier, maxUnit: Float) {
     val nav = LocalNav.current
-    val base = LocalLinkBase.current
-    val colors = diagramColors(T.c.surface)
-    val layout = remember(src) { parseMermaid(src)?.let { runCatching { layoutDiagram(it, colors) }.getOrNull() } }
-    if (layout == null) { CodeBlock(src, "mermaid", modifier); return }
     BoxWithConstraints(modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(T.c.surface)) {
         val density = LocalDensity.current
         val wPx = with(density) { maxWidth.toPx() }
-        val tall = layout.height / layout.width
-        val hPx = wPx * min(tall, 1.2f)
-        val scale = min(wPx / layout.width, hPx / layout.height)
-        val bmp by produceState<ImageBitmap?>(null, layout, scale) {
-            value = withContext(Dispatchers.Default) { renderDiagram(layout, scale * 1.5f).asImageBitmap() }
+        val scale = min(min(wPx / d.width, wPx * 1.2f / d.height), maxUnit * density.density)
+        val hPx = d.height * scale
+        val bmp by produceState<ImageBitmap?>(null, d, scale) {
+            value = withContext(Dispatchers.Default) { renderDrawing(d, scale * 1.5f).asImageBitmap() }
         }
         Box(
             Modifier.fillMaxWidth().height(with(density) { hPx.toDp() })
-                .clickable(onClickLabel = "Open the chart") { nav.go("diagram", DiagramArgs(src, base)) }
-                .semantics { contentDescription = "Flowchart, ${layout.nodeCount} boxes" },
+                .clickable(onClickLabel = "Open") { nav.go("diagram", open) }
+                .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
             bmp?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
@@ -696,20 +707,41 @@ fun DiagramBlock(src: String, modifier: Modifier = Modifier) {
     }
 }
 
-class DiagramArgs(val src: String, val base: String? = null)
+/** A Mermaid flowchart in a reading list (its code, when it does not parse). */
+@Composable
+fun DiagramBlock(src: String, modifier: Modifier = Modifier) {
+    val colors = diagramColors(T.c.surface)
+    val layout = remember(src) { parseMermaid(src)?.let { runCatching { layoutDiagram(it, colors) }.getOrNull() } }
+    if (layout == null) { CodeBlock(src, "mermaid", modifier); return }
+    DrawingBlock(layout, "Flowchart, ${layout.nodeCount} boxes", DiagramArgs(src, LocalLinkBase.current), modifier, maxUnit = 10f)
+}
 
-/** A flowchart full screen: the picture viewer's zoom, pan and marking, plus its source. */
+/** A diagram drawn with box-drawing characters, kept on its grid (never wrapped) and shown as a picture. */
+@Composable
+fun ArtBlock(src: String, modifier: Modifier = Modifier) {
+    val colors = artColors(T.c.surface)
+    val art = remember(src) { TextArt(src, colors) }
+    // At most the size of ordinary small code, so a small diagram does not shout.
+    DrawingBlock(art, "Text diagram", DiagramArgs(src, LocalLinkBase.current, art = true), modifier, maxUnit = 9.5f / ART_FONT)
+}
+
+class DiagramArgs(val src: String, val base: String? = null, val art: Boolean = false)
+
+/** A chart or text diagram full screen: the picture viewer's zoom, pan and marking, plus its source. */
 @Composable
 fun DiagramScreen(a: DiagramArgs) {
     val app = LocalApp.current
     val nav = LocalNav.current
     val colors = diagramColors(androidx.compose.ui.graphics.Color.Black)
+    val artColors = artColors(androidx.compose.ui.graphics.Color.Black)
     val bmp by produceState<ImageBitmap?>(null, a.src) {
         value = withContext(Dispatchers.Default) {
-            parseMermaid(a.src)?.let { f -> runCatching { layoutDiagram(f, colors) }.getOrNull() }?.let { l ->
+            val d: Drawing? = if (a.art) TextArt(a.src, artColors)
+            else parseMermaid(a.src)?.let { f -> runCatching { layoutDiagram(f, colors) }.getOrNull() }
+            d?.let { l ->
                 // Sharp when zoomed in: about three pixels per unit, within the bitmap budget.
                 val side = sqrt(l.width * l.width + l.height * l.height)
-                renderDiagram(l, min(3f, 3000f / side).coerceAtLeast(1.2f), round = true).asImageBitmap()
+                renderDrawing(l, min(3f, 3000f / side).coerceAtLeast(1.2f), round = true).asImageBitmap()
             }
         }
     }
@@ -719,10 +751,10 @@ fun DiagramScreen(a: DiagramArgs) {
         ZoomableImage(bmp, a.src, look = look)
         ChromeLock(chrome)
         PictureBar(chrome.shown && bmp != null) {
-            PictureKey(Ic.Text, "Source") { nav.go("code", CodeArgs(a.src, "mermaid", a.base)) }
+            PictureKey(Ic.Text, "Source") { nav.go("code", CodeArgs(a.src, if (a.art) "" else "mermaid", a.base)) }
             MarkKey(enabled = bmp != null) {
                 val b = bmp ?: return@MarkKey
-                nav.go("mark", MarkArgs(b, "Flowchart", app.store.lastSessionId, view = look.view()))
+                nav.go("mark", MarkArgs(b, if (a.art) "Diagram" else "Flowchart", app.store.lastSessionId, view = look.view()))
             }
         }
     }
