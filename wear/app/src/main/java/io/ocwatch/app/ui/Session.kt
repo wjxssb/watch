@@ -568,21 +568,23 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
     /**
      * Earlier messages come in above what is being read, and what is being read stays where it is on the dial: the
      * list held on to its first row (the heading with this button), so the newly loaded messages pushed the row being
-     * read far down the screen and the wearer had to find it again (2026-12-07, the user). The first row of the
-     * conversation on screen is noted with its place, and brought back to that place once the older rows are in.
+     * read far down the screen and the wearer had to find it again (2026-12-07, the user).
+     *
+     * The list keeps the row at the middle of the dial in place (often the heading here), so the row being read is
+     * named as that row, at its place, in the same frame the older rows go in: the first frame drawn with them already
+     * has it where it was. (Moving it back after a frame, then by the rest after another, drew the dial with other
+     * rows in between: the whole screen flashed, 2026-12-07, the user: 往上展开消息整个屏幕会闪一下.)
      */
     suspend fun loadEarlierInPlace() {
-        val seen = state.layoutInfo.visibleItems.firstOrNull { it.key != "head" && it.key != "foot" }
         store.loadOlder(t)
-        val key = seen?.key ?: return
-        val idx = rows.indexOfFirst { it.key == key }
+        // Nothing has been drawn since the older rows went in (loadOlder adds them on this thread and returns): the
+        // layout is still the one on the dial, with the place of every row the wearer sees.
+        val info = state.layoutInfo
+        val seen = info.visibleItems.firstOrNull { it.key != "head" && it.key != "foot" } ?: return
+        val idx = rows.indexOfFirst { it.key == seen.key }
         if (idx < 0) return
-        runCatching {
-            state.scrollToItem(idx + 1)
-            androidx.compose.runtime.withFrameNanos { }
-            val now = state.layoutInfo.visibleItems.firstOrNull { it.key == key } ?: return@runCatching
-            state.scrollBy((now.offset - seen.offset).toFloat())
-        }
+        // The list's offset for a row is from the middle of the dial to the middle of the row.
+        state.requestScrollToItem(idx + 1, info.viewportSize.height / 2 - seen.transformedHeight / 2 - seen.offset)
     }
 
     val title = info?.title?.ifEmpty { "New session" } ?: "Sessions"
