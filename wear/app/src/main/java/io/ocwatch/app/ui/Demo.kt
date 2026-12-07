@@ -47,6 +47,7 @@ fun DemoScreen(arg: String, key: String = "") {
         "think" -> DemoThink()
         "signal" -> DemoSignal(dir)
         "agents" -> DemoAgents(dir, key)
+        "md" -> DemoMarkdown(dir)
     }
 }
 
@@ -88,6 +89,13 @@ private fun DemoSignal(arg: String) {
 }
 
 
+
+/** A Markdown file read as an answer (`md:<file>`): one list row per block, as in a conversation. */
+@Composable
+private fun DemoMarkdown(file: String) {
+    val blocks = remember(file) { markdownBlocks(runCatching { java.io.File(file).readText() }.getOrDefault("(no file)")) }
+    ListScreen { ctx -> markdownItems("md", blocks, ctx) }
+}
 
 private fun filePart(uri: String, mime: String, name: String): Part =
     Part("file").apply { input = jsonOf("type" to "file", "uri" to uri, "mime" to mime, "name" to name); done = true }
