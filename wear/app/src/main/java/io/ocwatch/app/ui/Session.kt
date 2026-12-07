@@ -1,5 +1,6 @@
 package io.ocwatch.app.ui
 
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.offset
@@ -564,6 +565,26 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
             }
     }
 
+    /**
+     * Earlier messages come in above what is being read, and what is being read stays where it is on the dial: the
+     * list held on to its first row (the heading with this button), so the newly loaded messages pushed the row being
+     * read far down the screen and the wearer had to find it again (2026-12-07, the user). The first row of the
+     * conversation on screen is noted with its place, and brought back to that place once the older rows are in.
+     */
+    suspend fun loadEarlierInPlace() {
+        val seen = state.layoutInfo.visibleItems.firstOrNull { it.key != "head" && it.key != "foot" }
+        store.loadOlder(t)
+        val key = seen?.key ?: return
+        val idx = rows.indexOfFirst { it.key == key }
+        if (idx < 0) return
+        runCatching {
+            state.scrollToItem(idx + 1)
+            androidx.compose.runtime.withFrameNanos { }
+            val now = state.layoutInfo.visibleItems.firstOrNull { it.key == key } ?: return@runCatching
+            state.scrollBy((now.offset - seen.offset).toFloat())
+        }
+    }
+
     val title = info?.title?.ifEmpty { "New session" } ?: "Sessions"
     val linkBase = info?.directory?.ifEmpty { null }
     QuoteSource("This conversation")
@@ -589,7 +610,7 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
                         if (!helper && where.isNotEmpty() && where != "~") Text(where, style = T.t.tiny, color = T.c.muted, maxLines = 1)
                         if (t.olderCursor != null) {
                             Spacer(Modifier.height(5.dp))
-                            PillButton(if (t.loading) "Loading…" else "Earlier messages", primary = false, icon = Ic.Up) { scope.launch { store.loadOlder(t) } }
+                            PillButton(if (t.loading) "Loading…" else "Earlier messages", primary = false, icon = Ic.Up) { scope.launch { loadEarlierInPlace() } }
                         }
                         if (!t.loaded && t.error.isEmpty()) { Spacer(Modifier.height(8.dp)); Dots() }
                         if (t.error.isNotEmpty()) {
