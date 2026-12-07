@@ -453,7 +453,7 @@ fun mdColors(): MdColors = MdColors(T.c.mdStrong, T.c.mdEmph, T.c.mdCode, T.c.su
 fun markdownBlocks(text: String): List<MdBlock> {
     val out = ArrayList<MdBlock>()
     for (b in parseMarkdown(text)) {
-        if (b is MdBlock.Code && b.lang != "math") {
+        if (b is MdBlock.Code && b.lang != "math" && !isDiagram(b.lang, b.text)) {
             val lines = b.text.split('\n')
             if (lines.size > 16) {
                 val chunks = lines.chunked(12)
@@ -495,7 +495,7 @@ fun MarkdownBlock(b: MdBlock, modifier: Modifier = Modifier, color: Color = T.c.
                     color = if (b.level <= 3) T.c.mdHeading else color,
                 )
             }
-            is MdBlock.Code -> CodeBlock(b.text, b.lang, piece = b.piece)
+            is MdBlock.Code -> if (b.piece == 0 && b.lang.trim().equals("mermaid", true)) DiagramBlock(b.text) else CodeBlock(b.text, b.lang, piece = b.piece)
             // OpenCode's step-by-step explainer: shown as one (stepper, switches, captions), not as a broken picture.
             is MdBlock.Image -> if (isExplainerPath(b.url)) {
                 val base = LocalLinkBase.current

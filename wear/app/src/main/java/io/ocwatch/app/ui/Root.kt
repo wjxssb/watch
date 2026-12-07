@@ -386,6 +386,7 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "reader" to { k -> LocalNav.current.arg<String>(k)?.let { WebReaderScreen(it) } },
     "explainer" to { k -> LocalNav.current.arg<String>(k)?.let { ExplainerScreen(it) } },
     "code" to { k -> LocalNav.current.arg<CodeArgs>(k)?.let { CodeScreen(it) } },
+    "diagram" to { k -> LocalNav.current.arg<DiagramArgs>(k)?.let { DiagramScreen(it) } },
     "table" to { k ->
         when (val a = LocalNav.current.arg<Any>(k)) {
             is TableArgs -> TableScreen(a)
