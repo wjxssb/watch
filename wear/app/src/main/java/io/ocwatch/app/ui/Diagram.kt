@@ -17,6 +17,7 @@ import android.text.style.StyleSpan
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -688,6 +690,8 @@ private fun arrow(cv: android.graphics.Canvas, tip: PointF2, from: PointF2, size
 @Composable
 private fun DrawingBlock(d: Drawing, label: String, open: DiagramArgs, modifier: Modifier, maxUnit: Float) {
     val nav = LocalNav.current
+    val app = LocalApp.current
+    val ctx = LocalContext.current
     BoxWithConstraints(modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(T.c.surface)) {
         val density = LocalDensity.current
         val wPx = with(density) { maxWidth.toPx() }
@@ -698,7 +702,12 @@ private fun DrawingBlock(d: Drawing, label: String, open: DiagramArgs, modifier:
         }
         Box(
             Modifier.fillMaxWidth().height(with(density) { hPx.toDp() })
-                .clickable(onClickLabel = "Open") { nav.go("diagram", open) }
+                // A tap opens it full screen; a hold quotes it, as a hold does a picture, a file or a link: it is
+                // drawn, so it could not be selected and quoted as words are (2026-12-07, the user: 无法复制，无法引用).
+                .combinedClickable(
+                    onClickLabel = "Open", onLongClickLabel = "Quote",
+                    onLongClick = { Haptics.click(ctx); quoteDiagram(app, open) },
+                ) { nav.go("diagram", open) }
                 .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
@@ -725,13 +734,23 @@ fun ArtBlock(src: String, modifier: Modifier = Modifier) {
     DrawingBlock(art, "Text diagram", DiagramArgs(src, LocalLinkBase.current, art = true), modifier, maxUnit = 9.5f / ART_FONT)
 }
 
-class DiagramArgs(val src: String, val base: String? = null, val art: Boolean = false)
+class DiagramArgs(val src: String, val base: String? = null, val art: Boolean = false) {
+    /** What it is called in a quote and a toast. */
+    val kind: String get() = if (art) "Diagram" else "Flowchart"
+}
+
+/** A diagram joins the message being gathered as its source (what the agent reads), named for what it is. */
+fun quoteDiagram(app: io.ocwatch.app.App, a: DiagramArgs) {
+    val draft = AskState.gather(app.store.lastSessionId, app.ui.directory)
+    app.store.toast(if (draft.draft.addQuote(Quote(a.src, a.kind))) "${a.kind} quoted" else "Already quoted")
+}
 
 /** A chart or text diagram full screen: the picture viewer's zoom, pan and marking, plus its source. */
 @Composable
 fun DiagramScreen(a: DiagramArgs) {
     val app = LocalApp.current
     val nav = LocalNav.current
+    val ctx = LocalContext.current
     val colors = diagramColors(androidx.compose.ui.graphics.Color.Black)
     val artColors = artColors(androidx.compose.ui.graphics.Color.Black)
     val bmp by produceState<ImageBitmap?>(null, a.src) {
@@ -752,6 +771,15 @@ fun DiagramScreen(a: DiagramArgs) {
         ChromeLock(chrome)
         PictureBar(chrome.shown && bmp != null) {
             PictureKey(Ic.Text, "Source") { nav.go("code", CodeArgs(a.src, if (a.art) "" else "mermaid", a.base)) }
+            PictureKey(Ic.Reply, "Quote") { Haptics.click(ctx); quoteDiagram(app, a) }
+            // Onto the watch's clipboard, which 粘贴 types into a window on the PC.
+            PictureKey(Ic.Copy, "Copy") {
+                Haptics.click(ctx)
+                // Loaded first: loading later would put what was saved before back on top of this copy.
+                WindowClipboard.load(ctx)
+                val kept = WindowClipboard.copied(a.src)
+                app.store.toast(if (kept.length < a.src.length) "Copied the first ${kept.length} characters" else "${a.kind} copied")
+            }
             MarkKey(enabled = bmp != null) {
                 val b = bmp ?: return@MarkKey
                 nav.go("mark", MarkArgs(b, if (a.art) "Diagram" else "Flowchart", app.store.lastSessionId, view = look.view()))
