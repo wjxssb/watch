@@ -30,6 +30,10 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
+/** What is kept of the newest conversations between runs: what a row of the first page shows. */
+private const val RECENT_KEPT = 12
+private val RECENT_KEYS = setOf("id", "title", "agent", "model", "location", "parentID", "time", "outcome", "metadata")
+
 // ------------------------------------------------------------------ models
 
 class SessionInfo(json: JsonObject) {
@@ -74,6 +78,25 @@ class SessionInfo(json: JsonObject) {
         val TEMP_DIR = Regex("^/(tmp|var/tmp)(/|$)")
         val WORKER = Regex("\\[Worker (ses_[A-Za-z0-9]+)]")
     }
+}
+
+/** What a conversation works with: a model at a thinking level, and an agent ("" for what is not known). */
+data class Engine(val provider: String, val model: String, val variant: String, val agent: String) {
+    /** "glm-5.3 · max": the model, and its thinking level when one is set. */
+    val modelWords: String get() = listOf(model, variant).filter { it.isNotEmpty() }.joinToString(" · ")
+    val words: String get() = listOf(modelWords, agent).filter { it.isNotEmpty() }.joinToString(" · ")
+}
+
+/**
+ * As the conversation says; one whose model or agent was never picked says nothing, and then it is what made its
+ * latest answer (the menu and the end of the conversation stood empty for those, 2026-12-21).
+ */
+internal fun engineOf(session: JsonObject?, answer: JsonObject?): Engine {
+    val m = session["model"].obj ?: answer["model"].obj
+    return Engine(
+        m["providerID"].text, m["id"].text, m["variant"].text.takeIf { it != "default" }.orEmpty(),
+        session["agent"].text.ifEmpty { answer["agent"].text },
+    )
 }
 
 /** One piece of an assistant message. */
@@ -195,6 +218,9 @@ class Store(val api: Api, val link: Link) {
     val madeUpHelpers = HashSet<String>()
 
     fun session(id: String): SessionInfo? = sessions.firstOrNull { it.id == id } ?: helpers[id] ?: offList[id]
+
+    /** The model and agent a conversation works with (see [engineOf]). */
+    fun engine(id: String): Engine = engineOf(session(id)?.json, transcripts[id]?.items?.lastOrNull { it.type == "assistant" }?.json)
 
     /** The conversations among [list]; helpers go to [helpers] and machine sessions to [offList]. */
     private fun conversations(list: List<SessionInfo>): List<SessionInfo> {
@@ -475,16 +501,26 @@ class Store(val api: Api, val link: Link) {
 
     // ----------------------------------------------------------- connection
 
+    /** Now, not at the end of a pause between tries: the wearer has just opened the app, or the PC has just answered. */
+    fun connectNow() {
+        if (conn != Conn.Online) { eventJob?.cancel(); eventJob = null }
+        connect()
+    }
+
     fun connect() {
         if (eventJob?.isActive == true) return
+        // Coming up is connecting, not offline: red is said only once it has had its time.
+        conn = Conn.Connecting
         eventJob = scope.launch {
             var backoff = 500L
+            var upAt = android.os.SystemClock.elapsedRealtime()
             while (isActive) {
                 if (link.baseUrl() == null) {
-                    conn = Conn.Offline
-                    delay(700)
+                    conn = if (android.os.SystemClock.elapsedRealtime() - upAt > io.ocwatch.app.net.COMING_UP_MS) Conn.Offline else Conn.Connecting
+                    delay(150)
                     continue
                 }
+                upAt = android.os.SystemClock.elapsedRealtime()
                 conn = if (conn == Conn.Online) Conn.Online else Conn.Connecting
                 refreshIncomplete = true
                 // A new connection: whatever the previous one was still reading must not commit.
@@ -589,6 +625,8 @@ class Store(val api: Api, val link: Link) {
         refreshState()
         // Reload transcripts that are on screen so nothing is missed across a reconnect.
         transcripts.values.filter { it.loaded }.forEach { scheduleRefetch(it, 0) }
+        // One that could not be read before the PC was reached is read now, without being asked again.
+        transcripts.values.filter { !it.loaded && it.error.isNotEmpty() }.forEach { scope.launch { loadTranscript(it) } }
     }
 
     /**
@@ -746,6 +784,14 @@ class Store(val api: Api, val link: Link) {
         sessions.addAll(conversations(list))
         sessionsCursor = r.path("cursor", "next").text.ifEmpty { null }.takeIf { list.size >= 40 }
         sessionsLoaded = true
+        if (search.isNullOrBlank()) link.prefs.recent = kotlinx.serialization.json.JsonArray(sessions.take(RECENT_KEPT).map { s -> JsonObject(s.json.filterKeys { it in RECENT_KEYS }) }).toString()
+    }
+
+    /** The newest conversations as they were last seen, shown until the PC has been asked. */
+    fun showRecent() {
+        if (sessionsLoaded || sessions.isNotEmpty()) return
+        val list = runCatching { io.ocwatch.app.net.LenientJson.parseToJsonElement(link.prefs.recent).arr }.getOrDefault(emptyList())
+        sessions.addAll(list.mapNotNull { it.obj }.map { SessionInfo(it) }.filter { it.id.isNotEmpty() })
     }
 
     suspend fun moreSessions() {
@@ -1056,7 +1102,11 @@ class Store(val api: Api, val link: Link) {
             type == "session.updated" || type == "session.moved" || type.startsWith("session.model.") ||
                 type.startsWith("session.agent.") -> scope.launch { refreshSession(sid) }
             type.startsWith("session.revert.") || type.startsWith("session.compaction.") ||
-                type.startsWith("session.context.") -> transcripts[sid]?.let { scheduleRefetch(it) }
+                type.startsWith("session.context.") -> {
+                transcripts[sid]?.let { scheduleRefetch(it) }
+                // Whether a step is taken back is the session's to say (the menu offers to put it back).
+                if (type.startsWith("session.revert.")) scope.launch { refreshSession(sid) }
+            }
             type == "permission.asked" -> {
                 if (permissions.none { it["id"].text == d["id"].text }) permissions.add(d)
                 alerts.tryEmit(Alert.Permission(sid))

@@ -68,9 +68,12 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /*
- * The way in, said by one mark and the ring round it, without words (the user, 2026-12-21): the prompt breathes while
- * the watch joins the network, turns into a link while it reaches the PC, the ring closes on a check, and the
- * conversation comes up under it. Words and buttons appear only when the wearer has something to decide.
+ * The way in. A watch that has been let in by its PC before has none: the app opens on its page and connects behind it
+ * (the user, 2026-12-21: 直接点开进去就很顺畅). What is here is for the times there is something to say:
+ *  - the first time, or another PC: one mark and the ring round it, without words. The prompt breathes while the watch
+ *    joins the network and turns into a link while it reaches the PC;
+ *  - when it really does not connect, after its patience and while the wearer is looking: what is wrong and a retry.
+ * Arriving is not announced: the page is there.
  *
  * One ring, one mark, one clock: every state is the same drawing with other numbers, so each move starts from where the
  * last one was. The clock is read while drawing only (nothing recomposes) and stops when nothing moves.
@@ -85,33 +88,23 @@ data class LaunchFacts(val tailscale: Boolean, val node: String, val paired: Boo
 }
 
 /** How long joining the network, and then reaching the PC, may take before the wearer is told. It goes on being tried. */
-internal const val JOIN_PATIENCE_MS = 20_000L
-internal const val LINK_PATIENCE_MS = 10_000L
+internal const val JOIN_PATIENCE_MS = io.ocwatch.app.net.COMING_UP_MS
+internal const val LINK_PATIENCE_MS = 15_000L
 
-/** The stage the facts say. [late]: this part has taken longer than its patience. */
+/** The stage the facts say. [late]: this part has taken longer than its patience; before that nothing is trouble, for it is tried again. */
 fun stageOf(f: LaunchFacts, late: Boolean): LaunchStage = when {
     f.nodeUp && f.paired -> LaunchStage.Connected
-    f.tailscale && f.node == "error" -> LaunchStage.Problem
     late -> LaunchStage.Problem
     f.nodeUp -> LaunchStage.Linking
     else -> LaunchStage.Joining
 }
 
-/** Each mark is held this long before the next, so a fast start is one mark and not a flicker of three. */
-internal const val MARK_HOLD_MS = 450L
-
-/**
- * How long to go on showing [shown] (on screen for [since] ms) before [next] takes its place. Arriving and failing are
- * said at once; reaching the PC waits its turn, and is skipped when the PC answers meanwhile.
- */
-fun holdFor(shown: LaunchStage, next: LaunchStage, since: Long): Long =
-    if (shown == LaunchStage.Joining && next == LaunchStage.Linking) (MARK_HOLD_MS - since).coerceAtLeast(0) else 0
-
-/** In within this long: no ceremony, the conversation just comes up. */
-internal const val QUICK_MS = 700L
-
-/** A link that is back within this long was never away. */
-private const val BLINK_MS = 350L
+/** Whether the stage is shown over the app. A PC that [known] this watch before is connected to out of sight, unless it fails. */
+fun covers(stage: LaunchStage, known: Boolean): Boolean = when (stage) {
+    LaunchStage.Connected -> false
+    LaunchStage.Problem -> true
+    else -> !known
+}
 
 /** One thing the wearer can do about a problem. The first is the one to do. */
 class LaunchAction(val icon: ImageVector, val description: String, val onClick: () -> Unit)
@@ -134,7 +127,7 @@ fun LaunchScreen(
     NoClock()
     val speaks = words || stage == LaunchStage.Problem
     val accent = T.c.accent
-    val moving = stage == LaunchStage.Joining || stage == LaunchStage.Linking || stage == LaunchStage.Connected
+    val moving = stage == LaunchStage.Joining || stage == LaunchStage.Linking
     var clock by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(moving) {
         if (!moving) return@LaunchedEffect
@@ -146,25 +139,21 @@ fun LaunchScreen(
     }
     val slow = tween<Float>(420, easing = FastOutSlowInEasing)
     val breath by animateFloatAsState(if (stage == LaunchStage.Joining) 1f else 0f, slow, label = "breath")
-    val arc by animateFloatAsState(when (stage) { LaunchStage.Linking -> 62f; LaunchStage.Connected -> 121f; else -> 0f }, tween(if (stage == LaunchStage.Connected) 300 else 420, easing = FastOutSlowInEasing), label = "arc")
-    val glow by animateFloatAsState(if (stage == LaunchStage.Connected) 1f else 0f, tween(320, easing = FastOutSlowInEasing), label = "glow")
+    val arc by animateFloatAsState(if (stage == LaunchStage.Linking) 62f else 0f, slow, label = "arc")
     val lift by animateFloatAsState(if (speaks) 1f else 0f, slow, label = "lift")
-    val tone by animateColorAsState(
-        when (stage) { LaunchStage.Problem -> T.c.yellow; LaunchStage.Connected -> T.c.green; else -> accent }, tween(320), label = "tone",
-    )
+    val tone by animateColorAsState(if (stage == LaunchStage.Problem) T.c.yellow else accent, tween(320), label = "tone")
     val line = T.c.line
     Box(
         modifier.fillMaxSize().background(T.c.bg)
             .semantics { contentDescription = listOf(title, note).filter { it.isNotEmpty() }.joinToString(". ") },
     ) {
         Box(Modifier.align(Alignment.Center).graphicsLayer { translationY = -lift * 40.dp.toPx() }.size(132.dp), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.fillMaxSize()) { ring(clock, breath, arc, glow, tone, line) }
+            Canvas(Modifier.fillMaxSize()) { ring(clock, breath, arc, tone, line) }
             AnimatedContent(
                 mark ?: when (stage) {
                     LaunchStage.Joining -> Ic.Prompt
-                    LaunchStage.Linking -> Ic.Link
-                    LaunchStage.Connected -> Ic.Check
                     LaunchStage.Problem -> Ic.Warn
+                    else -> Ic.Link
                 },
                 label = "mark", contentAlignment = Alignment.Center,
                 transitionSpec = {
@@ -186,11 +175,10 @@ fun LaunchScreen(
 private const val PULSE_S = 2.4f
 private const val OPTIONS_AFTER_MS = 2500L
 
-/** The ring: soft circles leaving the mark ([breath]), three arcs going round ([arc] degrees each, closed at 120), a glow on arriving. */
-private fun DrawScope.ring(clock: Float, breath: Float, arc: Float, glow: Float, tone: Color, line: Color) {
+/** The ring: soft circles leaving the mark ([breath]), three arcs going round ([arc] degrees each). */
+private fun DrawScope.ring(clock: Float, breath: Float, arc: Float, tone: Color, line: Color) {
     val r = 37.dp.toPx()
     val w = 2.2.dp.toPx()
-    if (glow > 0f) drawCircle(Brush.radialGradient(0f to tone.copy(alpha = 0.22f * glow), 0.62f to tone.copy(alpha = 0.10f * glow), 1f to Color.Transparent, center = center, radius = size.minDimension / 2f), size.minDimension / 2f)
     if (breath > 0f) for (k in 0..1) {
         val p = (clock / PULSE_S + k * 0.5f) % 1f
         drawCircle(tone.copy(alpha = breath * 0.62f * (p * 9f).coerceAtMost(1f) * (1f - p).pow(1.5f)), 23.dp.toPx() + p * 38.dp.toPx(), style = Stroke((2.4f - 1.2f * p).dp.toPx()))
@@ -199,9 +187,9 @@ private fun DrawScope.ring(clock: Float, breath: Float, arc: Float, glow: Float,
     if (arc > 0.5f) {
         val at = Offset(center.x - r, center.y - r)
         val box = Size(r * 2, r * 2)
-        // The arcs reach out and draw in a little as they go round; closing, they only grow.
-        val sweep = if (arc >= 100f) arc else arc + 12f * sin(clock * 2.6f) * (arc / 62f)
-        for (k in 0..2) drawArc(tone.copy(alpha = if (arc >= 100f) 1f else 1f - k * 0.26f), clock * 190f + k * 120f - 90f, sweep, false, at, box, style = Stroke(w, cap = StrokeCap.Round))
+        // The arcs reach out and draw in a little as they go round.
+        val sweep = arc + 12f * sin(clock * 2.6f) * (arc / 62f)
+        for (k in 0..2) drawArc(tone.copy(alpha = 1f - k * 0.26f), clock * 190f + k * 120f - 90f, sweep, false, at, box, style = Stroke(w, cap = StrokeCap.Round))
     }
 }
 
@@ -248,73 +236,45 @@ fun BoxScope.QuietOption(icon: ImageVector, description: String, afterMs: Long =
 }
 
 /**
- * Lays the way in over [content] and takes it away once connected. [content] exists from the first connection on and
- * stays, under the way in, when the link has to be made again (the watch was away): the wearer comes back to where they
- * were, not to the first page. [target] is what the facts say now; [overlay] draws the stage it is given.
+ * Lays the way in over [content] while [cover] says so. [content] exists from the first moment it is uncovered and
+ * stays under the cover when it comes back: the wearer returns to where they were, not to the first page. [overlay]
+ * draws [stage], and goes on drawing the last one it covered with while it fades.
  */
 @Composable
-fun LaunchOver(target: LaunchStage, key: Any?, content: @Composable () -> Unit, overlay: @Composable (LaunchStage) -> Unit) {
+fun LaunchOver(cover: Boolean, stage: LaunchStage, key: Any?, content: @Composable () -> Unit, overlay: @Composable (LaunchStage) -> Unit) {
     val ctx = LocalContext.current
-    // Always from the prompt: it is what the system's launch window shows, so the first frame changes nothing.
-    var shown by remember(key) { mutableStateOf(if (target == LaunchStage.Problem) target else LaunchStage.Joining) }
-    var mounted by remember(key) { mutableStateOf(false) }
-    val cover = remember(key) { Animatable(1f) }
-    // Not state: read by the effects only.
-    val times = remember(key) { longArrayOf(System.nanoTime(), System.nanoTime()) }     // the way in began, the mark shown came up
-    // Back in the app a moment ago: a link that is down has been down, so its cover is there from the first frame.
-    // Later than that a link that blinks (another network) is given a moment before anything is covered.
+    var mounted by remember(key) { mutableStateOf(!cover) }
+    val shade = remember(key) { Animatable(if (cover) 1f else 0f) }
+    val kept = remember(key) { arrayOf(stage) }
+    if (cover) kept[0] = stage
+    // Back in the app a moment ago: what was said when the wearer left is over, and is not even seen to go
+    // (nor on the way out: the last picture is what the watch opens the app with the next time).
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val back = remember(key) { longArrayOf(System.nanoTime()) }
+    val back = remember(key) { longArrayOf(0L) }
     androidx.compose.runtime.DisposableEffect(owner, key) {
         val o = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_START) back[0] = System.nanoTime() }
         owner.lifecycle.addObserver(o)
         onDispose { owner.lifecycle.removeObserver(o) }
     }
-    val fresh = target != LaunchStage.Connected && System.nanoTime() - back[0] < 1_500_000_000L
-    LaunchedEffect(key, target) {
-        if (target == LaunchStage.Connected && mounted && cover.value == 0f) return@LaunchedEffect      // it only blinked
-        if (target != LaunchStage.Connected && cover.value < 1f && !fresh) delay(BLINK_MS)
-        val now = System.nanoTime()
-        if (target != LaunchStage.Connected && cover.value < 1f) {
-            // Away again (the conversation under it cannot be reached): counted from now.
-            times[0] = now
-            times[1] = now
-            shown = target
-            if (fresh) cover.snapTo(1f) else cover.animateTo(1f, tween(160))
-            return@LaunchedEffect
-        }
-        delay(holdFor(shown, target, (now - times[1]) / 1_000_000))
-        val ceremony = target == LaunchStage.Connected && (System.nanoTime() - times[0]) / 1_000_000 > QUICK_MS
-        if (target != LaunchStage.Connected || ceremony) {
-            if (shown != target) times[1] = System.nanoTime()
-            shown = target
-        }
-        if (target != LaunchStage.Connected) return@LaunchedEffect
-        if (ceremony) {
-            delay(300)                      // the ring has closed on the check
-            Haptics.tick(ctx)
-            delay(90)
-        }
+    val gone = !cover && mounted && (System.nanoTime() - back[0] < 1_000_000_000L || !owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+    LaunchedEffect(key, cover) {
+        if (cover) { shade.animateTo(1f, tween(200)); return@LaunchedEffect }
+        if (mounted && gone) { shade.snapTo(0f); return@LaunchedEffect }
         // The conversation is put together while the picture stands still, then uncovered.
         mounted = true
         withFrameNanos { }
         withFrameNanos { }
-        cover.animateTo(0f, tween(if (ceremony) 300 else 200, easing = FastOutSlowInEasing))
+        shade.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
     }
-    val covered by remember(key) { derivedStateOf { cover.value > 0f } }
+    val covered by remember(key) { derivedStateOf { shade.value > 0f } }
+    val shut = covered && !gone
     Box(Modifier.fillMaxSize()) {
-        if (mounted) Box(Modifier.fillMaxSize().hierarchicalFocusGroup(active = !covered)) { content() }
+        if (mounted) Box(Modifier.fillMaxSize().hierarchicalFocusGroup(active = !shut)) { content() }
         // Going back leaves the app: it never turns a page of the conversation nobody can see.
-        BackHandler(enabled = mounted && covered) { (ctx as? android.app.Activity)?.moveTaskToBack(true) }
-        if (covered || fresh) Box(
+        BackHandler(enabled = mounted && shut) { (ctx as? android.app.Activity)?.moveTaskToBack(true) }
+        if (shut) Box(
             // What is under it is not for touching yet.
-            Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }.graphicsLayer {
-                val c = if (fresh) 1f else cover.value
-                alpha = c
-                val s = 1f + (1f - c) * 0.08f
-                scaleX = s
-                scaleY = s
-            },
-        ) { overlay(if (covered) shown else target) }
+            Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }.graphicsLayer { alpha = shade.value },
+        ) { overlay(kept[0]) }
     }
 }

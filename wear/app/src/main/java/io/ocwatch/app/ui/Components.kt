@@ -50,6 +50,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -469,6 +471,7 @@ fun Item(
     trailingIcon: ImageVector? = null,
     tint: Color = T.c.accent,
     titleColor: Color = T.c.text,
+    subColor: Color = T.c.muted,
     selected: Boolean = false,
     enabled: Boolean = true,
     maxTitleLines: Int = 2,
@@ -494,7 +497,7 @@ fun Item(
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = T.t.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = titleColor, maxLines = maxTitleLines, overflow = TextOverflow.Ellipsis)
-            if (!sub.isNullOrEmpty()) Text(sub, style = T.t.tiny, color = T.c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!sub.isNullOrEmpty()) Text(sub, style = T.t.tiny, color = subColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (trailing != null) {
             Spacer(Modifier.width(6.dp))
@@ -506,6 +509,61 @@ fun Item(
         }
     }
 }
+
+/**
+ * A row for what a stray touch must not do (a list is scrolled with the same finger): the first tap asks, right in the
+ * row, and only a second one within a few seconds does it. [ask] takes the small line's place, or the title's when the
+ * row has none, so the row keeps its height.
+ */
+@Composable
+fun ConfirmItem(
+    title: String,
+    ask: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    sub: String? = null,
+    trailingIcon: ImageVector? = null,
+    tint: Color = T.c.accent,
+    titleColor: Color = T.c.text,
+    selected: Boolean = false,
+    onConfirm: () -> Unit,
+) {
+    var asking by remember { mutableStateOf(false) }
+    LaunchedEffect(asking) { if (asking) { delay(3500); asking = false } }
+    val inSub = !sub.isNullOrEmpty()
+    Item(
+        if (asking && !inSub) ask else title, modifier, icon = icon, sub = if (asking && inSub) ask else sub,
+        trailingIcon = trailingIcon, tint = tint, titleColor = if (asking && !inSub) T.c.yellow else titleColor,
+        subColor = if (asking) T.c.yellow else T.c.muted, selected = selected,
+    ) { if (asking) { asking = false; onConfirm() } else asking = true }
+}
+
+/**
+ * Asks again and again, [ms] apart, for as long as the page is really looked at: not with the screen dark or the watch
+ * face over it, where a page left open went on asking the PC every few seconds. Asks at once on coming back. [ask] says
+ * whether to go on; [first] = false for a page that has just asked by itself.
+ */
+@Composable
+fun AskWhileSeen(ms: Long, vararg keys: Any?, first: Boolean = true, ask: suspend () -> Boolean) {
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val now by rememberUpdatedState(ask)
+    LaunchedEffect(*keys) {
+        var skip = !first
+        var going = true
+        owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (going) {
+                if (skip) skip = false else going = now()
+                delay(ms)
+            }
+        }
+    }
+}
+
+/**
+ * Whether the watch's own swipe back asks the page first, so that it closes a menu laid over the page (a BackHandler).
+ * Before Android 16 the swipe takes the whole page away: there, such a menu needs a row of its own to close it.
+ */
+val swipeClosesMenus: Boolean = android.os.Build.VERSION.SDK_INT >= 36
 
 @Composable
 fun Toggle(title: String, checked: Boolean, modifier: Modifier = Modifier, icon: ImageVector? = null, sub: String? = null, onChange: (Boolean) -> Unit) {
@@ -649,12 +707,13 @@ fun Centered(icon: ImageVector? = null, title: String, sub: String? = null, busy
 }
 
 @Composable
-fun PillButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, primary: Boolean = true, color: Color? = null, onClick: () -> Unit) {
+fun PillButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, primary: Boolean = true, color: Color? = null, compact: Boolean = false, onClick: () -> Unit) {
     val ctx = LocalContext.current
     val bg = color ?: if (primary) T.c.accent else T.c.surfaceHi
     val fg = if (color != null) Color(0xFF0B0B0E) else if (primary) T.c.onAccent else T.c.text
     Row(
-        modifier.heightIn(min = 36.dp).clip(CircleShape).background(bg).clickable { Haptics.click(ctx); onClick() }.padding(horizontal = 16.dp, vertical = 7.dp),
+        modifier.heightIn(min = if (compact) 32.dp else 36.dp).clip(CircleShape).background(bg).clickable { Haptics.click(ctx); onClick() }
+            .padding(horizontal = if (compact) 13.dp else 16.dp, vertical = if (compact) 5.dp else 7.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
     ) {
         if (icon != null) {
@@ -764,10 +823,6 @@ fun shortPath(path: String, home: String = "/home/"): String {
     val parts = p.split('/')
     return if (parts.size <= 3) p else "…/" + parts.takeLast(2).joinToString("/")
 }
-
-@Suppress("unused")
-@Composable
-fun RowScope.Flex() = Spacer(Modifier.weight(1f))
 
 /** Where a controller or keyboard is: an accent ring round the focused item (touch never focuses, so it never shows). */
 @Composable

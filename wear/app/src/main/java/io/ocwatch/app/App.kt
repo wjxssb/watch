@@ -10,6 +10,10 @@ import io.ocwatch.app.data.Store
 import io.ocwatch.app.net.Api
 import io.ocwatch.app.net.Link
 import io.ocwatch.app.net.Prefs
+import io.ocwatch.app.net.arr
+import io.ocwatch.app.net.get
+import io.ocwatch.app.net.long
+import io.ocwatch.app.net.path
 import io.ocwatch.app.ui.Haptics
 import kotlinx.coroutines.launch
 
@@ -42,6 +46,14 @@ class App : Application() {
     lateinit var api: Api
     lateinit var store: Store
     lateinit var ui: UiSettings
+    /** What OpenCode used, day by day (the Usage pages). */
+    val usage by lazy {
+        io.ocwatch.app.data.UsageBook(
+            java.io.File(filesDir, "usage.json"), owner = { prefs.targetHost },
+            oldest = { api.get("/api/session", mapOf("limit" to "1", "order" to "asc"))["data"].arr.firstOrNull().path("time", "created").long },
+            ask = { from, to -> io.ocwatch.app.ui.usage(store, from, to) },
+        )
+    }
 
     /** A screen to open as soon as the main UI is up: (route, string argument). */
     val pendingRoute = mutableStateOf<Pair<String, Any?>?>(null)
@@ -57,6 +69,7 @@ class App : Application() {
         store = Store(api, link)
         ui = UiSettings(prefs)
         Haptics.enabled = prefs.haptics
+        store.showRecent()
         link.start()
         // On screen = any of our activities started (the conversation, the text entry over it…). Moving between
         // them is not leaving the app; only the last one stopping is.
@@ -124,7 +137,7 @@ class App : Application() {
         visible = true
         main.removeCallbacks(idleDisconnect)
         link.resume()
-        store.connect()
+        store.connectNow()
     }
 
     /**
@@ -145,6 +158,7 @@ class App : Application() {
     }
 
     fun setTarget(host: String, name: String) {
+        prefs.knownHost = prefs.knownHost      // what was known before this one, said while it is still the target
         prefs.targetHost = host
         prefs.targetName = name
         ui.targetHost = host
@@ -154,13 +168,17 @@ class App : Application() {
 
     fun forgetTarget() {
         store.reset()
+        usage.forget()
         prefs.forgetTarget()
         ui.targetHost = ""
         ui.targetName = ""
     }
 
     fun switchMode(mode: String) {
+        // The way already in use, tapped again: nothing to change (it used to forget the PC and ask for one).
+        if (ui.mode == mode) return
         store.reset()
+        usage.forget()
         link.switchMode(mode)
         ui.mode = mode
         ui.targetHost = ""

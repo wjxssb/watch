@@ -4,7 +4,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,6 +47,13 @@ import kotlinx.serialization.json.JsonObject
 
 // ------------------------------------------------------------ session menu
 
+/**
+ * A conversation's menu: what it works with (each row says what that is now), six marks for what opens from here, then
+ * the few things that change the conversation itself. It had grown to 24 rows, half of them the same thing twice or
+ * nothing one does on a wrist (2026-12-21, the user: audit it, take out what is not needed). What went is elsewhere:
+ * the workbench is the conversation's own mark, compacting is with the context, the thinking is a setting; moving to
+ * another folder, exporting and having the title written again are for the PC.
+ */
 @Composable
 fun SessionMenu(sessionId: String) {
     val app = LocalApp.current
@@ -55,7 +63,7 @@ fun SessionMenu(sessionId: String) {
     val info = store.session(sessionId)
     val t = store.transcript(sessionId)
     val busy = store.busy.containsKey(sessionId)
-    var confirmDelete by remember { mutableStateOf(false) }
+    val engine = store.engine(sessionId)
     val rename = rememberTextInput { title -> store.act("Rename") { api.patch("/api/session/$sessionId", jsonOf("title" to title)) } }
     val btw = rememberTextInput { q ->
         store.act("Ask aside") {
@@ -64,30 +72,42 @@ fun SessionMenu(sessionId: String) {
             nav.go("text", TextArgs("Ask aside", "**$q**\n\n" + r.path("data", "text").text))
         }
     }
-    fun lastUser(): Msg? = t.items.lastOrNull { it.type == "user" }
 
     ListScreen { ctx ->
-        item { Heading(info?.title?.ifEmpty { "Sessions" } ?: "Sessions", sub = shortPath(info?.directory ?: ""), modifier = morph(ctx.spec)) }
-        item { Item("Model", sub = info?.let { it.modelId + if (it.variant.isEmpty()) "" else " · ${it.variant}" }, icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("models", sessionId) } }
-        item { Item("Agent", sub = info?.agent, icon = Ic.Agent, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("agents", sessionId) } }
+        item { Heading(info?.title?.ifEmpty { "Session" } ?: "Session", sub = shortPath(info?.directory ?: ""), modifier = morph(ctx.spec)) }
+        item { Item("Model", sub = engine.modelWords.ifEmpty { null }, icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("models", sessionId) } }
+        item { Item("Agent", sub = engine.agent.ifEmpty { null }, icon = Ic.Agent, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("agents", sessionId) } }
         item {
             // How full the context is (it used to be the conversation's rim): the share, and used / window.
             val share = if (t.contextWindow > 0) (t.contextUsed * 100 / t.contextWindow).toInt() else -1
-            Item("Context", sub = if (share < 0) null else "$share% · ${compactNumber(t.contextUsed)} / ${compactNumber(t.contextWindow)}", icon = Ic.Gauge,
-                tint = if (share > 90) T.c.red else if (share > 75) T.c.yellow else T.c.accent, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("context", sessionId) }
+            Item("Context", sub = if (share < 0) null else "$share% · ${windowSize(t.contextUsed)} / ${windowSize(t.contextWindow)}", icon = Ic.Gauge,
+                tint = contextTint(share), trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("context", sessionId) }
         }
-        item { Item("Ask aside", icon = Ic.Chat, modifier = morph(ctx.spec)) { btw("Ask aside", null) } }
-
-        item { Section("This turn", morph(ctx.spec)) }
-        if (busy) item { Item("Send to the background", icon = Ic.Stack, modifier = morph(ctx.spec)) { store.act("Send to the background") { api.post("/api/session/$sessionId/background"); store.toast("In the background"); nav.back() } } }
-        item { Item("Queued messages", sub = if (t.inbox.isEmpty()) "None" else "${t.inbox.size}", icon = Ic.Stack, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("queue", sessionId) } }
-        item { Item("Running", icon = Ic.Bolt, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("running", sessionId) } }
-        item { Item("Goal", icon = Ic.Target, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("goal", sessionId) } }
-
-        item { Section("History", morph(ctx.spec)) }
         item {
-            Item("Undo the last step", sub = "The files go back too", icon = Ic.Undo, modifier = morph(ctx.spec)) {
-                val m = lastUser()
+            Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                RoundAction(Ic.Diff, label = "Changes") { nav.go("diff", DiffArgs(sessionId = sessionId)) }
+                RoundAction(Ic.Clock, label = "Timeline") { nav.go("timeline", sessionId) }
+                // The agents and background commands are windows of the conversation: this opens its switcher, in place.
+                RoundAction(Ic.Agent, label = "Agents") { WindowRequest.ask(store.rootOf(sessionId), null); nav.back() }
+            }
+        }
+        item {
+            Row(morph(ctx.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                RoundAction(Ic.Chat, label = "Ask aside") { btw("Ask aside", null) }
+                RoundAction(Ic.Target, label = "Goal") { nav.go("goal", sessionId) }
+                RoundAction(Ic.Pencil, label = "Rename") { rename("New title", info?.title) }
+            }
+        }
+        if (busy) item { Item("Send to the background", icon = Ic.Stack, modifier = morph(ctx.spec)) { store.act("Send to the background") { api.post("/api/session/$sessionId/background"); store.toast("In the background"); nav.back() } } }
+        if (t.inbox.isNotEmpty()) item { Item("Queued messages", sub = "${t.inbox.size}", icon = Ic.Stack, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("queue", sessionId) } }
+        // A step taken back can be put back only while it is: then that is what is offered.
+        if (info?.json?.get("revert").obj != null) item {
+            Item("Put it back", sub = "The step taken back", icon = Ic.Redo, modifier = morph(ctx.spec)) { store.act("Put it back") { api.delete("/api/session/$sessionId/revert"); store.toast("Back"); nav.back() } }
+        }
+        // It stops the turn and puts files back: never from one stray touch.
+        item {
+            ConfirmItem("Undo the last step", "Tap again to undo it", sub = "The files go back too", icon = Ic.Undo, modifier = morph(ctx.spec)) {
+                val m = t.items.lastOrNull { it.type == "user" }
                 if (m == null) store.toast("Nothing to undo") else store.act("Undo") {
                     if (busy) store.interrupt(sessionId)
                     api.post("/api/session/$sessionId/revert/stage", jsonOf("messageID" to m.id, "files" to true))
@@ -95,10 +115,8 @@ fun SessionMenu(sessionId: String) {
                 }
             }
         }
-        item { Item("Redo", icon = Ic.Redo, modifier = morph(ctx.spec)) { store.act("Redo") { api.delete("/api/session/$sessionId/revert"); store.toast("Back"); nav.back() } } }
-        item { Item("Timeline", icon = Ic.Clock, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("timeline", sessionId) } }
         item {
-            Item("Fork", icon = Ic.Fork, modifier = morph(ctx.spec)) {
+            Item("Fork", sub = "A copy to take another way", icon = Ic.Fork, modifier = morph(ctx.spec)) {
                 store.act("Fork") {
                     val id = api.post("/api/session/$sessionId/fork", jsonOf()).path("data", "id").text
                     store.refreshSessions()
@@ -106,40 +124,9 @@ fun SessionMenu(sessionId: String) {
                 }
             }
         }
-        item { Item("Compact the context", icon = Ic.Compact, modifier = morph(ctx.spec)) { store.act("Compact") { api.post("/api/session/$sessionId/compact", jsonOf()); store.toast("Compacting asked for"); nav.back() } } }
-
-        item { Section("See", morph(ctx.spec)) }
-        item { Item("File changes", icon = Ic.Diff, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("diff", DiffArgs(sessionId = sessionId)) } }
-        // The agents and background commands are windows of the conversation: this opens its switcher, in place.
-        item { Item("Windows", sub = "Agents · background", icon = Ic.Stack, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { WindowRequest.ask(store.rootOf(sessionId), null); nav.back() } }
-        item { Item("Workbench", sub = "Files · apps · web · terminals", icon = Ic.Windows, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("workbench", sessionId) } }
-        item { Toggle("Show the thinking", app.ui.showThinking, morph(ctx.spec), icon = Ic.Thought) { app.ui.showThinking = it; app.ui.save() } }
-
-        item { Section("Manage", morph(ctx.spec)) }
-        item { Item("Rename", icon = Ic.Pencil, modifier = morph(ctx.spec)) { rename("New title", info?.title) } }
-        item { Item("Write the title again", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act("Title") { api.patch("/api/session/$sessionId", jsonOf("title" to "")); nav.back() } } }
         item {
-            Item("Another working folder", sub = shortPath(info?.directory ?: ""), icon = Ic.Folder, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) {
-                nav.go("directories", DirArgs("Move to", info?.directory ?: "") { dir ->
-                    store.act("Move") { api.post("/api/session/$sessionId/move", jsonOf("directory" to dir.ifEmpty { "/home" })); store.toast("Moved"); nav.back() }
-                })
-            }
-        }
-        item {
-            Item("Export", icon = Ic.File, modifier = morph(ctx.spec)) {
-                store.act("Export") {
-                    val data = api.get("/api/experimental/session/$sessionId/export")["data"]
-                    val md = exportMarkdown(data.obj)
-                    val dir = info?.directory?.ifEmpty { null } ?: "/tmp"
-                    val path = "$dir/opencode-session-${sessionId.takeLast(8)}.md"
-                    api.postBytes("/api/experimental/fs/write", md.toByteArray(), mapOf("path" to path))
-                    store.toast("Written to ${shortPath(path)}")
-                }
-            }
-        }
-        item {
-            Item(if (confirmDelete) "Tap again to delete" else "Delete the session", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec)) {
-                if (!confirmDelete) confirmDelete = true else store.act("Delete") {
+            ConfirmItem("Delete the session", "Tap again to delete", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec)) {
+                store.act("Delete") {
                     val plan = runCatching { api.get("/api/session/$sessionId/deletion").path("data", "hash").text }.getOrDefault("")
                     if (plan.isNotEmpty()) api.post("/api/session/$sessionId/deletion", jsonOf("hash" to plan)) else api.delete("/api/session/$sessionId")
                     store.sessions.removeAll { it.id == sessionId }
@@ -150,24 +137,16 @@ fun SessionMenu(sessionId: String) {
     }
 }
 
-private fun exportMarkdown(data: JsonObject?): String {
-    val sb = StringBuilder()
-    sb.append("# ").append(data.path("info", "title").text.ifEmpty { "OpenCode session" }).append("\n\n")
-    for (m in data["messages"].arr) {
-        when (m["type"].text) {
-            "user" -> sb.append("## You\n\n").append(m["text"].text).append("\n\n")
-            "assistant" -> {
-                sb.append("## Assistant\n\n")
-                for (c in m["content"].arr) when (c["type"].text) {
-                    "text" -> sb.append(c["text"].text).append("\n\n")
-                    "tool" -> sb.append("- Tool `").append(c["name"].text).append("` ").append(c.path("state", "status").text).append("\n")
-                }
-                sb.append('\n')
-            }
-            "shell" -> sb.append("```\n$ ").append(m["command"].text).append('\n').append(m.path("output", "output").text).append("\n```\n\n")
-        }
-    }
-    return sb.toString()
+/** Amber when the context fills up, red when it is about to be compacted. */
+@Composable
+internal fun contextTint(share: Int): androidx.compose.ui.graphics.Color = if (share > 90) T.c.red else if (share > 75) T.c.yellow else T.c.accent
+
+/** How much a model takes in, as its makers say it: 1M, 262k, 200k. */
+internal fun windowSize(n: Long): String = when {
+    n <= 0 -> ""
+    n >= 1_000_000 -> trimNumber(Math.round(n / 100_000.0) / 10.0) + "M"
+    n >= 1_000 -> "${Math.round(n / 1000.0)}k"
+    else -> "$n"
 }
 
 // ------------------------------------------------------------------ details
@@ -266,7 +245,7 @@ fun NoteScreen(msg: Msg) {
         else -> j["text"].text.ifEmpty { prettyJson(j) }
     }
     val title = when (msg.type) {
-        "context-compressed", "compaction" -> "Compaction summary"; "shell" -> "Terminal commands"; "synthetic" -> j["description"].text.ifEmpty { "System insert" }
+        "context-compressed", "compaction" -> "Compaction summary"; "shell" -> "Terminal command"; "synthetic" -> j["description"].text.ifEmpty { "Added by the system" }
         "system" -> "System message"; "skill" -> "Skill " + j["name"].text; "idle", "assistant" -> endingOf(msg)?.words ?: "The turn ended"; else -> msg.type
     }
     TextScreen(TextArgs(title, body.ifEmpty { "(nothing)" }, mono = msg.type == "shell"))
@@ -292,7 +271,7 @@ fun MessageScreen(args: MessageArgs) {
             nav.back(); nav.go("compose", draft)
         } }
         item {
-            Item("Undo back to here", sub = "This one and everything after it go back", icon = Ic.Undo, tint = T.c.yellow, modifier = morph(ctx.spec)) {
+            ConfirmItem("Undo back to here", "Tap again to undo", sub = "This one and everything after it go back", icon = Ic.Undo, tint = T.c.yellow, modifier = morph(ctx.spec)) {
                 store.act("Undo") {
                     if (store.busy.containsKey(args.sessionId)) store.interrupt(args.sessionId)
                     store.api.post("/api/session/${args.sessionId}/revert/stage", jsonOf("messageID" to args.msg.id, "files" to true))
@@ -320,10 +299,10 @@ fun TimelineScreen(sessionId: String) {
         store.api.get("/api/session/$sessionId/message", mapOf("limit" to "100", "order" to "desc", "type" to "user"))["data"].arr.mapNotNull { it.obj }
     }) { msgs, _ ->
         ListScreen { ctx ->
-            item { Heading("Timeline", sub = many(msgs.size, "message"), modifier = morph(ctx.spec)) }
+            item { Heading("Timeline", sub = if (msgs.size == 100) "The latest 100" else many(msgs.size, "message"), modifier = morph(ctx.spec)) }
             items(msgs.size, key = { msgs[it]["id"].text }) { i ->
                 val m = msgs[i]
-                Item(m["text"].text.take(120), sub = relativeTime(m.path("time", "created").long), icon = Ic.Chat, tint = T.c.muted, maxTitleLines = 3, modifier = morph(ctx.spec)) {
+                Item(m["text"].text.take(120), sub = relativeTime(m.path("time", "created").long), maxTitleLines = 3, modifier = morph(ctx.spec)) {
                     nav.go("message", MessageArgs(sessionId, Msg(m["id"].text, m)))
                 }
             }
@@ -362,48 +341,35 @@ fun QueueScreen(sessionId: String) {
 @Composable
 fun ContextScreen(sessionId: String) {
     val store = LocalApp.current.store
+    val nav = LocalNav.current
     Loaded("ctx$sessionId", "Context", load = { store.api.data("/api/experimental/session/$sessionId/context-usage").obj ?: JsonObject(emptyMap()) }) { u, _ ->
         val used = u["used"].long
         val window = u["window"].long
-        val info = store.session(sessionId)
-        val tokens = info?.json?.get("tokens").obj
-        Box(Modifier.fillMaxSize().background(T.c.bg)) {
-            ListScreen(overlay = { Bezel(progress = if (window > 0) used.toFloat() / window else 0f) }) { ctx ->
-                item {
-                    Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Context", style = T.t.tiny, color = T.c.muted)
-                        Text(if (window > 0) "${(used * 100 / window)}%" else "—", style = T.t.display, color = T.c.accent)
-                        Text("${compactNumber(used)} / ${compactNumber(window)}", style = T.t.small, color = T.c.text)
-                    }
-                }
-                val maintain = u["maintainAt"].long
-                if (maintain > 0) item { Item("Compact automatically at", trailing = compactNumber(maintain), icon = Ic.Compact, tint = T.c.muted, modifier = morph(ctx.spec)) }
-                item { Item("Model", trailing = u.path("model", "id").text, icon = Ic.Model, tint = T.c.muted, modifier = morph(ctx.spec)) }
-                item { Section("Used so far", morph(ctx.spec)) }
-                item { Item("In", trailing = compactNumber(tokens["input"].long), modifier = morph(ctx.spec)) }
-                item { Item("Output", trailing = compactNumber(tokens["output"].long), modifier = morph(ctx.spec)) }
-                item { Item("Thinking", trailing = compactNumber(tokens["reasoning"].long), modifier = morph(ctx.spec)) }
-                item { Item("Cache read", trailing = compactNumber(tokens.path("cache", "read").long), modifier = morph(ctx.spec)) }
-                item { Item("Cost", trailing = String.format("$%.2f", info?.cost ?: 0.0), modifier = morph(ctx.spec)) }
-            }
-        }
-    }
-}
-
-@Composable
-fun ChildrenScreen(sessionId: String) {
-    val store = LocalApp.current.store
-    val nav = LocalNav.current
-    Loaded("children$sessionId", "Sub-sessions", load = {
-        store.api.get("/api/session", mapOf("parentID" to sessionId, "limit" to "50"))["data"].arr.mapNotNull { it.obj }.map { io.ocwatch.app.data.SessionInfo(it) }
-    }) { list, _ ->
+        val share = if (window > 0) (used * 100 / window).toInt() else -1
+        val tokens = store.session(sessionId)?.json?.get("tokens").obj
         ListScreen { ctx ->
-            item { Heading("Sub-sessions", sub = if (list.isEmpty()) "This session sent out no subagents" else "${list.size}", modifier = morph(ctx.spec)) }
-            // Each opens as a window of this conversation (going back to it), never as a conversation of its own.
-            items(list.size, key = { list[it].id }) { i ->
-                val w = Win.Agent(list[i].id)
-                // Back to the conversation, which opens the window over itself.
-                HelperLine(store, w, grouped = false) { WindowRequest.ask(store.rootOf(sessionId), w.key); nav.pop(2) }
+            item {
+                // Round the figure, not round the dial: there it ran through the clock and the scroll mark.
+                FigureRing(
+                    if (window > 0) used.toFloat() / window else 0f, if (share >= 0) "$share%" else "—",
+                    "${windowSize(used)} / ${windowSize(window)}", contextTint(share), morph(ctx.spec),
+                )
+            }
+            val maintain = u["maintainAt"].long
+            item {
+                Facts(listOfNotNull(
+                    u.path("model", "id").text.takeIf { it.isNotEmpty() }?.let { Fact("Model", it) },
+                    if (maintain > 0) Fact("Compacts at", windowSize(maintain)) else null,
+                ), morph(ctx.spec))
+            }
+            item {
+                Item("Compact it now", sub = "Sums up what was said so far", icon = Ic.Compact, modifier = morph(ctx.spec)) {
+                    store.act("Compact") { store.api.post("/api/session/$sessionId/compact", jsonOf()); store.toast("Compacting asked for"); nav.back() }
+                }
+            }
+            if (tokenTotal(tokens) > 0) {
+                item { Section("Used so far", morph(ctx.spec)) }
+                item { TokenKinds(tokens, emptyList(), morph(ctx.spec)) }
             }
         }
     }

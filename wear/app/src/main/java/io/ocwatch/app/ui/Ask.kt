@@ -245,6 +245,8 @@ fun splitQuotes(text: String): Pair<List<Quote>, String> {
         while (i < lines.size && lines[i].startsWith(">")) {
             val l = lines[i].removePrefix(">").removePrefix(" ")
             if (body.isEmpty() && source.isEmpty() && l.startsWith("From ") && l.endsWith(":")) source = l.removePrefix("From ").removeSuffix(":").trim()
+            // Messages from when the app spoke Chinese are still in the conversations.
+            else if (body.isEmpty() && source.isEmpty() && l.startsWith("引用自") && l.endsWith("：")) source = l.removePrefix("引用自").removeSuffix("：").trim()
             else body.append(if (body.isEmpty()) "" else "\n").append(l)
             i++
         }

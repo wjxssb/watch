@@ -42,7 +42,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Text
+import io.ocwatch.app.net.get
 import io.ocwatch.app.net.jsonOf
+import io.ocwatch.app.net.text
 import kotlinx.serialization.json.JsonObject
 
 /** Draft state shared between the composer and the pickers it opens. */
@@ -365,7 +367,10 @@ fun pctDecode(s: String): String {
 /** A PC path as a file URL, each part encoded (spaces, '#', '?' and non-ASCII names stay intact). */
 fun fileUri(path: String): String = "file://" + path.split('/').joinToString("/") { android.net.Uri.encode(it) }
 
-private val QUICK = listOf("Carry on", "Go ahead with your plan", "Stop a moment and say what you are doing", "Sum up where you are")
+/** What is said most often to a conversation at work, in the language it is held in: it goes out in the wearer's name. */
+internal fun quickReplies(said: String): List<String> =
+    if (said.any { it in '\u4e00'..'\u9fff' }) listOf("继续", "好的，按你的方案做", "先停一下，说明你现在在做什么", "总结当前进度")
+    else listOf("Carry on", "Go ahead with your plan", "Stop a moment and say what you are doing", "Sum up where you are")
 
 @Composable
 fun ComposeScreen(args: ComposeArgs) {
@@ -587,20 +592,23 @@ fun ComposeMoreScreen(more: ComposeMore) {
             item { Item("Put in now", sub = "After this step", icon = Ic.Bolt, selected = d.delivery == "steer", modifier = morph(ctx2.spec)) { d.delivery = "steer"; nav.back() } }
             item { Item("Queue", sub = "After this turn", icon = Ic.Stack, selected = d.delivery == "queue", modifier = morph(ctx2.spec)) { d.delivery = "queue"; nav.back() } }
         }
-        item { Item("Commands", sub = d.command?.let { "/$it" } ?: "Slash commands, skills", icon = Ic.Bolt, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("commands", d) } }
-        item { Toggle("Shell mode", d.shell, morph(ctx2.spec), icon = Ic.Terminal, sub = "Run straight, without the model") { d.shell = it; if (it) d.command = null } }
+        item { Item("Commands, skills", sub = d.command?.let { "/$it" }, icon = Ic.Bolt, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("commands", d) } }
+        item { Toggle("Shell mode", d.shell, morph(ctx2.spec), icon = Ic.Terminal, sub = "Without the model") { d.shell = it; if (it) d.command = null } }
         if (sid == null) {
             item { Section("New session", morph(ctx2.spec)) }
             item { Item("Folder", sub = d.directory.ifEmpty { "Default (home)" }, icon = Ic.Folder, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("directories", d) } }
             item { Item("Model", sub = d.model?.let { it.second + if (it.third.isEmpty()) "" else " · ${it.third}" } ?: "Default", icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("models", d) } }
             item { Item("Agent", sub = d.agent ?: "Default", icon = Ic.Agent, trailingIcon = Ic.Forward, modifier = morph(ctx2.spec)) { nav.go("agents", d) } }
         }
-        if (!d.shell && d.command == null) {
+        // Answers, so only where there is something to answer.
+        if (sid != null && !d.shell && d.command == null) {
+            val said = store.transcript(sid).items.lastOrNull { it.type == "user" }?.json?.get("text").text.ifEmpty { store.session(sid)?.title.orEmpty() }
+            val quick = quickReplies(said)
             item { Section("Quick replies", morph(ctx2.spec)) }
             // Added to what is already written (nothing typed is thrown away), then sent.
-            items(QUICK.size) { i ->
-                Item(QUICK[i], modifier = morph(ctx2.spec), maxTitleLines = 2) {
-                    d.text = listOf(d.text.trim(), QUICK[i]).filter { it.isNotEmpty() }.joinToString("\n")
+            items(quick.size) { i ->
+                Item(quick[i], modifier = morph(ctx2.spec), maxTitleLines = 2) {
+                    d.text = listOf(d.text.trim(), quick[i]).filter { it.isNotEmpty() }.joinToString("\n")
                     nav.back(); more.send(d.text)
                 }
             }

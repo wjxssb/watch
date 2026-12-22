@@ -31,7 +31,6 @@ object Ic {
     /** The app mark: a prompt chevron and cursor. */
     val Prompt = line("prompt", "M7,7.5 L12,12 L7,16.5", "M13.5,16.5 H18", width = 2.2f)
     val Plus = line("plus", "M12,5.5 V18.5", "M5.5,12 H18.5")
-    val Mic = line("mic", "M12,4 a2.8,2.8 0 0,1 2.8,2.8 V11.2 a2.8,2.8 0 0,1 -5.6,0 V6.8 A2.8,2.8 0 0,1 12,4z", "M6.5,11 a5.5,5.5 0 0,0 11,0", "M12,16.5 V20")
     val Keyboard = line("keyboard", "M4.5,7 H19.5 a1.5,1.5 0 0,1 1.5,1.5 V15.5 a1.5,1.5 0 0,1 -1.5,1.5 H4.5 a1.5,1.5 0 0,1 -1.5,-1.5 V8.5 A1.5,1.5 0 0,1 4.5,7z", "M9,14 H15", fills = listOf(dot(7f, 10.5f, 0.9f), dot(10.3f, 10.5f, 0.9f), dot(13.7f, 10.5f, 0.9f), dot(17f, 10.5f, 0.9f)))
     val Send = line("send", "M12,19 V5.5", "M6.5,11 L12,5.5 L17.5,11")
     val Stop = line("stop", "M8,8 H16 V16 H8z", width = 2.2f)
@@ -95,13 +94,11 @@ object Ic {
     val Branch = line("branch", "M7,5 V19", "M17,5 V8 a5,5 0 0,1 -5,5 H7", fills = listOf(dot(7f, 4.5f, 1.6f), dot(17f, 4.5f, 1.6f), dot(7f, 19.5f, 1.6f)))
     val Target = line("target", "M12,4 a8,8 0 1,0 0.01,0", "M12,8.5 a3.5,3.5 0 1,0 0.01,0", fills = listOf(dot(12f, 12f, 1.1f)))
     val Book = line("book", "M5,5 H10.5 a1.5,1.5 0 0,1 1.5,1.5 V19.5 a1.5,1.5 0 0,0 -1.5,-1.5 H5z", "M19,5 H13.5 a1.5,1.5 0 0,0 -1.5,1.5 V19.5 a1.5,1.5 0 0,1 1.5,-1.5 H19z")
-    val Puzzle = line("puzzle", "M9,5 a2,2 0 0,1 4,0 V6.5 H17.5 V11 H19 a2,2 0 0,1 0,4 H17.5 V19.5 H13 V18 a2,2 0 0,0 -4,0 V19.5 H4.5 V15 H6 a2,2 0 0,0 0,-4 H4.5 V6.5 H9z")
     val Chart = line("chart", "M5,19.5 V11", "M10,19.5 V5", "M15,19.5 V13.5", "M20,19.5 V8.5", width = 2.2f)
     val Link = line("link", "M10,14 a4,4 0 0,0 5.7,0 l3,-3 a4,4 0 0,0 -5.7,-5.7 l-1.2,1.2", "M14,10 a4,4 0 0,0 -5.7,0 l-3,3 a4,4 0 0,0 5.7,5.7 l1.2,-1.2")
     val Power = line("power", "M12,4 V11.5", "M7.5,6.8 a7,7 0 1,0 9,0")
     val Info = line("info", "M12,4 a8,8 0 1,0 0.01,0", "M12,11 V16.5", fills = listOf(dot(12f, 7.9f, 1.15f)))
     val Pin = line("pin", "M9,4 H15 L14,9.5 L17,13 H7 L10,9.5z", "M12,13 V20")
-    val Rotate = line("rotate", "M12,4 a8,8 0 1,0 8,8", "M12,4 H16.5", "M12,4 V8.5")
     val Phone = line("phone", "M8.5,3.5 H15.5 a1.5,1.5 0 0,1 1.5,1.5 V19 a1.5,1.5 0 0,1 -1.5,1.5 H8.5 A1.5,1.5 0 0,1 7,19 V5 A1.5,1.5 0 0,1 8.5,3.5z", "M10.5,17.5 H13.5")
     val Text = line("text", "M5,6.5 H19", "M12,6.5 V18.5", "M9,18.5 H15")
     val ArrowUp = line("arrowUp", "M12,19 V5.5", "M6.5,11 L12,5.5 L17.5,11", width = 2.2f)
@@ -109,7 +106,6 @@ object Ic {
     /** The desktop keys (the live window's key pad), drawn like the rest. */
     val Paste = line("paste", "M8.5,5 H6.5 A1.5,1.5 0 0,0 5,6.5 V19 a1.5,1.5 0 0,0 1.5,1.5 H17.5 a1.5,1.5 0 0,0 1.5,-1.5 V6.5 A1.5,1.5 0 0,0 17.5,5 H15.5", "M9.5,3.5 H14.5 a1,1 0 0,1 1,1 V6 a1,1 0 0,1 -1,1 H9.5 a1,1 0 0,1 -1,-1 V4.5 A1,1 0 0,1 9.5,3.5z", "M12,10.5 V16.5", "M9.5,14 L12,16.5 L14.5,14")
     val Backspace = line("backspace", "M9,6 H18.5 a1.5,1.5 0 0,1 1.5,1.5 V16.5 a1.5,1.5 0 0,1 -1.5,1.5 H9 L3.5,12z", "M11.5,9.5 L16,14.5", "M16,9.5 L11.5,14.5")
-    val DeleteKey = line("delete-key", "M15,6 H5.5 A1.5,1.5 0 0,0 4,7.5 V16.5 a1.5,1.5 0 0,0 1.5,1.5 H15 L20.5,12z", "M8,9.5 L12.5,14.5", "M12.5,9.5 L8,14.5")
     val Tab = line("tab", "M4,12 H16.5", "M12.5,8 L16.5,12 L12.5,16", "M20,7 V17")
     /** The caret at a line's start / end (unlike Tab's arrow). */
     val Home = line("home-key", "M5.5,6 V18", "M9.5,9 H19", "M9.5,15 H15.5")

@@ -45,7 +45,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 
-private fun actionName(action: String): String = when (action) {
+/** What a permission is for, in words. */
+internal fun actionName(action: String): String = when (action) {
     "shell", "bash" -> "Run commands"
     "edit", "write", "patch" -> "Change files"
     "read" -> "Read files"
@@ -89,7 +90,7 @@ fun PermissionSheet(req: JsonObject) {
                 item { Item("Always allow", sub = req["save"].arr.joinToString(", ") { it.text }.ifEmpty { "It will not ask again for this kind" }, icon = Ic.Check, tint = T.c.green, modifier = morph(lc.spec)) { store.act("Allow") { store.replyPermission(req, "always") } } }
                 item { Item("Refuse", icon = Ic.Close, tint = T.c.red, modifier = morph(lc.spec)) { store.act("Refuse") { store.replyPermission(req, "reject") } } }
                 item { Item("Refuse and say why", icon = Ic.Keyboard, tint = T.c.red, modifier = morph(lc.spec)) { reject("Tell it what to do", null) } }
-                item { Item("Back", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { more = false } }
+                if (!swipeClosesMenus) item { Item("Back", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { more = false } }
             }
         }
         return
@@ -241,7 +242,7 @@ fun FormSheet(form: JsonObject) {
                             Item(custom[i], selected = true, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) { answers[key] = picked - custom[i] }
                         }
                         if (f["custom"].bool || options.isEmpty()) item(key = "ma$key") {
-                            Item("Something else…", icon = Ic.Keyboard, tint = T.c.muted, modifier = morph(ctx.spec)) { editing = key; input(f["title"].text.ifEmpty { "In" }, null) }
+                            Item("Something else…", icon = Ic.Keyboard, tint = T.c.muted, modifier = morph(ctx.spec)) { editing = key; input(f["title"].text.ifEmpty { "Answer" }, null) }
                         }
                     }
                     options.isNotEmpty() -> {
@@ -255,7 +256,7 @@ fun FormSheet(form: JsonObject) {
                             val isCustom = cur.isNotEmpty() && options.none { it["value"].text == cur }
                             Item(if (isCustom) cur else "Other…", icon = Ic.Keyboard, tint = T.c.muted, selected = isCustom, modifier = morph(ctx.spec)) {
                                 // what it holds now, so a word can be put in or taken out instead of typed again
-                                editing = key; input(f["title"].text.ifEmpty { "In" }, cur.ifEmpty { null })
+                                editing = key; input(f["title"].text.ifEmpty { "Answer" }, cur.ifEmpty { null })
                             }
                         }
                     }
@@ -264,7 +265,7 @@ fun FormSheet(form: JsonObject) {
                         Item(
                             cur.ifEmpty { f["placeholder"].text.ifEmpty { "Tap to write" } }, icon = Ic.Keyboard,
                             titleColor = if (cur.isEmpty()) T.c.muted else T.c.text, maxTitleLines = 6, modifier = morph(ctx.spec),
-                        ) { editing = key; input(f["title"].text.ifEmpty { "In" }, cur) }
+                        ) { editing = key; input(f["title"].text.ifEmpty { "Answer" }, cur) }
                     }
                 }
             }

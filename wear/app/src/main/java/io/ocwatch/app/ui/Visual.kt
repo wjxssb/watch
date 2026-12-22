@@ -84,39 +84,64 @@ fun RingGauge(rings: List<Ring>, center: String, sub: String, modifier: Modifier
             Icon(Ic.Computer, null, Modifier.size(16.dp), tint = T.c.faint)
         }
         Spacer(Modifier.height(5.dp))
+        // The legend sits low on the dial, where the glass has narrowed: two to a line, close together about the middle,
+        // so its words stay off the curve and apart from each other.
         for (pair in rings.chunked(2)) {
-            // The legend sits low on the dial, where the glass has narrowed: it keeps its words off the curve
-            // instead of having them sliced (looked at 2026-12-03, 内存 97% lost its last character).
-            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
                 for (r in pair) Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(7.dp).clip(CircleShape).background(r.color))
                     Spacer(Modifier.width(4.dp))
-                    Text(r.label, style = T.t.tiny, color = T.c.muted)
+                    Text(r.label, style = T.t.tiny, color = T.c.muted, maxLines = 1)
                     Spacer(Modifier.width(4.dp))
-                    Text(r.value, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.text)
+                    Text(r.value, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1)
                 }
             }
         }
     }
 }
 
-/** Daily activity as bars; the last bar (today) is highlighted. */
+/** One ring round one figure: how full something is, with the figure read in the middle of it. */
 @Composable
-fun ActivityBars(values: List<Long>, modifier: Modifier = Modifier, height: Dp = 54.dp) {
-    val color = T.c.accent
-    val dim = T.c.accentDim
-    val max = (values.maxOrNull() ?: 1L).coerceAtLeast(1L).toFloat()
-    Canvas(modifier.fillMaxWidth().height(height)) {
-        if (values.isEmpty()) return@Canvas
-        val n = values.size
-        val gap = 2.dp.toPx()
-        val bw = ((size.width - gap * (n - 1)) / n).coerceAtLeast(1f)
-        values.forEachIndexed { i, v ->
-            val h = (size.height * (v / max)).coerceAtLeast(if (v > 0) 2.dp.toPx() else 1f)
-            drawRoundRect(
-                if (i == n - 1) color else if (v > 0) color.copy(alpha = 0.55f) else dim.copy(alpha = 0.5f),
-                Offset(i * (bw + gap), size.height - h), Size(bw, h), CornerRadius(bw / 2.5f),
-            )
+fun FigureRing(fraction: Float, figure: String, under: String, color: Color, modifier: Modifier = Modifier, size: Dp = 112.dp) {
+    val track = T.c.line
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(size)) {
+            val w = 7.dp.toPx()
+            val tl = Offset(w / 2, w / 2)
+            val sz = Size(this.size.width - w, this.size.height - w)
+            drawArc(track, -90f, 360f, false, tl, sz, style = Stroke(w))
+            drawArc(color, -90f, 360f * fraction.coerceIn(0.012f, 1f), false, tl, sz, style = Stroke(w, cap = StrokeCap.Round))
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(figure, style = T.t.display, color = color, maxLines = 1)
+            Text(under, style = T.t.tiny, color = T.c.muted, maxLines = 1)
+        }
+    }
+}
+
+/** One thing known: its name, what it is, and a dot of colour before it where the colour says something. */
+class Fact(val name: String, val value: String, val dot: Color? = null)
+
+/**
+ * Things to read, not to press, as the lines of one card: a row each looked like a button for every number and made a
+ * page of figures a long way to scroll. In a large text size a name and its value that do not fit side by side stand
+ * one above the other; a value too long even for that is cut in its middle, where a name says least.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun Facts(facts: List<Fact>, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.c.surface).padding(horizontal = 14.dp, vertical = 8.dp)) {
+        for (f in facts) androidx.compose.foundation.layout.FlowRow(
+            Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(Modifier.heightIn(min = 20.dp).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (f.dot != null) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(f.dot))
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(f.name, style = T.t.tiny, color = T.c.muted, maxLines = 1)
+            }
+            Text(f.value, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
         }
     }
 }
@@ -134,25 +159,6 @@ fun ShareBar(parts: List<Triple<String, Long, Color>>, modifier: Modifier = Modi
             Spacer(Modifier.width(5.dp))
             Text(label, style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Text("${(v * 100 / total).toInt()}%", style = T.t.tiny, color = T.c.muted)
-        }
-    }
-}
-
-/** Additions and deletions as one two-colour bar. */
-@Composable
-fun ChangeBar(additions: Long, deletions: Long, files: Int, modifier: Modifier = Modifier) {
-    val total = (additions + deletions).coerceAtLeast(1L).toFloat()
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        if (files == 0) Text("Clean", style = T.t.tiny, color = T.c.green)
-        else {
-            Row(Modifier.width(44.dp).height(6.dp).clip(CircleShape).background(T.c.line)) {
-                if (additions > 0) Box(Modifier.weight(additions / total).fillMaxHeight().background(T.c.green))
-                if (deletions > 0) Box(Modifier.weight(deletions / total).fillMaxHeight().background(T.c.red))
-            }
-            Spacer(Modifier.width(5.dp))
-            Text("+$additions", style = T.t.tiny, color = T.c.green)
-            Spacer(Modifier.width(3.dp))
-            Text("−$deletions", style = T.t.tiny, color = T.c.red)
         }
     }
 }
@@ -313,6 +319,29 @@ private fun ProjectCard(project: JsonObject, trees: List<Tree>, modifier: Modifi
 internal class Tree(val directory: String, val root: Boolean, val branch: String, val files: Int, val additions: Long, val deletions: Long, val sessions: Int, val running: Int, val git: Boolean)
 
 /**
+ * The [n] projects last talked in, of those whose folder is still there. The PC's own "active" is no order to go by: it
+ * moves with every question about a folder, the watch's too, so what was once shown was kept by being looked at. And
+ * most of the PC's list are folders long gone (367 of 516, 2026-12-21).
+ */
+internal suspend fun recentProjects(store: io.ocwatch.app.data.Store, n: Int): List<JsonObject> {
+    if (store.sessions.isEmpty()) runCatching { store.refreshSessions() }   // opened before the list had come
+    val talked = store.sessions.groupBy { it.json["projectID"].text }.mapValues { (_, l) -> l.maxOf { it.updated } }
+    val all = store.api.get("/api/project").arr.mapNotNull { it.obj }
+        .filter { p -> val c = p["canonical"].text; !c.contains("/.local/") && !c.startsWith("/tmp") && c != "/" }
+        .sortedByDescending { maxOf(talked[it["id"].text] ?: 0L, it.path("time", "updated").long) }.take(n * 3)
+    val there = mutableListOf<JsonObject>()
+    // No more of them asked about than it takes (a few to spare in each go: some are gone).
+    for (some in all.chunked(n + 4)) {
+        there += coroutineScope {
+            // No answer at all is no reason to leave one out.
+            some.map { p -> async { p.takeIf { runCatching { store.api.folderThere(p["canonical"].text) }.getOrDefault(true) } } }.awaitAll().filterNotNull()
+        }
+        if (there.size >= n) break
+    }
+    return there.take(n)
+}
+
+/**
  * Worktrees as a branch graph: a trunk for the main checkout, a branch curving off for each worktree,
  * the node coloured by state (running, changed, clean) and the size of the change drawn as a bar.
  */
@@ -321,10 +350,8 @@ fun WorktreesScreen() {
     val app = LocalApp.current
     val store = app.store
     val nav = LocalNav.current
-    Loaded("worktrees", "Worktrees", load = {
-        val projects = store.api.get("/api/project").arr.mapNotNull { it.obj }
-            .filter { p -> val c = p["canonical"].text; !c.contains("/.local/") && !c.startsWith("/tmp") && c != "/" }
-            .sortedByDescending { it.path("time", "active").long }.take(8)
+    Loaded("worktrees", "Projects", load = {
+        val projects = recentProjects(store, 8)
         coroutineScope {
             projects.map { p ->
                 async {
@@ -346,8 +373,7 @@ fun WorktreesScreen() {
                 }
             }.awaitAll()
         }
-    }) { groups, reload ->
-
+    }) { groups, _ ->
         // One card per project (the user, 2026-12-04: a legend of four words squeezed the last one off the dial, and
         // folder fragments as headings looked broken). Each checkout says its own state in words and colour, so no
         // legend is needed: running, changed (with its size), clean, or not under Git.
@@ -356,7 +382,7 @@ fun WorktreesScreen() {
                 val running = groups.sumOf { g -> g.second.count { it.running > 0 } }
                 val changed = groups.sumOf { g -> g.second.count { it.git && it.files > 0 } }
                 Column(morph(ctx.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Worktrees", style = T.t.title, color = T.c.text)
+                    Text("Projects", style = T.t.title, color = T.c.text)
                     Spacer(Modifier.height(3.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         CountChip(Ic.Folder, groups.size, T.c.muted)
@@ -372,7 +398,6 @@ fun WorktreesScreen() {
                 }
             }
             if (groups.isEmpty()) item { Text("No projects", style = T.t.small, color = T.c.muted, textAlign = TextAlign.Center, modifier = morph(ctx.spec).padding(10.dp)) }
-            item { Item("Refresh", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec), onClick = reload) }
         }
     }
 }

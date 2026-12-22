@@ -95,7 +95,7 @@ fun Home() {
         if (store.sessionsLoaded && store.sessions.isEmpty()) item {
             Icon(Ic.Chat, "No sessions yet", morph(ctx.spec).padding(16.dp).size(26.dp), tint = T.c.faint)
         }
-        if (!store.sessionsLoaded && store.conn != Conn.Offline) item { Dots(modifier = morph(ctx.spec).padding(12.dp)) }
+        if (!store.sessionsLoaded && store.sessions.isEmpty() && store.conn != Conn.Offline) item { Dots(modifier = morph(ctx.spec).padding(12.dp)) }
         if (earlier.value && store.sessionsCursor != null) item {
             Item("Earlier", icon = Ic.Clock, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act { store.moreSessions() } }
         }
@@ -106,22 +106,22 @@ fun Home() {
 private const val RECENT = 3
 
 /**
- * The connection as one dot: green, amber breathing while connecting, red. A moment's connecting is not shown: the way
- * in has just closed on its check when this first appears, and amber right after it (2026-12-21, on the watch) said
- * the opposite.
+ * The connection as one dot: green, a quiet grey breathing while connecting, red offline. Connecting is what every
+ * opening begins with and is no trouble, so it has no colour of trouble (2026-12-21, the user); a blink of the link is
+ * not shown at all.
  */
 @Composable
 fun StatusDot(now: Conn, size: androidx.compose.ui.unit.Dp = 7.dp) {
-    var conn by remember { mutableStateOf(if (now == Conn.Connecting) Conn.Online else now) }
+    var conn by remember { mutableStateOf(now) }
     LaunchedEffect(now) {
-        if (now == Conn.Connecting) delay(1200)
+        if (now == Conn.Connecting && conn == Conn.Online) delay(1200)
         conn = now
     }
     val pulse = if (conn == Conn.Connecting) {
         val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "conn")
         t.animateFloat(0.3f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(650), androidx.compose.animation.core.RepeatMode.Reverse), label = "breath").value
     } else 1f
-    Box(Modifier.size(size).graphicsLayer { alpha = pulse }.clip(CircleShape).background(when (conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.yellow; else -> T.c.red }))
+    Box(Modifier.size(size).graphicsLayer { alpha = pulse }.clip(CircleShape).background(when (conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.muted; else -> T.c.red }))
 }
 
 /**
@@ -201,7 +201,7 @@ internal fun projectName(dir: String): String {
     return name.removeSuffix("-wt")
 }
 
-private val CONTAINERS = setOf("src", "projects", "project", "code", "repos", "git", "documents", "desktop", "Documents", "Desktop", "dev", "work")
+private val CONTAINERS = setOf("src", "projects", "project", "code", "repos", "git", "documents", "desktop", "文档", "桌面", "dev", "work")
 
 /** A steady colour per project (the same project always the same). */
 @Composable
@@ -220,23 +220,29 @@ internal fun topicIcon(title: String): androidx.compose.ui.graphics.vector.Image
 
 private val TOPICS: List<Pair<Regex, androidx.compose.ui.graphics.vector.ImageVector>> = listOf(
     topic("手柄|游戏", "gta game steam controller gamepad xbox sunshine moonlight") to Ic.Gamepad,
-    topic("Watch", "watch wear") to Ic.Clock,
-    topic("修复|报错|错误|崩溃|卡住|卡死", "bug fix crash") to Ic.Wrench,
+    topic("手表", "watch wear") to Ic.Clock,
+    topic("修复|报错|错误|崩溃|卡住|卡死|卡顿|排查|无响应", "bug fix crash troubleshoot") to Ic.Wrench,
     topic("审查|审核", "review codex") to Ic.Eye,
     topic("视频|播放|音频|声音", "video audio") to Ic.Play,
-    topic("图片|图像|截图|视觉|渲染", "image screenshot vision blender gimp render") to Ic.Image,
+    topic("图片|图像|截图|视觉|渲染|相机|摄像头|照片|插画|动画|壁纸", "image screenshot vision blender gimp render camera svg") to Ic.Image,
     topic("网页|浏览器|网站|下载", "browser chrome web") to Ic.Globe,
-    topic("Memory", "memory hindsight") to Ic.Book,
+    topic("记忆", "memory hindsight") to Ic.Book,
     topic("界面|设计|侧栏|布局|样式", "ui design panel") to Ic.Sliders,
     topic("分支|快照", "git github pr(?![A-Za-z0-9]) pull.request merge branch snapshot") to Ic.Branch,
-    topic("Tests", "test qualif") to Ic.Check,
+    topic("测试", "test qualif") to Ic.Check,
     topic("模型|显卡", "model gpu vllm qwen glm bonsai") to Ic.Model,
     topic("终端|命令", "terminal shell ssh") to Ic.Terminal,
     topic("文件|文档|报告", "file pdf word ppt docs?(?![A-Za-z0-9]) report") to Ic.File,
-    topic("考试|作业|课程", "homework exam cs\\d ece math m116") to Ic.Book,
+    topic("考试|作业|课程|复习|讲解|套题|学习", "homework exam cs.?\\d ece math m116 lecture") to Ic.Book,
     topic("安全|权限|沙箱", "security sandbox") to Ic.Shield,
     topic("上线|部署|发布", "deploy release go.?live") to Ic.Bolt,
     topic("数据|图表|统计|性能", "chart perf") to Ic.Chart,
+    topic("求职|简历|面试|投递", "resume interview") to Ic.Form,
+    topic("翻译|英语|发音", "translat") to Ic.Text,
+    topic("更新|升级|安装|驱动", "update upgrade install driver") to Ic.Refresh,
+    topic("调研|研究|推荐|选型|对比", "research compare") to Ic.Search,
+    topic("电脑|桌面|微信|系统", "desktop computer linux") to Ic.Computer,
+    topic("进度|状态|验收", "status progress") to Ic.Gauge,
 )
 
 /**
@@ -246,7 +252,7 @@ private val TOPICS: List<Pair<Regex, androidx.compose.ui.graphics.vector.ImageVe
 private fun topic(zh: String, en: String): Regex =
     Regex(zh + "|" + en.split(' ').filter { it.isNotEmpty() }.joinToString("|") { "(?<![A-Za-z0-9])$it" })
 
-/** How long ago, in two or three characters: 刚刚, 5分, 3时, 昨天, 4天, 11/27 (also for a time in the future). */
+/** How long ago, in two or three characters: now, 5m, 3h, 1d, 4d, 11/27 (also for a time in the future). */
 internal fun shortAgo(ms: Long, now: Long = System.currentTimeMillis()): String {
     if (ms <= 0) return ""
     val s = (now - ms) / 1000
@@ -256,10 +262,9 @@ internal fun shortAgo(ms: Long, now: Long = System.currentTimeMillis()): String 
     val days = java.time.temporal.ChronoUnit.DAYS.between(then, today)       // calendar days, not 24-hour spans
     return when {
         s < -120 -> "${then.monthValue}/${then.dayOfMonth}"                    // ahead of this watch's clock: its date
-        s < 60 -> "just now"
+        s < 60 -> "now"
         s < 3600 -> "${s / 60}m"
         days == 0L -> "${s / 3600}h"
-        days == 1L -> "yesterday"
         days < 7 -> "${days}d"
         else -> "${then.monthValue}/${then.dayOfMonth}"
     }

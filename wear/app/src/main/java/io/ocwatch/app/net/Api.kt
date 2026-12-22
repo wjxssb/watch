@@ -101,6 +101,12 @@ class Api(private val link: Link) {
         return b.build()
     }
 
+    /** [url], once the way to the PC is there ([Link.baseUrlSoon]). */
+    private suspend fun urlSoon(path: String, query: Map<String, String?> = emptyMap()): okhttp3.HttpUrl {
+        link.baseUrlSoon()
+        return url(path, query) ?: throw ApiException(0, "not_connected", "Not connected")
+    }
+
     fun authorized(builder: Request.Builder): Request.Builder = builder.header("authorization", authHeader())
 
     private suspend fun execute(request: Request, client: OkHttpClient = http): Response =
@@ -126,7 +132,7 @@ class Api(private val link: Link) {
         query: Map<String, String?> = emptyMap(),
         headers: Map<String, String> = emptyMap(),
     ): String = withContext(Dispatchers.IO) {
-        val u = url(path, query) ?: throw ApiException(0, "not_connected", "Not connected")
+        val u = urlSoon(path, query)
         val rb = when {
             body != null -> body.toString().toRequestBody(jsonType)
             method == "POST" || method == "PUT" || method == "PATCH" -> "{}".toRequestBody(jsonType)
@@ -169,11 +175,20 @@ class Api(private val link: Link) {
         return r["data"] ?: r
     }
 
+    /**
+     * Whether a folder is there on the PC. Only the answer's status is waited for, not the list of what is in it: that
+     * is half a megabyte for some folders, and nobody asked for it.
+     */
+    suspend fun folderThere(path: String): Boolean = withContext(Dispatchers.IO) {
+        val u = urlSoon("/api/fs/list", mapOf("path" to path))
+        execute(authorized(Request.Builder().url(u)).get().build()).use { it.code !in setOf(400, 403, 404, 500) }
+    }
+
     fun loc(directory: String?): Map<String, String?> =
         if (directory.isNullOrEmpty()) emptyMap() else mapOf("location[directory]" to directory)
 
     suspend fun bytes(path: String, query: Map<String, String?> = emptyMap()): ByteArray = withContext(Dispatchers.IO) {
-        val u = url(path, query) ?: throw ApiException(0, "not_connected", "Not connected")
+        val u = urlSoon(path, query)
         execute(authorized(Request.Builder().url(u)).build()).use { res ->
             if (!res.isSuccessful) throw ApiException(res.code, "", "HTTP ${res.code}")
             res.body.bytes()
@@ -205,7 +220,7 @@ class Api(private val link: Link) {
         timeoutSeconds: Long,
         onProgress: (Long, Long) -> Unit,
     ): java.io.File = withContext(Dispatchers.IO) {
-        val u = url(path, query) ?: throw ApiException(0, "not_connected", "Not connected")
+        val u = urlSoon(path, query)
         // A transcode on the PC runs before the first byte arrives: this read waits for it.
         val client = streamHttp.newBuilder().readTimeout(timeoutSeconds, TimeUnit.SECONDS).build()
         val part = java.io.File(into.parentFile, into.name + ".part")
@@ -242,7 +257,7 @@ class Api(private val link: Link) {
     }
 
     suspend fun postBytes(path: String, payload: ByteArray, query: Map<String, String?> = emptyMap()): ByteArray = withContext(Dispatchers.IO) {
-        val u = url(path, query) ?: throw ApiException(0, "not_connected", "Not connected")
+        val u = urlSoon(path, query)
         val req = authorized(Request.Builder().url(u)).post(payload.toRequestBody("application/octet-stream".toMediaType())).build()
         execute(req).use { res ->
             if (!res.isSuccessful) throw ApiException(res.code, "", "HTTP ${res.code}")
@@ -259,7 +274,7 @@ class Api(private val link: Link) {
      * Returns the reply and, for picture requests, the image bytes.
      */
     suspend fun feed(body: JsonElement, timeoutSeconds: Long = 45): Pair<JsonObject, ByteArray?> = withContext(Dispatchers.IO) {
-        val u = url("/watch/feed") ?: throw ApiException(0, "not_connected", "Not connected")
+        val u = urlSoon("/watch/feed")
         val req = authorized(Request.Builder().url(u)).post(body.toString().toRequestBody(jsonType)).build()
         val client = if (timeoutSeconds > 40) streamHttp.newBuilder().readTimeout(timeoutSeconds, TimeUnit.SECONDS).build() else http
         execute(req, client).use { res ->
