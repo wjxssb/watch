@@ -136,7 +136,7 @@ internal fun ThinkRow(part: Part, onOpen: () -> Unit) {
     val ms = thoughtMs(part)
     val press = rememberPress()
     Row(
-        Modifier.fillMaxWidth().pressScale(press).clip(RoundedCornerShape(14.dp)).background(T.c.surface).pressClick(press, onClick = onOpen)
+        Modifier.fillMaxWidth().pressScale(press).clip(CardShape).background(T.c.surface).pressClick(press, onClick = onOpen)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

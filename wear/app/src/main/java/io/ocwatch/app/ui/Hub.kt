@@ -339,7 +339,7 @@ fun RunningScreen(sessionId: String) {
             if (mine.isNotEmpty()) item { Section("Terminal commands", morph(ctx.spec)) }
             items(mine.size, key = { "h" + mine[it]["id"].text }) { i ->
                 val sh = mine[i]
-                Item(sh["command"].text.take(80), sub = when (sh["status"].text) { "running" -> "Running"; "exited" -> "Ended · exit ${sh["exit"].long}"; else -> sh["status"].text }, icon = Ic.Terminal, tint = if (sh["status"].text == "running") T.c.accent else T.c.muted, maxTitleLines = 2, modifier = morph(ctx.spec)) {
+                Item(commandTitle(sh["command"].text), sub = when (sh["status"].text) { "running" -> "Running"; "exited" -> "Ended · exit ${sh["exit"].long}"; else -> sh["status"].text }, icon = Ic.Terminal, tint = if (sh["status"].text == "running") T.c.accent else T.c.muted, maxTitleLines = 2, modifier = morph(ctx.spec)) {
                     nav.go("shell", sh)
                 }
             }

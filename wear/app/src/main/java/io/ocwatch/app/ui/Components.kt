@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -41,6 +42,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,6 +60,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -184,9 +187,9 @@ fun RimPosition(state: TransformingLazyColumnState, keys: List<Pair<Any, Any>>, 
     val at by remember(state) { derivedStateOf { readSpan(state, keysNow, heights, gapPx) } }
     val track = T.c.line
     val accent = T.c.accent
-    val span = at ?: if (earlier) 0f to 1f else return      // all of what is loaded fits: still say that more is earlier
-    val (pos, len) = span
     Canvas(modifier.fillMaxSize()) {
+        // Read while drawing: a scroll redraws the rim and composes nothing again.
+        val (pos, len) = at ?: if (earlier) 0f to 1f else return@Canvas      // all of what is loaded fits: still say that more is earlier
         val w = 3.dp.toPx()
         val inset = w / 2 + 1.dp.toPx()
         val topLeft = Offset(inset, inset)
@@ -320,15 +323,68 @@ fun ListScreen(
     }
 }
 
-/** The same at the bottom, lighter: rows leave the dial gradually instead of being sliced by its edge. */
+/**
+ * The same at the bottom, lighter: rows leave the dial gradually instead of being sliced by its edge. [under]: how high
+ * a button standing there reaches ([UNDER_ROUND], [UNDER_ACTION]); the text is gone just before it, not a line sooner.
+ */
 @Composable
-fun BoxScope.BottomFade() {
+fun BoxScope.BottomFade(under: Dp = 0.dp) {
     val bg = T.c.bg
-    Box(
-        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(24.dp)
-            .background(Brush.verticalGradient(0f to Color.Transparent, 1f to bg)),
-    )
+    val solid by androidx.compose.animation.core.animateDpAsState(under, tween(220), label = "fade")
+    androidx.compose.foundation.Canvas(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(56.dp)) {
+        val soft = (if (solid > 12.dp) 12.dp else 24.dp - solid).toPx()
+        val from = size.height - solid.toPx() - soft
+        drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to bg, startY = from, endY = from + soft), Offset(0f, from), androidx.compose.ui.geometry.Size(size.width, size.height - from))
+    }
 }
+
+/** What [BottomRound] and [FloatingAction] take of the foot of the dial. */
+val UNDER_ROUND = 22.dp
+val UNDER_ACTION = 38.dp
+
+/**
+ * What reaches the curve of the dial goes out along it, instead of being cut off mid-letter by the edge: the corners of
+ * a wide row near the top or the bottom, where the dial is narrower than the row. Under the rim's own marks.
+ */
+@Composable
+fun BoxScope.RimFade() {
+    val bg = T.c.bg
+    // Only the last few dp: a letter near the edge stays readable until the edge is really there.
+    Box(Modifier.matchParentSize().drawWithCache {
+        val r = minOf(size.width, size.height) / 2f
+        val rim = Brush.radialGradient(0f to Color.Transparent, 0.945f to Color.Transparent, 0.99f to bg, 1f to bg, center = Offset(size.width / 2f, size.height / 2f), radius = r)
+        onDrawBehind { drawRect(rim) }
+    })
+}
+
+/**
+ * The one place for a small round button over a list: at the foot of the dial, against its edge, where the curve leaves
+ * no room for a whole line anyway, and small, so the text keeps the dial (2026-12-21, the user: 它会挤压看文字; use with
+ * BottomFade([UNDER_ROUND])). The finger's room is larger than the button, and what lights up under a finger is the
+ * button, not that room (the same day: 方格形的和圆的并不匹配).
+ */
+@Composable
+fun BoxScope.BottomRound(icon: ImageVector, description: String, tint: Color = T.c.accent, mark: Boolean = false, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val press = rememberPress(0.9f)
+    Box(Modifier.align(Alignment.BottomCenter).size(56.dp, 34.dp).pressRoom(press) { Haptics.tick(ctx); onClick() }, contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.padding(bottom = ROUND_GAP).size(ROUND).pressScale(press)) {
+            Box(Modifier.matchParentSize().clip(CircleShape).background(T.c.surfaceHi).pressGlow(press), contentAlignment = Alignment.Center) {
+                Icon(icon, description, Modifier.size(12.dp), tint = tint)
+            }
+            // The mark sits on the button's rim, outside its round clip: inside it, the circle cut the dot into a
+            // half-moon smudge at the top right (seen on the watch 2026-12-05). A ring of the page's black keeps it apart.
+            androidx.compose.animation.AnimatedVisibility(
+                mark, Modifier.align(Alignment.TopEnd).offset(x = 1.dp, y = (-1).dp),
+                enter = androidx.compose.animation.scaleIn(androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = 500f)),
+                exit = androidx.compose.animation.scaleOut(),
+            ) { Box(Modifier.size(8.dp).background(T.c.bg, CircleShape).padding(1.5.dp).background(T.c.accent, CircleShape)) }
+        }
+    }
+}
+
+private val ROUND = 20.dp
+private val ROUND_GAP = 5.dp
 
 /** Darkens the strip under the clock so scrolled content never tangles with the curved time text. */
 @Composable
@@ -476,10 +532,11 @@ fun Toggle(title: String, checked: Boolean, modifier: Modifier = Modifier, icon:
 }
 
 @Composable
-fun Tag(text: String, color: Color = T.c.muted, modifier: Modifier = Modifier) {
+fun Tag(text: String, color: Color = T.c.muted, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
     Text(
         text, style = T.t.tiny, color = color, maxLines = 1,
-        modifier = modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.14f)).padding(horizontal = 6.dp, vertical = 1.5.dp),
+        modifier = modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.14f))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 6.dp, vertical = 1.5.dp),
     )
 }
 
@@ -501,7 +558,7 @@ fun BoxScope.FloatingAction(
     androidx.compose.animation.AnimatedVisibility(
         visible = visible,
         // Close to the edge and slim, so the screen does not look bottom-heavy; narrow enough for the curve there.
-        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp),
         enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
         exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut(),
     ) {
@@ -510,9 +567,8 @@ fun BoxScope.FloatingAction(
         val bg by androidx.compose.animation.animateColorAsState(if (enabled) container else T.c.surfaceHi, tween(260), label = "bg")
         val press = rememberPress(0.94f)
         Row(
-            Modifier.height(30.dp).widthIn(min = 70.dp, max = 96.dp)
+            Modifier.height(29.dp).widthIn(min = 70.dp, max = 96.dp)
                 .pressScale(press)
-                .shadow(6.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
                 .clip(CircleShape).background(bg)
                 .pressClick(press, enabled = enabled) { Haptics.click(ctx); onClick() }
                 .padding(horizontal = 13.dp)
@@ -840,6 +896,13 @@ fun Modifier.pressClick(p: Press, enabled: Boolean = true, onLongClick: (() -> U
         interactionSource = p.source, indication = androidx.compose.foundation.LocalIndication.current,
         enabled = enabled, onClick = onClick, onLongClick = onLongClick,
     )
+
+/** For a button smaller than the finger's room round it: the room takes the tap and shows nothing itself ([pressGlow] does). */
+fun Modifier.pressRoom(p: Press, onClick: () -> Unit): Modifier = combinedClickable(interactionSource = p.source, indication = null, onClick = onClick)
+
+/** The highlight of a tap on [p], on this shape. Put after the button's clip. */
+@Composable
+fun Modifier.pressGlow(p: Press): Modifier = indication(p.source, androidx.compose.foundation.LocalIndication.current)
 
 /** Work going on: a short arc going round. Quieter than dots for a row that is one of many. */
 @Composable

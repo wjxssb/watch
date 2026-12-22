@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The system's launch window shows the mark the way in begins with (ui/Launch.kt, Ic.Prompt) in the same place and at
+     the same size, so the app's first frame changes nothing on the dial. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="68" android:viewportHeight="68">
+    <group android:translateX="22" android:translateY="22">
+        <path android:pathData="M7,7.5 L12,12 L7,16.5" android:strokeColor="#FAB283" android:strokeWidth="2.2" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M13.5,16.5 H18" android:strokeColor="#FAB283" android:strokeWidth="2.2" android:strokeLineCap="round" />
+    </group>
+</vector>

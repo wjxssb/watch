@@ -210,10 +210,10 @@ fun ToolScreen(p: Part) {
             val secs = if (p.ended > p.started && p.started > 0) (p.ended - p.started) / 1000.0 else 0.0
             Heading(
                 look.label, modifier = morph(ctx.spec),
-                sub = listOf(p.name, when (p.status) { "completed" -> "Done"; "error" -> "Failed"; "running" -> "Running"; else -> "Getting ready" }, if (secs > 0) String.format("%.1f s", secs) else "").filter { it.isNotEmpty() }.joinToString(" · "),
+                sub = listOf(p.name, when (p.status) { "completed" -> "Done"; "error" -> callEnd(p)?.words ?: "Failed"; "running" -> "Running"; else -> "Getting ready" }, if (secs > 0) String.format("%.1f s", secs) else "").filter { it.isNotEmpty() }.joinToString(" · "),
             )
         }
-        if (p.status == "error" && p.error.isNotEmpty()) item { ErrorCard(p.error, full = true) }
+        if (p.status == "error" && p.error.isNotEmpty()) item { ErrorCard(errorRecord(p.failure, p.error), full = true) }
         // Input: the fields that matter get their own blocks; the rest is listed compactly.
         val command = input["command"].text
         if (command.isNotEmpty()) item { CodeBlock("$ $command") }
@@ -248,6 +248,13 @@ fun ToolScreen(p: Part) {
     }
 }
 
+/** An error as it was written down, for the page behind the short words: what it says, the rest of what is known, its codes. */
+private fun errorRecord(e: JsonObject?, message: String): String = listOf(
+    message.trim(),
+    e["detail"].text.trim(),
+    listOf(e["type"].text, e["code"].text, e["debugID"].text).filter { it.isNotEmpty() }.distinct().joinToString(" · "),
+).filter { it.isNotEmpty() }.joinToString("\n\n")
+
 @Composable
 fun NoteScreen(msg: Msg) {
     val j = msg.json
@@ -255,12 +262,12 @@ fun NoteScreen(msg: Msg) {
         "context-compressed" -> j["summary"].text
         "compaction" -> j["summary"].text.ifEmpty { j.path("error", "message").text }
         "shell" -> "$ " + j["command"].text + "\n" + j.path("output", "output").text
-        "idle" -> j.path("error", "message").text.ifEmpty { j["outcome"].text }
+        "idle", "assistant" -> errorRecord(j["error"].obj, j.path("error", "message").text).ifEmpty { endingOf(msg)?.words ?: j["outcome"].text }
         else -> j["text"].text.ifEmpty { prettyJson(j) }
     }
     val title = when (msg.type) {
         "context-compressed", "compaction" -> "Compaction summary"; "shell" -> "Terminal commands"; "synthetic" -> j["description"].text.ifEmpty { "System insert" }
-        "system" -> "System message"; "skill" -> "Skill " + j["name"].text; "idle" -> "Task ended"; else -> msg.type
+        "system" -> "System message"; "skill" -> "Skill " + j["name"].text; "idle", "assistant" -> endingOf(msg)?.words ?: "The turn ended"; else -> msg.type
     }
     TextScreen(TextArgs(title, body.ifEmpty { "(nothing)" }, mono = msg.type == "shell"))
 }

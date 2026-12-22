@@ -1,51 +1,37 @@
 package io.ocwatch.app.ui
 
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.offset
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.activity.compose.BackHandler
-import androidx.wear.compose.foundation.hierarchicalFocusGroup
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.animation.togetherWith
-import androidx.compose.runtime.DisposableEffect
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.painter.Painter
-import kotlin.math.roundToInt
 import android.util.Base64
 import android.util.LruCache
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.draw.shadow
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,31 +39,46 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.wear.compose.foundation.hierarchicalFocusGroup
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.ButtonDefaults
@@ -98,6 +99,7 @@ import io.ocwatch.app.net.long
 import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.path
 import io.ocwatch.app.net.text
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -126,7 +128,7 @@ private fun rowVersion(r: TRow, open: Boolean, t: Transcript): Any = when (r) {
     is TRow.Card -> listOf(r.part.input, r.part.status, t.items.lastOrNull()?.id, t.items.size)
     is TRow.Note -> listOf(r.msg.json, r.msg.type == "shell" &&      // a shell result waiting in the inbox adds its actions
         t.inbox.any { isShellResult(it) && it.path("payload", "metadata", "shellID").text == r.msg.json["shellID"].text })
-    is TRow.Failure -> r.msg.json
+    is TRow.End -> r.ending
 }
 
 sealed class TRow(val key: String) {
@@ -144,7 +146,8 @@ sealed class TRow(val key: String) {
     class Note(val msg: Msg) : TRow("n" + msg.id)
     /** An agent or a background command reporting back to the conversation (its result is in its window). */
     class Returned(val msg: Msg, val window: String) : TRow("w" + msg.id)
-    class Failure(val msg: Msg) : TRow("e" + msg.id)
+    /** The turn ended without finishing: stopped, failed, or paused until someone looks. One row, however many records say it. */
+    class End(val msg: Msg, val ending: Ending) : TRow("e" + msg.id)
 }
 
 /** Parsed Markdown per text part, reparsed only when that part's text changes (it does on every streamed token). */
@@ -162,7 +165,7 @@ private fun blocksOf(p: Part): List<MdBlock> {
  */
 internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean, seen: MutableSet<String>? = null): List<TRow> {
     val rows = ArrayList<TRow>()
-    for (m in t.items) {
+    for ((n, m) in t.items.withIndex()) {
         when (m.type) {
             "user" -> rows.add(TRow.User(m))
             "assistant" -> {
@@ -171,7 +174,7 @@ internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean, s
                 while (i < parts.size) {
                     val p = parts[i]
                     when (p.kind) {
-                        "text" -> if (p.text.isBlank()) { if (!p.done) rows.add(TRow.Say(m, p, i)) } else blocksOf(p).forEachIndexed { n, b -> rows.add(TRow.Block(m, b, i, n)) }
+                        "text" -> if (p.text.isBlank()) { if (!p.done) rows.add(TRow.Say(m, p, i)) } else blocksOf(p).forEachIndexed { k, b -> rows.add(TRow.Block(m, b, i, k)) }
                         "reasoning" -> {
                             val row = TRow.Think(m, p, i)
                             if (!p.done) seen?.add(row.key)
@@ -217,9 +220,12 @@ internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean, s
                     }
                     i++
                 }
-                if (m.json["error"].obj != null) rows.add(TRow.Failure(m))
+                endingOf(m)?.let { addEnd(rows, m, it) }
             }
-            "idle" -> if (m.json["outcome"].text != "succeeded") rows.add(TRow.Note(m))
+            "idle" -> endingOf(m)?.let { e ->
+                // A pause holds only until the conversation goes on: what came after it is the answer to it.
+                if (e.end != TurnEnd.Paused || t.items.subList(n + 1, t.items.size).none { it.type == "user" || it.type == "assistant" }) addEnd(rows, m, e)
+            }
             // What OpenCode adds into the model's context ("files changed on disk", a loaded AGENTS.md) is not the
             // conversation: between every pair of tool calls it buried them. The detailed view shows it.
             // An agent sent out in the background, or a command left running, reports back the same way: one quiet
@@ -229,6 +235,27 @@ internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean, s
         }
     }
     return rows
+}
+
+/**
+ * One turn ends once. OpenCode writes the same end down up to three times (the call, the step, the turn), and a restart
+ * can add another: said again right after itself, or right after the call that is the reason, it is left out; an end
+ * with more to say takes the place of a lesser one.
+ */
+private fun addEnd(rows: ArrayList<TRow>, m: Msg, e: Ending) {
+    val last = rows.lastOrNull()
+    if (last is TRow.End) {
+        val before = last.ending
+        if (e.end < before.end || e == before || (e.end == before.end && e.words == "Failed")) return
+        if (e.end > before.end || before.words == "Failed") rows.removeAt(rows.lastIndex)
+    } else if (last is TRow.Tools) {
+        val why = last.parts.mapNotNull { callEnd(it) }
+        if (e.end == TurnEnd.Stopped && why.isNotEmpty()) return
+        // Written before OpenCode told a refusal from an interruption: a call that was refused never ran, so a pause
+        // "to check its effects" has nothing to check (Core 5.227 and earlier; later ones do not pause here).
+        if (e.end == TurnEnd.Paused && m.json.path("error", "code").text.isEmpty() && why.any { it.endsTurn } && why.none { it == CallEnd.Stopped }) return
+    }
+    rows.add(TRow.End(m, e))
 }
 
 /** Files of one tool result shown in the transcript; past these only their number is said. */
@@ -360,6 +387,7 @@ private fun ConversationPage(root: String, key: String) {
     var shownKey by rememberSaveable(key) { mutableStateOf(key) }
     val shown = resolveWindow(store, wins, root, shownKey)
     var switcher by rememberSaveable(key) { mutableStateOf(false) }
+    val handle = remember(key) { TopHandle() }
     // From the conversation a window opens as a page on top; on a window page another one takes its place in it;
     // the conversation from a window page is the ordinary back.
     val open: (String) -> Unit = { k ->
@@ -387,28 +415,22 @@ private fun ConversationPage(root: String, key: String) {
     androidx.compose.runtime.CompositionLocalProvider(LocalOpenWindow provides open) {
         Box(Modifier.fillMaxSize().background(T.c.bg)) {
             Box(Modifier.fillMaxSize().hierarchicalFocusGroup(active = !switcher)) {
-                if (atMain) ConversationBody(root, root, shown, rootTitle, pill = wins.size > 1) { }
+                if (atMain) ConversationBody(root, root, shown, rootTitle, handle) { }
                 else androidx.compose.animation.Crossfade(shown, label = "window", animationSpec = tween(220)) { w ->
                     when (w) {
-                        is Win.Job -> JobWindow(store, w, rootTitle, dir) { nav.back() }
-                        else -> ConversationBody(w.key, root, w, rootTitle, pill = wins.size > 1) { nav.back() }
+                        is Win.Job -> JobWindow(store, w, rootTitle, dir, handle) { nav.back() }
+                        else -> ConversationBody(w.key, root, w, rootTitle, handle) { nav.back() }
                     }
                 }
             }
-            if (wins.size > 1 && !switcher) {
-                // The pill gets a darker band behind it, so the transcript never shows through around it.
-                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(50.dp).background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(0f to T.c.bg, 0.7f to T.c.bg.copy(alpha = 0.94f), 1f to Color.Transparent),
-                ))
-                WindowPill(store, wins, shown) { switcher = true }
-            }
+            if (wins.size > 1 && !switcher) WindowHandle(store, wins, shown, handle) { switcher = true }
             androidx.compose.animation.AnimatedVisibility(
                 switcher,
-                enter = androidx.compose.animation.fadeIn(tween(160)) + androidx.compose.animation.scaleIn(tween(200), initialScale = 0.94f),
-                exit = androidx.compose.animation.fadeOut(tween(120)),
+                enter = androidx.compose.animation.fadeIn(tween(180)) + androidx.compose.animation.slideInVertically(tween(260)) { -it / 5 },
+                exit = androidx.compose.animation.fadeOut(tween(140)) + androidx.compose.animation.slideOutVertically(tween(180)) { -it / 6 },
             ) {
                 SwipeAway(onGone = { switcher = false }) {
-                    Box(Modifier.hierarchicalFocusGroup(active = true)) { WindowSwitcher(store, wins, shown, onPick = { open(it.key) }) }
+                    Box(Modifier.hierarchicalFocusGroup(active = true)) { WindowDrawer(store, wins, shown, onClose = { switcher = false }, onPick = { open(it.key) }) }
                 }
             }
             // A request from any window of the conversation comes up over whichever window is shown (a script's
@@ -437,7 +459,7 @@ private fun SwipeAway(onGone: () -> Unit, content: @Composable () -> Unit) {
         Modifier.fillMaxSize()
             .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
             .graphicsLayer { translationX = offset.value; alpha = 1f - (offset.value / width).coerceIn(0f, 1f) * 0.5f }
-            .background(T.c.bg)
+            .background(T.c.bg.copy(alpha = 0.95f))
             .pointerInput(Unit) {
                 val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                 detectHorizontalDragGestures(
@@ -464,7 +486,7 @@ private fun SwipeAway(onGone: () -> Unit, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitle: String, pill: Boolean, onMain: () -> Unit) {
+private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitle: String, handle: TopHandle, onMain: () -> Unit) {
     val app = LocalApp.current
     val store = app.store
     val nav = LocalNav.current
@@ -487,6 +509,7 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
     val sheet = permission != null || form != null
     val state = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
+    HandleFollows(handle, state)
     // Where the wearer was reading, kept per conversation: coming back from a link, a file or the terminal,
     // or opening the conversation again later, continues from the same place instead of jumping to the end.
     val view = remember(sessionId) { SessionViews.get(ctx, sessionId) }
@@ -594,9 +617,8 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ScreenScaffold(
             scrollState = state,
-            // Room below the footer for the floating Reply/Stop capsule.
-            // More room at the top under the window pill.
-            contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = if (pill) 42.dp else 30.dp, bottom = 46.dp),
+            // Room below the footer for the floating Reply/Stop capsule. The handle at the top takes none.
+            contentPadding = PaddingValues(start = 15.dp, end = 15.dp, top = 30.dp, bottom = 46.dp),
             timeText = {},
             scrollIndicator = null,     // the whole rim is the conversation's position instead (RimPosition)
         ) { padding ->
@@ -634,7 +656,7 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
                             // In an agent's window its first message is the task it was given, not something the wearer said.
                             if (helper && look != null && r.msg === t.items.firstOrNull { it.type == "user" }) TaskCard(r.msg.json["text"].text, look.tint) { nav.go("message", MessageArgs(sessionId, r.msg)) }
                             else UserBubble(r.msg) { nav.go("message", MessageArgs(sessionId, r.msg)) }
-                        is TRow.Block -> MarkdownBlock(r.block, Modifier.padding(horizontal = 4.dp))
+                        is TRow.Block -> MarkdownBlock(r.block, Modifier.padding(horizontal = 6.dp))
                         is TRow.Say -> AssistantText(r.part)
                         is TRow.Think -> ThinkRow(r.part) { nav.go("thought", ThoughtArgs(t, r.msg.id, r.msg.parts.indexOf(r.part).coerceAtLeast(0), r.part)) }
                         is TRow.Tools -> ToolGroup(r, expanded.contains(r.key), onToggle = { if (!expanded.remove(r.key)) expanded.add(r.key) }) { p -> nav.go("tool", p) }
@@ -645,7 +667,7 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
                         is TRow.Card -> NextStepRow(t, r.msg, r.part)
                         is TRow.Note -> if (r.msg.type == "shell") ShellCard(t, r.msg) { nav.go("note", r.msg) } else NoteRow(r.msg) { nav.go("note", r.msg) }
                         is TRow.Returned -> ReturnedRow(r)
-                        is TRow.Failure -> ErrorCard(r.msg.json.path("error", "message").text.ifEmpty { "The model's request failed" })
+                        is TRow.End -> EndRow(r.ending) { nav.go("note", r.msg) }
                     }
                     }
                 }
@@ -659,7 +681,19 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
         // The rim shows one thing only: where the screen is in the whole conversation (context use is in 选项; that it
         // works shows at the end, by Stop; a question covers the screen).
         TopFade()
-        BottomFade()
+        RimFade()
+        // The foot of the dial holds one thing at a time: Reply (or Stop, or the way back) once the end of the
+        // conversation has cleared its place, the way down to the end while reading further up.
+        val clearance = with(androidx.compose.ui.platform.LocalDensity.current) { 38.dp.roundToPx() }
+        val footClear by remember(state) {
+            derivedStateOf {
+                val l = state.layoutInfo
+                l.visibleItems.lastOrNull()?.let { it.key == "foot" && it.offset + it.transformedHeight <= l.viewportSize.height - clearance } == true
+            }
+        }
+        val jump = !follow && restored && !atEnd() && !sheet
+        val action = footClear && !sheet
+        BottomFade(under = if (action) UNDER_ACTION else if (jump) UNDER_ROUND else 0.dp)
         // Each row with what makes its height (so a height measured once stops counting when that changes).
         val rimRows by remember(t) {
             derivedStateOf {
@@ -675,11 +709,11 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
         // Reply (or Stop while it works) appears when the wearer reaches the end, like the edge button did.
         // An agent's window has no Reply: the conversation talks to it. Stop while it works, else back to the main window.
         if (helper) FloatingAction(
-            if (busy) "Stop" else "Main", if (busy) Ic.Stop else Ic.Back, visible = atEnd() && !sheet,
+            if (busy) "Stop" else "Main", if (busy) Ic.Stop else Ic.Back, visible = action,
             container = if (busy) T.c.red else T.c.surfaceHi, content = if (busy) Color(0xFF2A0B0E) else T.c.text,
         ) { if (busy) store.act("Stop") { store.interrupt(sessionId) } else onMain() }
         else FloatingAction(
-            if (busy) "Stop" else "Reply", if (busy) Ic.Stop else Ic.Reply, visible = atEnd() && !sheet,
+            if (busy) "Stop" else "Reply", if (busy) Ic.Stop else Ic.Reply, visible = action,
             container = if (busy) T.c.red else T.c.accent, content = if (busy) Color(0xFF2A0B0E) else T.c.onAccent,
         ) { if (busy) store.act("Stop") { store.interrupt(sessionId) } else nav.go("compose", Drafts.forSession(sessionId)) }
         // Reading further up while new content arrives: one tap back to the latest. It grows in and out of view
@@ -691,29 +725,16 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
         LaunchedEffect(follow, restored, t.loaded) { tailWhenLeft = if (follow || !restored || !t.loaded) null else tailMark(t) }
         val changedBelow by remember(t) { derivedStateOf { tailWhenLeft.let { it != null && tailMark(t) != it } } }
         val newBelow = card != null || changedBelow
-        val jumpPress = rememberPress(0.9f)
         androidx.compose.animation.AnimatedVisibility(
-            visible = !follow && restored && !atEnd() && !sheet,
-            modifier = Modifier.align(Alignment.BottomCenter).offset(x = 56.dp).padding(bottom = 26.dp),
+            visible = jump, modifier = Modifier.align(Alignment.BottomCenter),
             enter = androidx.compose.animation.fadeIn(tween(180)) + androidx.compose.animation.scaleIn(tween(220), initialScale = 0.6f),
             exit = androidx.compose.animation.fadeOut(tween(140)) + androidx.compose.animation.scaleOut(tween(160), targetScale = 0.6f),
         ) {
-            // The mark sits on the button's rim, outside its round clip: inside it, the circle cut the dot into a
-            // half-moon smudge at the top right (seen on the watch 2026-12-05). A ring of the page's black keeps it apart.
-            Box(Modifier.size(30.dp).pressScale(jumpPress)) {
-                Box(
-                    Modifier.matchParentSize().shadow(6.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
-                        .clip(CircleShape).background(T.c.surfaceHi).border(1.dp, T.c.line, CircleShape)
-                        .pressClick(jumpPress) { Haptics.tick(ctx); follow = true; scope.launch { runCatching { state.animateScrollToItem(rows.size + 1) } } },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Ic.ArrowDown, if (card != null) "A question below" else if (newBelow) "Something new below" else "To the latest", Modifier.size(16.dp), tint = T.c.accent)
+            Box {
+                BottomRound(Ic.ArrowDown, if (card != null) "A question below" else if (newBelow) "Something new below" else "To the latest", mark = newBelow) {
+                    follow = true
+                    scope.launch { runCatching { state.animateScrollToItem(rows.size + 1) } }
                 }
-                androidx.compose.animation.AnimatedVisibility(
-                    newBelow, Modifier.align(Alignment.TopEnd).offset(x = 1.dp, y = (-1).dp),
-                    enter = androidx.compose.animation.scaleIn(androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = 500f)),
-                    exit = androidx.compose.animation.scaleOut(),
-                ) { Box(Modifier.size(10.dp).background(T.c.bg, CircleShape).padding(1.5.dp).background(T.c.accent, CircleShape)) }
             }
         }
     }
@@ -747,7 +768,7 @@ private fun ReturnedRow(r: TRow.Returned) {
         stateText == "error" -> "Failed" to T.c.red
         else -> "Reported" to T.c.muted
     }
-    val title = if (job) r.msg.json["description"].text.lineSequence().firstOrNull().orEmpty().ifEmpty { "Command" } else winTitle(store, w)
+    val title = winTitle(store, w)
     val press = rememberPress()
     val ctx = LocalContext.current
     Row(
@@ -792,7 +813,7 @@ private fun HelperFooter(t: Transcript, busy: Boolean, onMain: () -> Unit) {
 private fun HelperGroup(row: TRow.Helpers, sessionId: String, onTool: (Part) -> Unit) {
     val store = LocalApp.current.store
     val open = LocalOpenWindow.current
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).animateContentSize(tween(240))) {
+    Column(Modifier.fillMaxWidth().clip(CardShape).background(T.c.surface).animateContentSize(tween(240))) {
         for ((i, p) in row.parts.withIndex()) {
             if (i > 0) Box(Modifier.padding(start = 36.dp).fillMaxWidth().height(1.dp).background(T.c.line.copy(alpha = 0.7f)))
             val agent = agentSessionId(p)
@@ -823,7 +844,7 @@ private fun StartingAgentLine(p: Part, onClick: () -> Unit) {
         Spacer(Modifier.width(6.dp))
         Column(Modifier.weight(1f)) {
             Text(input["description"].text.ifEmpty { look.kind }, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(look.kind + " · " + if (failed) errorLine(p.error).ifEmpty { "Failed" } else "Starting", style = T.t.tiny, color = if (failed) T.c.red else T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(look.kind + " · " + if (failed) briefCallError(p).ifEmpty { "Failed" } else "Starting", style = T.t.tiny, color = if (failed) T.c.red else T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -849,11 +870,11 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
         val queued = t.inbox.count { !isShellResult(it) }
         val results = t.inbox.size - queued
         if (queued > 0) {
-            Tag("Queued $queued", T.c.blue, Modifier.clickable { nav.go("queue", sessionId) })
+            Tag("Queued $queued", T.c.blue) { nav.go("queue", sessionId) }
             Spacer(Modifier.height(5.dp))
         }
         if (results > 0) {
-            Tag("To hand over $results", T.c.cyan, Modifier.clickable { nav.go("queue", sessionId) })
+            Tag("To hand over $results", T.c.cyan) { nav.go("queue", sessionId) }
             Spacer(Modifier.height(5.dp))
         }
         // Shortcuts only for what is not already in reach: Reply/Stop is the edge button, model and the rest live in 选项.
@@ -1221,19 +1242,19 @@ fun toolLook(p: Part): ToolLook {
         return ""
     }
     val n = p.name
-    val file = arg("filePath", "file_path", "path", "file").let { shortPath(it) }
+    val file = arg("filePath", "file_path", "path", "file").let { fileName(it) }
     return when {
-        n == "shell" || n == "bash" -> ToolLook(Ic.Terminal, "Terminals", arg("command", "description"))
+        n == "shell" || n == "bash" -> ToolLook(Ic.Terminal, arg("description").ifEmpty { commandTitle(arg("command")) }, "")
         n == "read" -> ToolLook(Ic.File, "Read", file)
         n == "write" -> ToolLook(Ic.Pencil, "Wrote", file)
         n == "edit" || n == "multiedit" -> ToolLook(Ic.Pencil, "Edited", file)
         n == "patch" || n == "apply_patch" -> ToolLook(Ic.Diff, "Patch", file.ifEmpty { arg("description") })
         n == "glob" -> ToolLook(Ic.Search, "Found files", arg("pattern"))
         n == "grep" -> ToolLook(Ic.Search, "Search", arg("pattern", "query"))
-        n == "webfetch" -> ToolLook(Ic.Globe, "Fetched", arg("url").removePrefix("https://"))
+        n == "webfetch" -> ToolLook(Ic.Globe, "Fetched", siteOf(arg("url")))
         n == "websearch" -> ToolLook(Ic.Globe, "Searched", arg("query"))
         n == "task" || n == "subagent" -> ToolLook(Ic.Agent, "Subagents", arg("description", "prompt", "agent"))
-        n == "execute" -> ToolLook(Ic.Bolt, "Ran", arg("description", "title").ifEmpty { arg("code").lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty() })
+        n == "execute" -> ToolLook(Ic.Bolt, "Ran", arg("description", "title").ifEmpty { "a script" })
         n == "question" -> ToolLook(Ic.Form, "Asked", arg("title", "question"))
         n == "next_step" -> ToolLook(Ic.Forward, "Next", arg("title", "summary"))
         n == "skill" -> ToolLook(Ic.Book, "Skills", arg("name", "skill"))
@@ -1244,7 +1265,10 @@ fun toolLook(p: Part): ToolLook {
         n.startsWith("engineering_memory") -> ToolLook(Ic.Book, "Memory", arg("query", "text"))
         n.startsWith("deep-research") -> ToolLook(Ic.Globe, "Deep research", arg("query", "topic", "question"))
         n.startsWith("supertask") || n.startsWith("supervisor") -> ToolLook(Ic.Stack, "Task", n.substringAfter('_'))
-        else -> ToolLook(Ic.Wrench, n.replace('_', ' '), arg("description", "title", "query", "command", "path", "url", "name"))
+        else -> ToolLook(
+            Ic.Wrench, n.replace('_', ' '),
+            arg("description", "title", "query", "name").let { plain(it) }.ifEmpty { file }.ifEmpty { arg("url").let { if (it.isEmpty()) "" else siteOf(it) } }.ifEmpty { arg("command").let { if (it.isEmpty()) "" else commandTitle(it) } },
+        )
     }
 }
 
@@ -1269,53 +1293,92 @@ fun toolDoing(p: Part): String {
     }
 }
 
+/** Several calls of one step as one line: what they were by mark and number, the one going on now by its words. A tap opens the list. */
 @Composable
 private fun ToolGroup(row: TRow.Tools, open: Boolean, onToggle: () -> Unit, onOpen: (Part) -> Unit) {
     val parts = row.parts
-    val collapse = parts.size > 3 && !open && parts.all { it.done }
+    if (parts.size == 1) {
+        ToolLine(parts[0]) { onOpen(parts[0]) }
+        return
+    }
     val press = rememberPress()
     // The calls of one step are one card, a line between each: they read as one piece of work, not a pile of pills.
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.c.surface).animateContentSize(tween(240)),
-    ) {
-        if (collapse) {
-            val failed = parts.count { it.status == "error" }
-            val kinds = parts.groupingBy { toolLook(it).label }.eachCount().entries.sortedByDescending { it.value }.take(3).joinToString(" ") { "${it.key}×${it.value}" }
-            Row(
-                Modifier.fillMaxWidth().pressScale(press).pressClick(press, onClick = onToggle).padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Ic.Wrench, null, Modifier.size(14.dp), tint = if (failed > 0) T.c.red else T.c.muted)
+    Column(Modifier.fillMaxWidth().clip(CardShape).background(T.c.surface).animateContentSize(tween(240))) {
+        val now = parts.lastOrNull { !it.done }
+        val ends = parts.mapNotNull { callEnd(it) }
+        val failed = ends.count { it == CallEnd.Failed }
+        val said = many(parts.size, "tool call") + (if (failed > 0) ", $failed failed" else "") + if (open) ". Fold" else ". Show them"
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 32.dp).pressScale(press).semantics(mergeDescendants = true) { contentDescription = said }
+                .pressClick(press, onClick = onToggle).padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (now != null && !open) {
+                val look = toolLook(now)
+                Icon(look.icon, null, Modifier.size(14.dp), tint = T.c.accent)
                 Spacer(Modifier.width(7.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(many(parts.size, "tool call") + if (failed > 0) " · $failed failed" else "", style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 1)
-                    Text(kinds, style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(callWords(now, look), style = T.t.small, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(6.dp))
+                Text("${parts.indexOf(now) + 1}/${parts.size}", style = T.t.tiny, color = T.c.faint, maxLines = 1)
+                Spacer(Modifier.width(5.dp))
+                Spinner(T.c.accent)
+            } else {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    val kinds = parts.groupingBy { toolLook(it).icon }.eachCount().entries.sortedByDescending { it.value }
+                    for ((ic, n) in kinds.take(4)) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(ic, null, Modifier.size(14.dp), tint = T.c.muted)
+                        if (n > 1) { Spacer(Modifier.width(3.dp)); Text("$n", style = T.t.tiny, color = T.c.muted, maxLines = 1) }
+                    }
                 }
-                Icon(Ic.Down, null, Modifier.size(13.dp), tint = T.c.faint)
+                // What did not go through, each by its mark: refused is not failed.
+                for ((end, n) in ends.groupingBy { if (it.endsTurn) CallEnd.NotApproved else it }.eachCount()) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(endIcon(end), null, Modifier.size(12.dp), tint = endTint(end))
+                    if (n > 1) { Spacer(Modifier.width(2.dp)); Text("$n", style = T.t.tiny, color = endTint(end), maxLines = 1) }
+                }
+                Spacer(Modifier.width(6.dp))
+                Icon(if (open) Ic.Up else Ic.Down, null, Modifier.size(12.dp), tint = T.c.faint)
             }
+        }
+        if (open) for (p in parts) {
+            Box(Modifier.padding(start = 32.dp).fillMaxWidth().height(1.dp).background(T.c.line.copy(alpha = 0.7f)))
+            ToolLine(p, grouped = true) { onOpen(p) }
         } else {
-            for ((i, p) in parts.withIndex()) {
-                if (i > 0) Box(Modifier.padding(start = 31.dp).fillMaxWidth().height(1.dp).background(T.c.line.copy(alpha = 0.7f)))
-                ToolLine(p, grouped = true) { onOpen(p) }
-            }
-            if (parts.size > 3 && parts.all { it.done }) {
-                Box(Modifier.fillMaxWidth().height(1.dp).background(T.c.line.copy(alpha = 0.7f)))
-                Box(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                    Icon(Ic.Up, "Fold", Modifier.size(13.dp), tint = T.c.faint)
-                }
+            // Pictures and recordings are what the wearer asked for as often as not: a short step's are shown folded too.
+            val files = if (parts.size > TOOL_FILES_SHOWN) emptyList() else parts.flatMap { p -> p.content.filter { it["type"].text == "file" } }
+            if (files.isNotEmpty()) Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                for (f in files.take(TOOL_FILES_SHOWN)) AttachmentView(remember(f) { toolFile(f) })
+                if (files.size > TOOL_FILES_SHOWN) Text(many(files.size - TOOL_FILES_SHOWN, "more file"), style = T.t.tiny, color = T.c.faint)
             }
         }
     }
+}
+
+internal fun endIcon(e: CallEnd): ImageVector = when (e) {
+    CallEnd.NotApproved -> Ic.Block
+    CallEnd.Dismissed -> Ic.Close
+    CallEnd.NoAnswer -> Ic.Clock
+    CallEnd.Stopped -> Ic.Stop
+    CallEnd.Failed -> Ic.Warn
+}
+
+/** Only a fault has a colour, and a quiet one: a refusal or a stop is something somebody chose. */
+@Composable
+internal fun endTint(e: CallEnd): Color = if (e == CallEnd.Failed) T.c.red.copy(alpha = 0.8f) else T.c.muted
+
+/** A call in its own words: "Read main.kt", "git status"; while it goes on, what it is doing ("Reading main.kt"). */
+private fun callWords(p: Part, look: ToolLook): String {
+    val shell = p.name == "shell" || p.name == "bash"
+    return listOf(if (p.done || shell) look.label else toolDoing(p), look.detail.replace('\n', ' ')).filter { it.isNotEmpty() }.joinToString(" ")
 }
 
 @Composable
 internal fun ToolLine(p: Part, grouped: Boolean = false, onClick: () -> Unit) {
     val nav = LocalNav.current
     val look = toolLook(p)
-    val failed = p.status == "error"
-    // Working, done and failed each have their colour; a call that finishes changes colour, it does not blink.
-    val color by animateColorAsState(when { failed -> T.c.red; p.done -> T.c.muted; else -> T.c.accent }, tween(300), label = "tool")
-    val label by animateColorAsState(if (failed) T.c.red else T.c.text, tween(300), label = "label")
+    val end = callEnd(p)
+    // Working and done each have their colour; a call that finishes changes colour, it does not blink.
+    val color by animateColorAsState(when { end != null -> endTint(end); p.done -> T.c.muted; else -> T.c.accent }, tween(300), label = "tool")
     // A tool that worked on a file or a page: long-press quotes that file or page itself.
     val quote = LocalLinkQuote.current
     val target = toolTarget(p)
@@ -1323,20 +1386,20 @@ internal fun ToolLine(p: Part, grouped: Boolean = false, onClick: () -> Unit) {
     val press = rememberPress(if (grouped) 0.98f else 0.965f)
     Column(
         Modifier.fillMaxWidth().pressScale(press)
-            .then(if (grouped) Modifier else Modifier.clip(RoundedCornerShape(14.dp)).background(T.c.surface))
+            .then(if (grouped) Modifier else Modifier.clip(CardShape).background(T.c.surface))
             .pressClick(
                 press,
                 // An explainer the tool drew opens as the explainer itself, not as the tool's raw output.
                 onLongClick = if (quote != null && target != null) ({ Haptics.click(ctx); quote(target) }) else null,
             ) { explainerOfTool(p)?.let { nav.go("explainer", it) } ?: onClick() }
-            .padding(horizontal = 10.dp, vertical = if (grouped) 6.dp else 5.dp),
+            .heightIn(min = 32.dp).padding(horizontal = 11.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(look.icon, null, Modifier.size(14.dp), tint = color)
             Spacer(Modifier.width(7.dp))
-            Text(if (p.done) look.label else toolDoing(p), style = T.t.small.copy(fontWeight = FontWeight.Medium), color = label, maxLines = 1)
-            Spacer(Modifier.width(6.dp))
-            Text(look.detail.replace('\n', ' '), style = T.t.monoSmall, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(callWords(p, look), style = T.t.small, color = if (end != null) T.c.muted else T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (end != null) { Spacer(Modifier.width(6.dp)); Icon(endIcon(end), end.words, Modifier.size(12.dp), tint = endTint(end)) }
             if (!p.done) { Spacer(Modifier.width(6.dp)); Spinner(T.c.accent) }
         }
         // Everything the tool brought back: pictures as pictures, films and recordings playable, the rest as
@@ -1347,11 +1410,28 @@ internal fun ToolLine(p: Part, grouped: Boolean = false, onClick: () -> Unit) {
             many(files.size - TOOL_FILES_SHOWN, "more file"), style = T.t.tiny, color = T.c.faint,
             modifier = Modifier.padding(start = 21.dp, top = 3.dp),
         )
-        // A failed tool says so in one short line; the tool page has the whole message.
-        if (failed && p.error.isNotEmpty()) Text(
-            errorLine(p.error), style = T.t.tiny, color = T.c.red.copy(alpha = 0.8f),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 21.dp, top = 1.dp),
-        )
+        // How it ended, in a few words; the call's own page has the whole record.
+        val why = if (end == CallEnd.Failed) remember(p.error, p.metadata) { briefCallError(p) } else end?.words.orEmpty()
+        if (why.isNotEmpty()) Text(why, style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 21.dp))
+    }
+}
+
+/** The end of a turn that did not finish: a mark and a few words, never the record of it (that is a tap away). */
+@Composable
+private fun EndRow(e: Ending, onClick: () -> Unit) {
+    val (icon, tint) = when (e.end) {
+        TurnEnd.Stopped -> Ic.Stop to T.c.faint
+        TurnEnd.Failed -> Ic.Warn to T.c.red.copy(alpha = 0.8f)
+        TurnEnd.Paused -> Ic.Pause to T.c.yellow
+    }
+    val press = rememberPress()
+    Row(
+        Modifier.fillMaxWidth().pressScale(press).clip(CardShape).pressClick(press, onClick = onClick).padding(horizontal = 14.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, null, Modifier.size(12.dp), tint = tint)
+        Spacer(Modifier.width(6.dp))
+        Text(e.words, style = T.t.tiny, color = if (e.end == TurnEnd.Stopped) T.c.faint else T.c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1376,27 +1456,31 @@ private fun ShellCard(t: Transcript, msg: Msg, onOpen: () -> Unit) {
     val tail = remember(out) { out.lines().takeLast(6).joinToString("\n") }
     val pending = t.inbox.firstOrNull { isShellResult(it) && it.path("payload", "metadata", "shellID").text == j["shellID"].text }
     val press = rememberPress()
+    // One line until it is opened; opened, the command itself and the end of what it printed. A tap there: all of it.
+    var open by rememberSaveable(msg.id) { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxWidth().pressScale(press).clip(RoundedCornerShape(14.dp)).background(T.c.surface).pressClick(press, onClick = onOpen)
-            .padding(horizontal = 9.dp, vertical = 7.dp).animateContentSize(tween(240)),
+        Modifier.fillMaxWidth().pressScale(press).clip(CardShape).background(T.c.surface).pressClick(press) { open = !open }
+            .heightIn(min = 32.dp).padding(horizontal = 11.dp, vertical = 6.dp).animateContentSize(tween(240)),
+        verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconDisc(Ic.Terminal, T.c.cyan, size = 18.dp)
-            Spacer(Modifier.width(6.dp))
-            Text("$ " + j["command"].text, style = T.t.monoSmall, color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Icon(Ic.Terminal, null, Modifier.size(14.dp), tint = T.c.cyan)
+            Spacer(Modifier.width(7.dp))
+            Text(remember(j) { commandTitle(j["command"].text) }, style = T.t.small, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(5.dp))
             androidx.compose.animation.Crossfade(if (running) 0 else if (ok) 1 else 2, label = "shell") { st ->
                 when (st) {
                     0 -> Spinner(T.c.cyan, size = 12.dp)
-                    1 -> Icon(Ic.Check, "Done", Modifier.size(14.dp), tint = T.c.green)
-                    else -> Text("Exit $exit", style = T.t.tiny, color = T.c.red)
+                    1 -> Icon(Ic.Check, "Done", Modifier.size(12.dp), tint = T.c.green)
+                    else -> Icon(Ic.Warn, "Ended with $exit", Modifier.size(12.dp), tint = endTint(CallEnd.Failed))
                 }
             }
         }
-        if (tail.isNotEmpty()) Text(
-            tail, style = T.t.monoSmall, color = T.c.muted, maxLines = 6, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 5.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(T.c.bg).padding(horizontal = 6.dp, vertical = 4.dp),
-        ) else if (!running) Text("(no output)", style = T.t.tiny, color = T.c.faint, modifier = Modifier.padding(top = 3.dp))
+        if (open) Text(
+            "$ " + j["command"].text + if (tail.isNotEmpty()) "\n$tail" else if (!running) "\n(no output)" else "",
+            style = T.t.monoSmall, color = T.c.muted, maxLines = 9, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 5.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(T.c.bg).clickable(onClick = onOpen).padding(horizontal = 7.dp, vertical = 5.dp),
+        )
         if (pending != null) {
             Text("The result goes to the AI with your next message", style = T.t.tiny, color = T.c.faint, modifier = Modifier.padding(top = 5.dp))
             Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1440,8 +1524,7 @@ private fun NoteRow(msg: Msg, onClick: () -> Unit) {
         "location-switched" -> Triple(Ic.Folder, "Folder → " + shortPath(j.path("location", "directory").text), T.c.muted)
         "context-compressed" -> Triple(Ic.Compact, "The context was compacted" + j["contextTokens"].long.let { if (it > 0) " · ${compactNumber(it)}" else "" }, T.c.muted)
         "compaction" -> Triple(Ic.Compact, when (j["status"].text) { "running" -> "Compacting the context…"; "failed" -> "Compacting failed"; else -> "The context is compacted" }, T.c.muted)
-        "idle" -> Triple(Ic.Warn, if (j["outcome"].text == "interrupted") "Stopped" else j.path("error", "message").text.ifEmpty { "Failed" }, if (j["outcome"].text == "interrupted") T.c.muted else T.c.red)
-        "shell" -> Triple(Ic.Terminal, "! " + j["command"].text, T.c.cyan)
+        "shell" -> Triple(Ic.Terminal, commandTitle(j["command"].text), T.c.cyan)
         "synthetic" -> Triple(Ic.Info, j["description"].text.ifEmpty { "System insert" }, T.c.faint)
         "skill" -> Triple(Ic.Book, "Skill " + j["name"].text, T.c.cyan)
         "system" -> Triple(Ic.Info, j["description"].text.ifEmpty { j.path("metadata", "notice").text.ifEmpty { "System message" } }, T.c.faint)
@@ -1459,17 +1542,17 @@ private fun NoteRow(msg: Msg, onClick: () -> Unit) {
 }
 
 /** The readable first line of an error; a JSON error gives its message (or reason, or code) instead of braces. */
-fun errorLine(text: String): String {
+fun errorLine(text: String, max: Int = 160): String {
     val t = text.trim()
     if (t.startsWith("{")) runCatching {
         val o = io.ocwatch.app.net.LenientJson.parseToJsonElement(t) as JsonObject
         for (k in listOf("message", "error", "reason", "detail", "refused", "code")) {
             val v = o[k]
             val s = (v as? JsonPrimitive)?.content ?: (v as? JsonObject)?.let { it["message"].text }
-            if (!s.isNullOrBlank()) return s.lineSequence().first().take(160)
+            if (!s.isNullOrBlank()) return s.lineSequence().first().take(max)
         }
     }
-    return t.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(160)
+    return t.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(max)
 }
 
 /**

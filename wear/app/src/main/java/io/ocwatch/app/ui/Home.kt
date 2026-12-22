@@ -1,5 +1,11 @@
 package io.ocwatch.app.ui
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -99,9 +105,18 @@ fun Home() {
 
 private const val RECENT = 3
 
-/** The connection as one dot: green, amber breathing while connecting, red. */
+/**
+ * The connection as one dot: green, amber breathing while connecting, red. A moment's connecting is not shown: the way
+ * in has just closed on its check when this first appears, and amber right after it (2026-12-21, on the watch) said
+ * the opposite.
+ */
 @Composable
-fun StatusDot(conn: Conn, size: androidx.compose.ui.unit.Dp = 7.dp) {
+fun StatusDot(now: Conn, size: androidx.compose.ui.unit.Dp = 7.dp) {
+    var conn by remember { mutableStateOf(if (now == Conn.Connecting) Conn.Online else now) }
+    LaunchedEffect(now) {
+        if (now == Conn.Connecting) delay(1200)
+        conn = now
+    }
     val pulse = if (conn == Conn.Connecting) {
         val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "conn")
         t.animateFloat(0.3f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(650), androidx.compose.animation.core.RepeatMode.Reverse), label = "breath").value

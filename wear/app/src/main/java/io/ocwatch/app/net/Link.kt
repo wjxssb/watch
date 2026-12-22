@@ -177,6 +177,16 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
         if (started) startNode()
     }
 
+    /** The wearer asked to try again: a node that did not start is started again, one that is up looks at the network anew. */
+    fun retry() {
+        if (prefs.mode != "tailscale" || paused) return
+        when (_node.value.phase) {
+            "error", "stopped" -> startNode()
+            "running" -> Unit
+            else -> scope.launch(nodeQueue) { runCatching { tsnode.Tsnode.networkChanged(defaultNetwork?.let { cm.getLinkProperties(it)?.interfaceName } ?: "") } }
+        }
+    }
+
     private fun releaseWifi() {
         val cb = wifiCallback ?: return
         wifiCallback = null

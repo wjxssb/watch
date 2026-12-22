@@ -17,6 +17,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -210,11 +212,11 @@ internal fun agentLook(agent: String): WinLook {
 @Composable
 internal fun jobLook(): WinLook = WinLook(Ic.Terminal, T.c.green, "Script")
 
-/** What a window is called in a line: the agent's task, a command's description, else the command itself. */
+/** What a window is called in a line: the agent's task, a command's description, else what the command does. */
 internal fun winTitle(store: Store, w: Win): String = when (w) {
     is Win.Main -> store.session(w.id)?.title?.ifEmpty { "New session" } ?: "Conversation"
     is Win.Agent -> store.session(w.id)?.title?.ifEmpty { null } ?: agentCallOf(store, w.id)?.let { it.input.obj["description"].text } ?: "Agent"
-    is Win.Job -> w.description.ifEmpty { w.command.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty() }.ifEmpty { "Command" }
+    is Win.Job -> w.description.ifEmpty { store.shells[w.shellId]?.get("command").text.ifEmpty { w.command }.let { commandTitle(it) } }
 }
 
 /** The call that started agent [id], from the conversations this watch holds. */
@@ -353,105 +355,106 @@ internal fun stateLine(store: Store, w: Win, state: WinState): String {
     return word + if (took in 1000..(48 * 3600_000L)) " · " + spanShort(took) else ""
 }
 
-// ------------------------------------------------------------------ the pill
+// ---------------------------------------------------------------- the handle
 
-/**
- * At the top of a conversation that has windows: which one is shown and how many there are. In the main window it
- * stacks the helpers' marks (the ones at work turning); in a helper's window it shows that helper. Tap: the switcher.
- */
+/** Whether the handle at the top is out: away while the wearer reads on, back when they scroll back up. */
+class TopHandle {
+    var out by mutableStateOf(true)
+}
+
+/** Puts [handle] away and back as [state] is scrolled. At the very top it is always out. */
 @Composable
-fun BoxScope.WindowPill(store: Store, wins: List<Win>, shown: Win, onClick: () -> Unit) {
-    val ctx = LocalContext.current
-    val press = rememberPress(0.92f)
-    val helpers = wins.drop(1)
-    val working = helpers.count { winState(store, it).let { s -> s == WinState.Working || s == WinState.Waiting } }
-    val said = if (shown is Win.Main) "${helpers.size} windows, $working working. Switch window" else "${winLook(store, shown).kind}: ${winTitle(store, shown)}. Switch window"
-    Row(
-        Modifier.align(Alignment.TopCenter).padding(top = 12.dp).height(24.dp).widthIn(max = 104.dp)
-            .pressScale(press).shadow(5.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
-            .clip(CircleShape).background(Color(0xF01A1A1F)).border(1.dp, T.c.line, CircleShape)
-            .semantics { contentDescription = said }
-            .pressClick(press) { Haptics.tick(ctx); onClick() }
-            .padding(start = 3.dp, end = 8.dp)
-            .animateContentSize(spring(dampingRatio = 0.8f, stiffness = 600f)),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        androidx.compose.animation.AnimatedContent(shown.key, label = "pill", transitionSpec = {
-            (fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.8f)).togetherWith(fadeOut(tween(120)))
-        }) { key ->
-            val w = wins.firstOrNull { it.key == key } ?: shown
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (w is Win.Main) {
-                    // The helpers' marks side by side, overlapping a little: at a glance, how many and which are at work.
-                    // The ones at work (or waiting for the wearer) first, then the newest: not the oldest finished ones.
-                    val states = helpers.map { winState(store, it) }
-                    val shownHelpers = helpers.indices.sortedWith(compareBy<Int>({
-                        when (states[it]) { WinState.Waiting -> 0; WinState.Working -> 1; else -> 2 }
-                    }, { -it })).take(3).map { helpers[it] }
-                    Row(horizontalArrangement = Arrangement.spacedBy((-3).dp)) {
-                        for (h in shownHelpers) WinAvatar(winLook(store, h), winState(store, h), size = 18.dp)
-                    }
-                    if (helpers.size > 3) {
-                        Spacer(Modifier.width(3.dp))
-                        Text("+${helpers.size - 3}", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.muted, maxLines = 1)
-                    }
-                } else {
-                    WinAvatar(winLook(store, w), winState(store, w), size = 18.dp)
-                    Spacer(Modifier.width(4.dp))
-                    Text(winLook(store, w).kind, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = winLook(store, w).tint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 62.dp))
-                }
-            }
+internal fun HandleFollows(handle: TopHandle, state: androidx.wear.compose.foundation.lazy.TransformingLazyColumnState) {
+    LaunchedEffect(handle, state) {
+        androidx.compose.runtime.snapshotFlow { Triple(state.isScrollInProgress, state.lastScrolledBackward, state.canScrollBackward) }.collect { (moving, back, above) ->
+            if (!above) handle.out = true else if (moving) handle.out = back
         }
-        Spacer(Modifier.width(4.dp))
-        Icon(Ic.Down, null, Modifier.size(11.dp), tint = T.c.faint)
     }
 }
 
-// -------------------------------------------------------------- the switcher
-
 /**
- * Every window of the conversation, on a sheet over it: the main conversation first, then its agents, then the
- * commands left running in the background. The window on screen is marked; a tap shows another one in its place.
+ * At the top edge of a conversation that has windows, and taking no room from its text: a sliver with a piece for each
+ * helper at work (three at most), in its colour, amber when one waits for the wearer; one faint piece when all are done.
+ * In a helper's window it has that helper's colour. The edge above the text opens the drawer, sliver or not.
  */
 @Composable
-fun WindowSwitcher(store: Store, wins: List<Win>, shown: Win, onPick: (Win) -> Unit) {
+fun BoxScope.WindowHandle(store: Store, wins: List<Win>, shown: Win, handle: TopHandle, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val helpers = wins.drop(1)
+    val states = helpers.map { winState(store, it) }
+    val waiting = states.any { it == WinState.Waiting }
+    val busy = helpers.indices.filter { states[it] == WinState.Working || states[it] == WinState.Waiting }
+    val pieces = when {
+        waiting -> listOf(T.c.yellow)
+        shown !is Win.Main -> listOf(winLook(store, shown).tint)
+        busy.isNotEmpty() -> busy.take(3).map { winLook(store, helpers[it]).tint }
+        else -> listOf(T.c.faint)
+    }
+    // One that waits for the wearer is not put away.
+    val out by androidx.compose.animation.core.animateFloatAsState(if (handle.out || waiting) 1f else 0f, tween(220), label = "handle")
+    val said = if (shown is Win.Main) "${many(helpers.size, "helper")}, ${busy.size} working. Show them" else "${winLook(store, shown).kind}: ${winTitle(store, shown)}. Switch window"
+    val seen by remember { androidx.compose.runtime.derivedStateOf { out > 0f } }      // not a composition for every frame of the way
+    val breathe = busy.isNotEmpty() && seen
+    val glow = if (breathe) rememberInfiniteTransition(label = "handle").animateFloat(1f, 0.45f, infiniteRepeatable(tween(1100), androidx.compose.animation.core.RepeatMode.Reverse), label = "glow") else null
+    Box(
+        Modifier.align(Alignment.TopCenter).size(96.dp, 26.dp)
+            .semantics { contentDescription = said }
+            .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) { Haptics.tick(ctx); onClick() },
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Row(
+            Modifier.padding(top = 7.dp).graphicsLayer { alpha = out * (glow?.value ?: 1f); translationY = (out - 1f) * 9.dp.toPx() }
+                .animateContentSize(tween(220)),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            for (c in pieces) Box(Modifier.size(if (pieces.size == 1) 20.dp else 9.dp, 3.dp).clip(CircleShape).background(c))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the drawer
+
+/**
+ * Every window of the conversation, in a drawer that comes down over it (the conversation shows through, dimmed): the
+ * main conversation first, then its agents and its background commands, the ones at work before the ones that are done.
+ * A tap on one shows it; the arrow at the foot, back, or a swipe puts the drawer away.
+ */
+@Composable
+fun WindowDrawer(store: Store, wins: List<Win>, shown: Win, onClose: () -> Unit, onPick: (Win) -> Unit) {
     val state = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
-    val agents = wins.filterIsInstance<Win.Agent>()
-    val jobs = wins.filterIsInstance<Win.Job>()
+    // Taken as the drawer opens: a list that sorts itself while a finger is over it opens the wrong one.
+    val ranks = HashMap<String, Int>()
+    for (w in wins) ranks[w.key] = when (winState(store, w)) { WinState.Waiting -> 0; WinState.Working -> 1; else -> 2 }
+    val order = remember { HashMap(ranks) }
+    fun <W : Win> sorted(l: List<W>) = l.withIndex().sortedWith(compareBy({ order[it.value.key] ?: 0 }, { -it.index })).map { it.value }
+    val agents = sorted(wins.filterIsInstance<Win.Agent>())
+    val jobs = sorted(wins.filterIsInstance<Win.Job>())
     val main = wins.first()
     // Opened on the window that is shown, so the wearer sees where they are first.
     LaunchedEffect(Unit) {
-        val i = wins.indexOfFirst { it.key == shown.key }
-        val index = when {
-            i <= 0 -> 0
-            shown is Win.Agent -> 2 + agents.indexOfFirst { it.key == shown.key }
-            else -> 2 + agents.size + (if (agents.isEmpty()) 0 else 1) + jobs.indexOfFirst { it.key == shown.key }
+        val index = when (shown) {
+            is Win.Main -> 0
+            is Win.Agent -> 2 + agents.indexOfFirst { it.key == shown.key }
+            is Win.Job -> 2 + agents.size + (if (agents.isEmpty()) 0 else 1) + jobs.indexOfFirst { it.key == shown.key }
         }
         if (index > 1) runCatching { state.scrollToItem(index) }
     }
-    Box(Modifier.fillMaxSize().background(T.c.bg)) {
-        ScreenScaffold(scrollState = state, contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = 28.dp, bottom = 30.dp), timeText = {}) { padding ->
+    Box(Modifier.fillMaxSize()) {
+        ScreenScaffold(scrollState = state, contentPadding = PaddingValues(start = 15.dp, end = 15.dp, top = 26.dp, bottom = 44.dp), timeText = {}, scrollIndicator = null) { padding ->
             TransformingLazyColumn(
                 state = state, contentPadding = padding, modifier = Modifier.fillMaxSize().turnToScroll(state),
-                verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                item(key = "head") {
-                    Row(morph(spec).padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Ic.Stack, null, Modifier.size(13.dp), tint = T.c.muted)
-                        Spacer(Modifier.width(5.dp))
-                        Text("${wins.size}", style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.muted)
-                    }
-                }
-                item(key = main.key) { WinRow(store, main, main.key == shown.key, morph(spec)) { onPick(main) } }
+                item(key = main.key) { WinRow(store, main, main.key == shown.key, morph(spec).padding(horizontal = 12.dp)) { onPick(main) } }
                 if (agents.isNotEmpty()) item(key = "agents") { SheetSection(Ic.Agent, "Agents", agents.size, morph(spec)) }
                 items(agents.size, key = { agents[it].key }) { i -> WinRow(store, agents[i], agents[i].key == shown.key, morph(spec)) { onPick(agents[i]) } }
                 if (jobs.isNotEmpty()) item(key = "jobs") { SheetSection(Ic.Terminal, "Background", jobs.size, morph(spec)) }
                 items(jobs.size, key = { jobs[it].key }) { i -> WinRow(store, jobs[i], jobs[i].key == shown.key, morph(spec)) { onPick(jobs[i]) } }
             }
         }
-        TopFade()
-        BottomFade()
+        BottomFade(under = UNDER_ROUND)
+        BottomRound(Ic.Up, "Close", tint = T.c.text) { onClose() }
     }
 }
 
@@ -474,24 +477,24 @@ private fun WinRow(store: Store, w: Win, selected: Boolean, modifier: Modifier, 
     val state = winState(store, w)
     val title = winTitle(store, w)
     val press = rememberPress()
-    val shape = RoundedCornerShape(22.dp)
+    val shape = CardShape
     val line = when (w) {
         is Win.Main -> if (state == WinState.Done) "" else stateWord(state)
         else -> stateLine(store, w, state)
     }
     Row(
-        modifier.fillMaxWidth().heightIn(min = 50.dp).pressScale(press).clip(shape)
-            .background(if (selected) look.tint.copy(alpha = 0.16f) else T.c.surface)
+        modifier.fillMaxWidth().heightIn(min = 44.dp).pressScale(press).clip(shape)
+            .background(T.c.surface).then(if (selected) Modifier.background(look.tint.copy(alpha = 0.14f)) else Modifier)
             .then(if (selected) Modifier.border(1.dp, look.tint.copy(alpha = 0.55f), shape) else Modifier)
             .semantics(mergeDescendants = true) { contentDescription = "${look.kind}, $title, $line" + if (selected) ", shown" else "" }
             .pressClick(press) { Haptics.tick(ctx); onClick() }
-            .padding(start = 7.dp, end = 11.dp, top = 7.dp, bottom = 7.dp),
+            .padding(start = 8.dp, end = 11.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        WinAvatar(look, state, size = 34.dp, selected = selected, badge = w !is Win.Main)
+        WinAvatar(look, state, size = 30.dp, selected = selected, badge = w !is Win.Main)
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(look.kind, style = T.t.tiny, color = look.tint, maxLines = 1)
                 if (line.isNotEmpty()) {
@@ -517,7 +520,7 @@ internal fun HelperLine(store: Store, w: Win, grouped: Boolean, onOpen: () -> Un
     val press = rememberPress(if (grouped) 0.98f else 0.965f)
     Row(
         Modifier.fillMaxWidth().pressScale(press)
-            .then(if (grouped) Modifier else Modifier.clip(RoundedCornerShape(14.dp)).background(T.c.surface))
+            .then(if (grouped) Modifier else Modifier.clip(CardShape).background(T.c.surface))
             .semantics(mergeDescendants = true) { contentDescription = "${look.kind}, ${winTitle(store, w)}, ${stateWord(state)}. Open its window" }
             .pressClick(press) { Haptics.tick(ctx); onOpen() }
             .padding(start = 6.dp, end = 9.dp, top = 5.dp, bottom = 5.dp),
@@ -581,8 +584,8 @@ internal fun HelperHead(store: Store, w: Win, rootTitle: String, onMain: () -> U
 internal fun TaskCard(text: String, tint: Color, onOpen: () -> Unit) {
     val press = rememberPress()
     Column(
-        Modifier.fillMaxWidth().pressScale(press).clip(RoundedCornerShape(14.dp)).background(T.c.surface)
-            .border(1.dp, tint.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+        Modifier.fillMaxWidth().pressScale(press).clip(CardShape).background(T.c.surface)
+            .border(1.dp, tint.copy(alpha = 0.22f), CardShape)
             .pressClick(press, onClick = onOpen).padding(horizontal = 10.dp, vertical = 7.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -602,7 +605,7 @@ internal fun TaskCard(text: String, tint: Color, onOpen: () -> Unit) {
  * following while it runs. Stop while it runs; the main window otherwise.
  */
 @Composable
-internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: String?, onMain: () -> Unit) {
+internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: String?, handle: TopHandle, onMain: () -> Unit) {
     val info = store.shells[w.shellId]
     // Its own folder (a helper's command can be in another one than the conversation's).
     // Its place is where it was started (kept with its record), else its session's folder.
@@ -645,6 +648,7 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: Str
         }
     }
     val listState = rememberTransformingLazyColumnState()
+    HandleFollows(handle, listState)
     val spec = rememberTransformationSpec()
     val chunks = remember(output) { output.takeLast(12000).trimEnd().let { if (it.isBlank()) emptyList() else splitForList(it, 600).filter { c -> c.isNotBlank() } } }
     var follow by remember(w.shellId) { mutableStateOf(true) }
@@ -656,16 +660,18 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: Str
     }
     LaunchedEffect(chunks.size, output.length) { if (follow && chunks.isNotEmpty()) runCatching { listState.scrollToItem(chunks.size + 2) } }
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
-        ScreenScaffold(scrollState = listState, contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = 42.dp, bottom = 46.dp), timeText = {}, scrollIndicator = null) { padding ->
+        ScreenScaffold(scrollState = listState, contentPadding = PaddingValues(start = 15.dp, end = 15.dp, top = 30.dp, bottom = 46.dp), timeText = {}, scrollIndicator = null) { padding ->
             TransformingLazyColumn(
                 state = listState, contentPadding = padding, modifier = Modifier.fillMaxSize().turnToScroll(listState),
                 verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 item(key = "head") { Box(morph(spec)) { HelperHead(store, w, rootTitle, onMain) } }
                 item(key = "cmd") {
+                    // The command as it was given: one line, all of it on a tap.
+                    var whole by remember(w.shellId) { mutableStateOf(false) }
                     Text(
-                        "$ " + w.command.ifEmpty { info["command"].text }, style = T.t.monoSmall, color = T.c.text, maxLines = 4, overflow = TextOverflow.Ellipsis,
-                        modifier = morph(spec).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(T.c.surface).padding(horizontal = 8.dp, vertical = 6.dp),
+                        "$ " + info["command"].text.ifEmpty { w.command }.let { if (whole) it else it.replace('\n', ' ') }, style = T.t.monoSmall, color = T.c.muted, maxLines = if (whole) 14 else 1, overflow = TextOverflow.Ellipsis,
+                        modifier = morph(spec).fillMaxWidth().clip(CardShape).background(T.c.surface).clickable { whole = !whole }.animateContentSize(tween(220)).padding(horizontal = 11.dp, vertical = 7.dp),
                     )
                 }
                 items(chunks.size, key = { "o$it" }) { i ->
@@ -690,13 +696,14 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: Str
             }
         }
         TopFade()
-        BottomFade()
+        RimFade()
         // Stopping kills it and cannot be undone: the first tap asks ("Stop?", for 3 s), the second stops.
         var armed by remember(w.shellId) { mutableStateOf(false) }
         LaunchedEffect(armed) { if (armed) { delay(3000); armed = false } }
         val ctx = LocalContext.current
         // At the end of the output only (like Reply in a conversation): never over the head or what is being read.
         val atEnd by remember(listState) { androidx.compose.runtime.derivedStateOf { listState.layoutInfo.visibleItems.any { it.key == "end" } } }
+        BottomFade(under = if (atEnd || armed) UNDER_ACTION else 0.dp)
         FloatingAction(
             if (state == WinState.Working) (if (armed) "Stop?" else "Stop") else "Main", if (state == WinState.Working) Ic.Stop else Ic.Back,
             visible = atEnd || armed,

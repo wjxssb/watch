@@ -89,6 +89,8 @@ class Part(val kind: String, val id: String = "") {
     var content by mutableStateOf<List<JsonElement>>(emptyList())
     var metadata by mutableStateOf<JsonObject?>(null)
     var error by mutableStateOf("")
+    /** The whole error of a failed call, as OpenCode wrote it down (code, detail, debug id). */
+    var failure by mutableStateOf<JsonObject?>(null)
     var started by mutableStateOf(0L)
     var ended by mutableStateOf(0L)
 }
@@ -839,6 +841,7 @@ class Store(val api: Api, val link: Link) {
                     content = st["content"].arr
                     metadata = st["metadata"].obj
                     error = st.path("error", "message").text.ifEmpty { st["error"].text }
+                    failure = st["error"].obj
                     started = c.path("time", "created").long
                     ended = c.path("time", "completed").long
                     done = status == "completed" || status == "error"
@@ -969,6 +972,8 @@ class Store(val api: Api, val link: Link) {
                     }
                     "failed" -> {
                         p.error = d.path("error", "message").text.ifEmpty { d["error"].text.ifEmpty { "Failed" } }
+                        p.failure = d["error"].obj
+                        p.metadata = d["metadata"].obj ?: p.metadata
                         p.content = d["content"].arr
                         p.status = "error"; p.done = true; p.ended = System.currentTimeMillis()
                     }
@@ -1083,7 +1088,7 @@ class Store(val api: Api, val link: Link) {
                     }
                 }
             }
-            type == "tui.toast.show" -> toast(d["message"].text)
+            type == "tui.toast.show" -> d["message"].text.let { m -> toast(io.ocwatch.app.ui.plain(m).ifEmpty { m }) }
             else -> if (sid.isNotEmpty() && type.startsWith("session.")) transcripts[sid]?.let { if (it.loaded && busy[sid] == null) scheduleRefetch(it, 400) }
         }
     }
