@@ -1,9 +1,5 @@
 package com.limelight.nvstream.http;
 
-import org.bouncycastle.crypto.BlockCipher;
-import org.bouncycastle.crypto.engines.AESLightEngine;
-import org.bouncycastle.crypto.params.KeyParameter;
-
 import org.xmlpull.v1.XmlPullParserException;
 
 import com.limelight.LimeLog;
@@ -14,6 +10,9 @@ import java.security.*;
 import java.security.cert.*;
 import java.util.Arrays;
 import java.util.Locale;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.SecretKeySpec;
 
 public class PairingManager {
 
@@ -134,32 +133,25 @@ public class PairingManager {
         }
     }
 
-    private static byte[] performBlockCipher(BlockCipher blockCipher, byte[] input) {
-        int blockSize = blockCipher.getBlockSize();
-        int blockRoundedSize = (input.length + (blockSize - 1)) & ~(blockSize - 1);
-
-        byte[] blockRoundedInputData = Arrays.copyOf(input, blockRoundedSize);
-        byte[] blockRoundedOutputData = new byte[blockRoundedSize];
-
-        for (int offset = 0; offset < blockRoundedSize; offset += blockSize) {
-            blockCipher.processBlock(blockRoundedInputData, offset, blockRoundedOutputData, offset);
+    /** AES block by block, the last one filled up with zeros: what the pairing exchange is written in. */
+    private static byte[] performBlockCipher(int mode, byte[] input, byte[] aesKey) {
+        try {
+            Cipher aes = Cipher.getInstance("AES/ECB/NoPadding");
+            aes.init(mode, new SecretKeySpec(aesKey, "AES"));
+            return aes.doFinal(Arrays.copyOf(input, (input.length + 15) & ~15));
+        } catch (GeneralSecurityException e) {
+            throw new RuntimeException(e);
         }
+    }
 
-        return blockRoundedOutputData;
+    static byte[] decryptAes(byte[] encryptedData, byte[] aesKey) {
+        return performBlockCipher(Cipher.DECRYPT_MODE, encryptedData, aesKey);
     }
-    
-    private static byte[] decryptAes(byte[] encryptedData, byte[] aesKey) {
-        BlockCipher aesEngine = new AESLightEngine();
-        aesEngine.init(false, new KeyParameter(aesKey));
-        return performBlockCipher(aesEngine, encryptedData);
+
+    static byte[] encryptAes(byte[] plaintextData, byte[] aesKey) {
+        return performBlockCipher(Cipher.ENCRYPT_MODE, plaintextData, aesKey);
     }
-    
-    private static byte[] encryptAes(byte[] plaintextData, byte[] aesKey) {
-        BlockCipher aesEngine = new AESLightEngine();
-        aesEngine.init(true, new KeyParameter(aesKey));
-        return performBlockCipher(aesEngine, plaintextData);
-    }
-    
+
     private static byte[] generateAesKey(PairingHashAlgorithm hashAlgo, byte[] keyData) {
         return Arrays.copyOf(hashAlgo.hashData(keyData), 16);
     }

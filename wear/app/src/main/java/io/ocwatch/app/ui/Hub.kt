@@ -69,7 +69,7 @@ fun HubScreen() {
 
 /** "2.0.48+some.branch.5.228" as "2.0.48 · 5.228": the release, and the number its build ends in. */
 internal fun shortVersion(v: String): String {
-    val build = Regex("""\d+(\.\d+)*$""").find(v.substringAfter('+', ""))?.value.orEmpty()
+    val build = re("""\d+(\.\d+)*$""").find(v.substringAfter('+', ""))?.value.orEmpty()
     return listOf(v.substringBefore('+'), build).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 

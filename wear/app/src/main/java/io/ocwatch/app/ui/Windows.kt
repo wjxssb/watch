@@ -5,10 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -274,10 +270,7 @@ internal fun WinAvatar(look: WinLook, state: WinState, size: Dp = 30.dp, selecte
         when (state) { WinState.Working -> look.tint; WinState.Waiting -> T.c.yellow; WinState.Failed -> T.c.red; else -> Color.Transparent },
         tween(300), label = "ring",
     )
-    val turn = if (state == WinState.Working) {
-        val t = rememberInfiniteTransition(label = "win")
-        t.animateFloat(0f, 360f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "turn").value
-    } else 0f
+    val turn = if (state == WinState.Working) rememberTurn(1400) else null
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         Box(
             Modifier.size(size - 5.dp).clip(CircleShape).background(look.tint.copy(alpha = if (selected) 0.32f else 0.18f)),
@@ -289,7 +282,7 @@ internal fun WinAvatar(look: WinLook, state: WinState, size: Dp = 30.dp, selecte
             val at = Offset(w / 2, w / 2)
             if (state == WinState.Working) {
                 drawArc(ring.copy(alpha = 0.16f), 0f, 360f, false, at, box, style = Stroke(w))
-                drawArc(ring, turn - 90f, 110f, false, at, box, style = Stroke(w, cap = StrokeCap.Round))
+                drawArc(ring, 360f * (turn?.invoke() ?: 0f) - 90f, 110f, false, at, box, style = Stroke(w, cap = StrokeCap.Round))
             } else if (ring.alpha > 0f) drawArc(ring, 0f, 360f, false, at, box, style = Stroke(w))
         }
         val mark = if (!badge) null else when (state) {
@@ -395,7 +388,7 @@ fun BoxScope.WindowHandle(store: Store, wins: List<Win>, shown: Win, handle: Top
     val said = if (shown is Win.Main) "${many(helpers.size, "helper")}, ${busy.size} working. Show them" else "${winLook(store, shown).kind}: ${winTitle(store, shown)}. Switch window"
     val seen by remember { androidx.compose.runtime.derivedStateOf { out > 0f } }      // not a composition for every frame of the way
     val breathe = busy.isNotEmpty() && seen
-    val glow = if (breathe) rememberInfiniteTransition(label = "handle").animateFloat(1f, 0.45f, infiniteRepeatable(tween(1100), androidx.compose.animation.core.RepeatMode.Reverse), label = "glow") else null
+    val glow = if (breathe) rememberBreath(1100, 1f, 0.45f) else null
     Box(
         Modifier.align(Alignment.TopCenter).size(96.dp, 26.dp)
             .semantics { contentDescription = said }
@@ -403,7 +396,7 @@ fun BoxScope.WindowHandle(store: Store, wins: List<Win>, shown: Win, handle: Top
         contentAlignment = Alignment.TopCenter,
     ) {
         Row(
-            Modifier.padding(top = 7.dp).graphicsLayer { alpha = out * (glow?.value ?: 1f); translationY = (out - 1f) * 9.dp.toPx() }
+            Modifier.padding(top = 7.dp).graphicsLayer { alpha = out * (glow?.invoke() ?: 1f); translationY = (out - 1f) * 9.dp.toPx() }
                 .animateContentSize(tween(220)),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -647,11 +640,11 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: Str
             delay(1500)
         }
     }
-    val listState = rememberTransformingLazyColumnState()
+    val listState = rememberListPlace()
     HandleFollows(handle, listState)
     val spec = rememberTransformationSpec()
     val chunks = remember(output) { output.takeLast(12000).trimEnd().let { if (it.isBlank()) emptyList() else splitForList(it, 600).filter { c -> c.isNotBlank() } } }
-    var follow by remember(w.shellId) { mutableStateOf(true) }
+    var follow by androidx.compose.runtime.saveable.rememberSaveable(w.shellId) { mutableStateOf(true) }
     LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress to listState.lastScrolledBackward }.collect { (moving, back) ->
             if (moving && back) follow = false

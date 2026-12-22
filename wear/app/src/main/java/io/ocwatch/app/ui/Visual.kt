@@ -187,13 +187,13 @@ internal fun treeState(t: Tree): Pair<Color, String> = when {
 /** A folder's name as a project reads: its last part; a dated work package ("2026-12-04-session-e8a2af") loses its date and id. */
 internal fun folderTitle(path: String): String {
     val last = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
-    val m = Regex("^\\d{4}-\\d{2}-\\d{2}-(.+?)(-[0-9a-f]{6})?$").find(last) ?: return last
+    val m = re("^\\d{4}-\\d{2}-\\d{2}-(.+?)(-[0-9a-f]{6})?$").find(last) ?: return last
     return m.groupValues[1].replace('-', ' ')
 }
 
 /** Where a folder lives, readable: home as ~, dated work packages by their name, at most the last three parts. */
 internal fun whereTitle(path: String): String {
-    val home = Regex("^/home/[^/]+").find(path)?.value
+    val home = re("^/home/[^/]+").find(path)?.value
     val rel = if (home != null && path.startsWith(home)) path.removePrefix(home) else path
     val parts = rel.trim('/').split('/').filter { it.isNotEmpty() }.map { folderTitle(it) }
     val head = if (home != null && path.startsWith(home)) "~" else ""

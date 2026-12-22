@@ -73,6 +73,11 @@ Sunshine 游戏串流、故障排查、从源码构建）。
 **媒体**：对话里的录像和录音在手表上放（电脑用 ffmpeg 转成表盘大小的小文件，手表用自己的解码器放，声音从手表出来；
 表圈是播放位置），超过 10 分钟的录像给「在电脑屏幕上打开」。
 
+**离开与回来**：离开约 10 秒后应用自己结束，不占内存、不连网；再打开就回到离开时的那一页、那个位置，没发出去的字和
+没填完的表单也还在。电脑上还有任务在跑或在等你确认时，只留一个很小的连接服务（没有界面，约 23–32 MB，是整个应用的三分之一左右），
+结束或要你确认时照常通知和震动，做完它也退出。应用还在前面但屏幕暗了半分钟又没有事，就断开连接并放掉缓存，亮屏时自己接上。
+OpenCode 的记录里，一段话写完才有字；正在写的那段由网关先记着（手表离开后最多 10 分钟，只在内存里），回来时补上，不缺中间的字。
+
 ## 为什么是这个结构
 
 - **Wear OS 没有 WebView**，所以手表端是原生应用（Kotlin + Compose for Wear OS），不是网页壳。
@@ -116,7 +121,7 @@ opencode-watch revoke <设备ID>                       # 撤销一块手表
 `tsnode` 只能编成 Android 程序，它的测试在模拟器上跑：
 
 ```bash
-cd tsnode && GOOS=android GOARCH=amd64 CGO_ENABLED=1 CC=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang go test -c -o /tmp/tsnode.test . && adb -s emulator-5554 push /tmp/tsnode.test /data/local/tmp/ && adb -s emulator-5554 shell "cd /data/local/tmp && mkdir -p ocwt && TMPDIR=/data/local/tmp/ocwt ./tsnode.test -test.v"
+cd tsnode && GOOS=android GOARCH=amd64 CGO_ENABLED=1 CC=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang go test -c -tags "$(paste -sd, slim-tags.txt)" -o /tmp/tsnode.test . && adb -s emulator-5554 push /tmp/tsnode.test /data/local/tmp/ && adb -s emulator-5554 shell "cd /data/local/tmp && mkdir -p ocwt && TMPDIR=/data/local/tmp/ocwt ./tsnode.test -test.v"
 ```
 
 Go 库（Tailscale 节点）崩溃时，报告写在手表的 `/sdcard/Android/data/io.ocwatch.app/files/crash/crash.txt`；下次启动时移到

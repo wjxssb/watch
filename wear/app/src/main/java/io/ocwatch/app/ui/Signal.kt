@@ -3,10 +3,6 @@ package io.ocwatch.app.ui
 import android.hardware.input.InputManager
 import android.view.InputDevice
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
@@ -59,8 +55,7 @@ private fun signalWords(level: Int) = when (level) {
 fun SignalDots(level: Int, modifier: Modifier = Modifier) {
     val tone by animateColorAsState(signalColor(level), tween(450), label = "signal")
     // Not known yet: the dots breathe together, faintly (finding out), never a false "good" or "bad".
-    val breathe = if (level == 0) rememberInfiniteTransition(label = "signal0")
-        .animateFloat(0.25f, 0.6f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "b").value else 1f
+    val breath = if (level == 0) rememberBreath(900, 0.25f, 0.6f) else null
     Canvas(modifier.size(19.dp, 6.dp).semantics { contentDescription = signalWords(level) }) {
         val d = floatArrayOf(2.6f, 3.2f, 3.8f, 4.4f).map { it.dp.toPx() }
         val gap = 1.6.dp.toPx()
@@ -70,7 +65,7 @@ fun SignalDots(level: Int, modifier: Modifier = Modifier) {
         for (i in 0 until 4) {
             val r = d[i] / 2f
             val c = when {
-                level == 0 -> Color.White.copy(alpha = breathe)
+                level == 0 -> Color.White.copy(alpha = breath?.invoke() ?: 0.6f)
                 i < level -> tone
                 else -> Color.White.copy(alpha = 0.2f)
             }

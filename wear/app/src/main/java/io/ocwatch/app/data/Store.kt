@@ -19,19 +19,40 @@ import io.ocwatch.app.net.long
 import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.path
 import io.ocwatch.app.net.text
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /** What is kept of the newest conversations between runs: what a row of the first page shows. */
 private const val RECENT_KEPT = 12
+/** How long streamed words wait for the ones after them. */
+private const val STREAM_MS = 90L
+/** How much sooner or later than that they may be shown, to come with a frame that is drawn anyway. */
+private const val FRAME_SLACK_MS = 25L
+/** How many pages of new messages are read to join them to those held. */
+private const val TAIL_PAGES = 5
+/** How far the watch's clock and the PC's may be apart. */
+private const val CLOCKS_APART_MS = 5_000L
+/** Stands where words were said that this watch has not (it was away, and the paragraph is still being written). */
+private const val GAP = "…"
 private val RECENT_KEYS = setOf("id", "title", "agent", "model", "location", "parentID", "time", "outcome", "metadata")
 
 // ------------------------------------------------------------------ models
@@ -100,30 +121,79 @@ internal fun engineOf(session: JsonObject?, answer: JsonObject?): Engine {
 }
 
 /** One piece of an assistant message. */
-class Part(val kind: String, val id: String = "") {
-    var text by mutableStateOf("")
-    var done by mutableStateOf(false)
+/** Another number whenever anything of any message changes ([Telling.tell]). */
+private val said = mutableIntStateOf(0)
+private val saidLast = java.util.concurrent.atomic.AtomicInteger()
 
-    // tool
-    var name by mutableStateOf("")
-    var status by mutableStateOf("") // streaming | running | completed | error
-    var input by mutableStateOf<JsonElement?>(null)
-    var inputText by mutableStateOf("")
-    var content by mutableStateOf<List<JsonElement>>(emptyList())
-    var metadata by mutableStateOf<JsonObject?>(null)
-    var error by mutableStateOf("")
-    /** The whole error of a failed call, as OpenCode wrote it down (code, detail, debug id). */
-    var failure by mutableStateOf<JsonObject?>(null)
-    var started by mutableStateOf(0L)
-    var ended by mutableStateOf(0L)
+/** A message, or a part of one: [toldAt] is what [said] was made when anything of it last changed. */
+abstract class Telling {
+    internal var toldAt = 0
+        private set
+    internal var of: Telling? = null
+
+    internal fun tell() {
+        val now = saidLast.incrementAndGet()
+        toldAt = now
+        of?.toldAt = now
+        said.intValue = now
+    }
 }
 
-class Msg(val id: String, json: JsonObject) {
-    var json by mutableStateOf(json)
-    val parts = mutableStateListOf<Part>()
+/** A value of a message: a state like any other, and the message tells of its change. */
+private class Told<T>(first: T) {
+    private val value = mutableStateOf(first)
+    operator fun getValue(of: Telling, p: kotlin.reflect.KProperty<*>): T = value.value
+    operator fun setValue(of: Telling, p: kotlin.reflect.KProperty<*>, new: T) { value.value = new; of.tell() }
+}
+
+/** The parts of a message: a list like any other that is a state, and the message tells of what comes and goes in it, too. */
+class Parts internal constructor(private val of: Telling) : AbstractMutableList<Part>() {
+    private val all = mutableStateListOf<Part>()
+    override val size: Int get() = all.size
+    override fun get(index: Int): Part = all[index]
+    override fun add(index: Int, element: Part) { element.of = of; all.add(index, element); of.tell() }
+    override fun set(index: Int, element: Part): Part { element.of = of; return all.set(index, element).also { of.tell() } }
+    override fun removeAt(index: Int): Part = all.removeAt(index).also { of.tell() }
+    override fun addAll(elements: Collection<Part>): Boolean { elements.forEach { it.of = of }; return all.addAll(elements).also { of.tell() } }
+    override fun clear() { all.clear(); of.tell() }
+}
+
+class Part(val kind: String, val id: String = "") : Telling() {
+    var text by Told("")
+    var done by Told(false)
+
+    // tool
+    var name by Told("")
+    var status by Told("") // streaming | running | completed | error
+    var input by Told<JsonElement?>(null)
+    var inputText by Told("")
+    var content by Told<List<JsonElement>>(emptyList())
+    var metadata by Told<JsonObject?>(null)
+    var error by Told("")
+    /** The whole error of a failed call, as OpenCode wrote it down (code, detail, debug id). */
+    var failure by Told<JsonObject?>(null)
+    var started by Told(0L)
+    var ended by Told(0L)
+
+    /** All its words are there: any still heard were said before they were read. */
+    internal var whole = false
+    /** The last event whose words are in [text], when they were read and not heard. */
+    internal var upTo = ""
+    /** Words were said that nobody heard: what comes next does not follow on what is here. */
+    internal var gap = false
+}
+
+class Msg(val id: String, json: JsonObject) : Telling() {
+    var json by Told(json)
+    val parts = Parts(this)
     val type: String get() = json["type"].text
     val created: Long get() = json.path("time", "created").long
-    var live by mutableStateOf(false)
+    /** More of it was heard than was read: its [parts] are ahead of [json]. */
+    var live by Told(false)
+    /** The record its [parts] were made from: not [json] when that was read again while more was being heard. */
+    internal var from: JsonObject? = null
+    /** What the conversation's page last made of it, to be used again while [toldAt] is what it was. */
+    internal var made: Any? = null
 }
 
 class Transcript(val sessionId: String) {
@@ -135,11 +205,54 @@ class Transcript(val sessionId: String) {
     var queue by mutableStateOf("") // model queue status text
     var contextUsed by mutableStateOf(0L)
     var contextWindow by mutableStateOf(0L)
-    var revision by mutableIntStateOf(0)
     val inbox = mutableStateListOf<JsonObject>()
     internal var refetch: Job? = null
+    /** As it was before the last connection, or when the app was last left (see [Store.transcriptsJson]): read again when it is looked at. */
+    internal var stale by mutableStateOf(false)
+    internal var reading = false
+    /** Asked for, and not read yet. */
+    internal var wanted = false
+    /** How many pages on the dial show it. */
+    internal var onDial = 0
+    /** While it is being read: what was heard of it meanwhile. It comes after what is read, which is older. */
+    internal var heard: ArrayList<(Transcript) -> Unit>? = null
+    /** The newest message known to follow on from everything before it here: past it, only what was read together joins. */
+    internal var joined = ""
     fun find(id: String): Msg? = items.lastOrNull { it.id == id }
+
+    /**
+     * What [work] makes of the whole conversation, for a derived state: made again when a message, a part or the inbox
+     * comes or goes, or any value of a message changes. It is not told of the hundreds of values it reads one by one:
+     * to see whether one of them was new, each was looked at several times for every few words that came in, and that
+     * took longer than putting the words on the dial. What else [work] reads that can change is to be read before it.
+     */
+    internal fun <T> workedOut(work: () -> T): T {
+        said.intValue
+        items.size
+        inbox.size
+        return androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation(work)
+    }
 }
+
+/** A stretch of a conversation, oldest message first, and where the messages before it are read on from (null: there are none). */
+internal class Page(val items: List<JsonObject>, val older: String?)
+
+/**
+ * The newest of a conversation. More may have been said since [joined] (the newest message held; "" for none) than one
+ * page holds, for the watch was away: then it is read on until the two meet, or for [most] pages.
+ */
+internal suspend fun readBack(joined: String, most: Int = TAIL_PAGES, read: suspend (cursor: String?) -> Page): Page {
+    var page = read(null)
+    var pages = 1
+    while (joined.isNotEmpty() && page.items.isNotEmpty() && page.items.first()["id"].text > joined && page.older != null && pages++ < most) {
+        val before = read(page.older)
+        page = Page(before.items + page.items, before.older)
+    }
+    return page
+}
+
+/** Whether the PC says [s] ended after [since] (the two clocks may be apart a little), and is not at work. */
+internal fun endedSince(s: SessionInfo, since: Long): Boolean = since > 0 && s.json.path("time", "idle").long > since - CLOCKS_APART_MS
 
 enum class Conn { Offline, Connecting, Online }
 
@@ -150,8 +263,6 @@ class Store(val api: Api, val link: Link) {
 
     var conn by mutableStateOf(Conn.Offline)
     var connError by mutableStateOf("")
-    var hostName by mutableStateOf("")
-    var serverVersion by mutableStateOf("")
 
     val sessions = mutableStateListOf<SessionInfo>()
     var sessionsLoaded by mutableStateOf(false)
@@ -165,7 +276,7 @@ class Store(val api: Api, val link: Link) {
     private val transcripts = LinkedHashMap<String, Transcript>()
     private val MAX_HELPERS = 240
     private val MAX_SHELLS = 120
-    private val keepTranscripts = 10
+    private val MAX_TRANSCRIPTS = 10
 
     /** Things the UI should surface right away (new permission, finished run). */
     val alerts = MutableSharedFlow<Alert>(extraBufferCapacity = 16)
@@ -195,7 +306,7 @@ class Store(val api: Api, val link: Link) {
         val t = known ?: Transcript(id)
         transcripts[id] = t // most recent last
         var changed = known == null
-        while (transcripts.size > keepTranscripts) { transcripts.remove(transcripts.keys.first()); changed = true }
+        while (transcripts.size > MAX_TRANSCRIPTS) { transcripts.remove(transcripts.keys.first()); changed = true }
         if (changed) heldVersion++
         return t
     }
@@ -461,14 +572,14 @@ class Store(val api: Api, val link: Link) {
         toasts.tryEmit(message)
     }
 
-    /** Runs an action and reports failures to the user instead of crashing. */
     /** When the wearer last did something that may start work on the PC (sending, answering, opening). */
     @Volatile var lastActionAt = 0L
 
+    /** Runs an action and reports failures to the user instead of crashing. The app does not end itself before it is through. */
     fun act(label: String = "", block: suspend () -> Unit): Job = scope.launch {
         lastActionAt = System.currentTimeMillis()
         try {
-            block()
+            io.ocwatch.app.Held.during(block)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -501,11 +612,25 @@ class Store(val api: Api, val link: Link) {
 
     // ----------------------------------------------------------- connection
 
-    /** Now, not at the end of a pause between tries: the wearer has just opened the app, or the PC has just answered. */
-    fun connectNow() {
-        if (conn != Conn.Online) { eventJob?.cancel(); eventJob = null }
+    /**
+     * Now, not at the end of a pause between tries: the wearer has just opened the app, or the PC has just answered.
+     * A try that has only just begun is left to it ([anew]: not even that one, it was made before the PC let this watch
+     * in): cut off and begun again at every start, it cost each of them one more connection.
+     */
+    fun connectNow(anew: Boolean = false) {
+        if (conn != Conn.Online && (anew || android.os.SystemClock.elapsedRealtime() - triedAt > 2_000)) { eventJob?.cancel(); eventJob = null }
         connect()
     }
+
+    /** When the try in progress began; 0: none is, the next one is being waited for. */
+    @Volatile private var triedAt = 0L
+
+    /** Connections are numbered as they are tried; [opened] is the last whose events are heard, or were. */
+    @Volatile private var connection = 0L
+    private val opened = MutableStateFlow(0L)
+
+    /** The connection whose events are being heard now; 0: none is. */
+    private val hearing: Long get() = connection.let { if (opened.value == it) it else 0L }
 
     fun connect() {
         if (eventJob?.isActive == true) return
@@ -515,40 +640,46 @@ class Store(val api: Api, val link: Link) {
             var backoff = 500L
             var upAt = android.os.SystemClock.elapsedRealtime()
             while (isActive) {
-                if (link.baseUrl() == null) {
-                    conn = if (android.os.SystemClock.elapsedRealtime() - upAt > io.ocwatch.app.net.COMING_UP_MS) Conn.Offline else Conn.Connecting
-                    delay(150)
-                    continue
-                }
-                upAt = android.os.SystemClock.elapsedRealtime()
-                conn = if (conn == Conn.Online) Conn.Online else Conn.Connecting
-                refreshIncomplete = true
-                // A new connection: whatever the previous one was still reading must not commit.
-                generation++
-                stateRetry?.cancel()
+                val nr = connection + 1
+                connection = nr
                 try {
-                    val status = api.get("/watch/status")
-                    hostName = status["host"].text
-                    serverVersion = status.path("opencode", "version").text
-                    if (status["opencode"].obj == null) throw ApiException(502, "opencode_unreachable", "OpenCode is not running on the PC")
-                    // Subscribe first, then take the snapshot: anything that happens while the snapshot is read
-                    // waits in the stream's buffer and is applied after it, so nothing falls in between.
-                    var synced = false
-                    // Bounded: if the snapshot takes so long that this fills, the stream closes and the next round
-                    // starts again with a fresh snapshot (nothing is lost, the watch's memory is not at risk).
-                    api.events().collect { ev ->
-                        if (!synced) {
-                            refreshAll()
-                            synced = true
-                            conn = Conn.Online
-                            connError = ""
-                            backoff = 500L
+                    coroutineScope {
+                        // It leaves the moment there is a way to the PC, not when this thread gets round to it, which is
+                        // drawing the first page just now. And it is the first thing asked: whether OpenCode runs is in
+                        // its answer, too (the gateway's own word on that can take seconds while OpenCode is busy).
+                        val left = CompletableDeferred<Unit>()
+                        // Bounded: if the snapshot takes so long that this fills, the stream closes and the next round
+                        // starts again with a fresh snapshot (nothing is lost, the watch's memory is not at risk).
+                        val events = api.events(
+                            asked = { triedAt = android.os.SystemClock.elapsedRealtime(); left.complete(Unit) },
+                            open = { opened.update { maxOf(it, nr) } },
+                        ).produceIn(this)
+                        while (withTimeoutOrNull(250) { left.await() } == null) {
+                            conn = if (android.os.SystemClock.elapsedRealtime() - upAt > io.ocwatch.app.net.COMING_UP_MS) Conn.Offline else Conn.Connecting
                         }
-                        lastEventAt = System.currentTimeMillis()
-                        try {
-                            onEvent(ev)
-                        } catch (e: Exception) {
-                            android.util.Log.w("ocw", "event handling failed: ${ev["type"].text}", e)
+                        upAt = android.os.SystemClock.elapsedRealtime()
+                        conn = if (conn == Conn.Online) Conn.Online else Conn.Connecting
+                        refreshIncomplete = true
+                        // A new connection: whatever the previous one was still reading must not commit.
+                        generation++
+                        stateRetry?.cancel()
+                        // Subscribe first, then take the snapshot: anything that happens while the snapshot is read
+                        // waits in the stream's buffer and is applied after it, so nothing falls in between.
+                        var synced = false
+                        for (ev in events) {
+                            if (!synced) {
+                                refreshAll()
+                                synced = true
+                                conn = Conn.Online
+                                connError = ""
+                                backoff = 500L
+                            }
+                            lastEventAt = System.currentTimeMillis()
+                            try {
+                                onEvent(ev)
+                            } catch (e: Exception) {
+                                android.util.Log.w("ocw", "event handling failed: ${ev["type"].text}", e)
+                            }
                         }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -562,6 +693,8 @@ class Store(val api: Api, val link: Link) {
                     }
                 }
                 conn = Conn.Connecting
+                connection++      // this one is over
+                triedAt = 0L
                 delay(backoff)
                 backoff = (backoff * 2).coerceAtMost(8000L)
             }
@@ -575,6 +708,7 @@ class Store(val api: Api, val link: Link) {
         refreshIncomplete = true
         eventJob?.cancel()
         eventJob = null
+        connection++
         conn = Conn.Offline
     }
 
@@ -589,6 +723,9 @@ class Store(val api: Api, val link: Link) {
         permissions.clear()
         forms.clear()
         transcripts.clear()
+        asked = null
+        told.clear()
+        heardAt = 0L
     }
 
     /**
@@ -621,12 +758,23 @@ class Store(val api: Api, val link: Link) {
     @Volatile private var generation = 0L
 
     suspend fun refreshAll() {
+        // What was said while nobody listened is in none of the conversations held. One that is on the dial, or could not
+        // be read before the PC was reached, is read now, beside the list; any other when it is looked at again. One that
+        // is being read sees to it itself ([fetchTail]).
+        for (t in transcripts.values.toList()) {
+            if (t.loaded) missed(t)
+            if (t.onDial > 0 || t.wanted) scope.launch { loadTranscript(t) }
+        }
         refreshSessions()
         refreshState()
-        // Reload transcripts that are on screen so nothing is missed across a reconnect.
-        transcripts.values.filter { it.loaded }.forEach { scheduleRefetch(it, 0) }
-        // One that could not be read before the PC was reached is read now, without being asked again.
-        transcripts.values.filter { !it.loaded && it.error.isNotEmpty() }.forEach { scope.launch { loadTranscript(it) } }
+    }
+
+    /** A new connection: what was said since the last one is missing from [t]. */
+    private fun missed(t: Transcript) {
+        if (t.heard != null) return
+        showWords()
+        t.stale = true
+        for (m in t.items) if (m.live) for (p in m.parts) if (!p.whole) p.gap = true
     }
 
     /**
@@ -679,6 +827,7 @@ class Store(val api: Api, val link: Link) {
         // may not. Leave the collections to the events and read again shortly.
         fun overtaken() = stateEvents != seenEvents || generation != gen
         if (active != null && !overtaken()) {
+            val before = busy.keys.toList()
             busy.clear()
             active.forEach { (id, v) -> busy[id] = v["type"].text.ifEmpty { v["status"].text.ifEmpty { "busy" } } }
             // A working session not known yet may be a helper: learn whose it is, so it shows inside its conversation.
@@ -687,6 +836,8 @@ class Store(val api: Api, val link: Link) {
             // A command seen running before the link dropped may have ended unseen: read again how each stands, or a
             // conversation would look at work on the home page for good.
             recheckJobs()
+            before.filter { it !in active }.forEach { endedUnheard(it) }
+            heardAt = System.currentTimeMillis()
         }
         // Pending requests are listed per project location. A request needs a running session, so it can only be
         // in a location the server has loaded: that list is the complete inventory. Without it (or past the
@@ -713,18 +864,28 @@ class Store(val api: Api, val link: Link) {
         val fms = ArrayList<JsonObject>()
         val failedDirs = HashSet<String?>()
         val readDirs = HashSet<String>()
-        for (dir in dirs) {
-            // Commands already running there (an idle conversation can have one in the background): the home page
-            // shows that conversation at work without it being opened first.
-            runCatching { api.data("/api/shell", api.loc(dir)).arr.mapNotNull { it.obj } }.getOrNull()?.forEach {
-                putShell(it, dir)
-                // Its conversation may be older than the pages read: learn it (and its owners) so the work shows.
-                val sid = it.path("metadata", "sessionID").text
-                if (sid.isNotEmpty()) { if (session(sid) == null) learn(sid) else learnOwners(sid) }
+        // Three questions at a time: one after another, three to a project, they took the watch most of a second at every
+        // start. Not more, for five are all that go to the PC at once, and what the wearer asks for meanwhile is not to wait.
+        val turns = Semaphore(3)
+        suspend fun <T> ask(what: suspend () -> T): T? = turns.withPermit { runCatching { what() }.getOrNull() }
+        coroutineScope {
+            dirs.map { dir ->
+                // Commands already running there (an idle conversation can have one in the background): the home page
+                // shows that conversation at work without it being opened first.
+                launch {
+                    ask { api.data("/api/shell", api.loc(dir)).arr.mapNotNull { it.obj } }?.forEach {
+                        putShell(it, dir)
+                        // Its conversation may be older than the pages read: learn it (and its owners) so the work shows.
+                        val sid = it.path("metadata", "sessionID").text
+                        if (sid.isNotEmpty()) { if (session(sid) == null) learn(sid) else learnOwners(sid) }
+                    }
+                }
+                Triple(dir, async { ask { list("/api/permission/request", dir) } }, async { ask { list("/api/form", dir) } })
+            }.forEach { (dir, permsThere, formsThere) ->
+                val p = permsThere.await()
+                val f = formsThere.await()
+                if (p != null && f != null) { perms.addAll(p); fms.addAll(f); dir?.let { readDirs.add(it) } } else failedDirs.add(dir)
             }
-            val p = runCatching { list("/api/permission/request", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
-            val f = runCatching { list("/api/form", dir) }.onFailure { failedDirs.add(dir) }.getOrNull()
-            if (p != null && f != null) { perms.addAll(p); fms.addAll(f); dir?.let { readDirs.add(it) } }
         }
         if (failedDirs.isNotEmpty()) failed = true
         // A request already known is only dropped after an authoritative read of where it lives: its location read
@@ -754,9 +915,62 @@ class Store(val api: Api, val link: Link) {
         } else {
             permissions.clear(); permissions.addAll(perms.distinctBy { it["id"].text })
             forms.clear(); forms.addAll(fms.distinctBy { it["id"].text })
+            askedUnheard()
         }
         refreshIncomplete = failed
         if (failed) scheduleStateRetry()
+    }
+
+    /** When what is running was last known for certain, from the PC's own list or a live event. */
+    private var heardAt = 0L
+
+    /** The requests known of so far; null while there was no look at the PC yet to compare a new one with. */
+    private var asked: HashSet<String>? = null
+
+    /** Those the wearer was told of. One asked while the list is read is in the list and said by an event: told once. */
+    private val told = HashSet<String>()
+    private fun tell(request: String, alert: Alert) { if (told.add(request)) alerts.tryEmit(alert) }
+
+    /**
+     * At work when last heard of, and not any more: it ended while the watch was not listening (its Wi-Fi was gone, or
+     * the app was between its two processes, App.leave). That is news like an end that was heard. Only one the PC says
+     * ended since then: a message sent this moment is marked as working before the PC lists it.
+     */
+    private fun endedUnheard(id: String) {
+        val since = heardAt
+        if (since == 0L) return
+        scope.launch {
+            refreshSession(id)
+            val s = sessions.firstOrNull { it.id == id } ?: return@launch
+            if (!busy.containsKey(id) && endedSince(s, since)) alerts.tryEmit(Alert.Finished(id, s.outcome != "failed"))
+        }
+    }
+
+    /** Requests in the list just read that nobody was told of: asked while the watch was not listening. */
+    private fun askedUnheard() {
+        val known = asked
+        val now = (permissions + forms).map { it["id"].text }
+        if (known != null) {
+            permissions.filter { it["id"].text !in known }.forEach { tell(it["id"].text, Alert.Permission(it["sessionID"].text)) }
+            forms.filter { it["id"].text !in known }.forEach { tell(it["id"].text, Alert.Form(it["sessionID"].text)) }
+        }
+        asked = HashSet(now)
+    }
+
+    /** What is going on now, for the process that goes on watching it after this one (App.leave). */
+    fun goingOn(): JsonObject = jsonOf(
+        "pc" to link.prefs.targetHost, "at" to maxOf(heardAt, lastStateEventAt), "busy" to busy.toMap(), "acted" to lastActionAt,
+        "asked" to (permissions + forms).map { it["id"].text },
+    )
+
+    /** The other end of [goingOn]: what was at work is taken to be until the PC has been asked. */
+    fun takeGoingOn(o: JsonObject, now: Long = System.currentTimeMillis()) {
+        val at = o["at"].long
+        if (o["pc"].text != link.prefs.targetHost || at <= 0 || now - at > 6 * 3_600_000L) return
+        o["busy"].obj?.forEach { (id, v) -> busy.putIfAbsent(id, v.text) }
+        heardAt = at
+        lastActionAt = maxOf(lastActionAt, o["acted"].long)
+        asked = o["asked"].arr.mapTo(HashSet()) { it.text }
     }
 
     private var stateRetry: Job? = null
@@ -811,34 +1025,56 @@ class Store(val api: Api, val link: Link) {
     // ------------------------------------------------------------ transcripts
 
     suspend fun loadTranscript(t: Transcript, force: Boolean = false) {
-        if (t.loading || (t.loaded && !force)) return
-        t.loading = true
+        if (t.loading || t.reading || (t.loaded && !t.stale && !force)) return
+        // One that is on the dial already is read again without a word; only one with nothing to show is "loading".
+        if (t.stale && !force) t.reading = true else t.loading = true
+        t.wanted = true
+        t.refetch?.cancel()      // an older answer is not to come after this one
+        val heard = ArrayList<(Transcript) -> Unit>()
+        t.heard = heard
         // Opened by id while not in the list (a machine session, or one past the pages read): learn its title and folder.
         if (session(t.sessionId) == null) scope.launch { refreshSession(t.sessionId) }
         try {
-            fetchTail(t)
+            fetchTail(t, anew = true)
             t.loaded = true
+            t.stale = false
+            t.wanted = false
             t.error = ""
-            refreshContext(t)
-            runCatching {
-                for (p in api.data("/api/session/${t.sessionId}/permission").arr.mapNotNull { it.obj }) {
-                    if (permissions.none { it["id"].text == p["id"].text }) permissions.add(p)
-                }
-            }
-            runCatching {
-                for (f in api.data("/api/session/${t.sessionId}/form").arr.mapNotNull { it.obj }) {
-                    if (usableRequest(f, true) && forms.none { it["id"].text == f["id"].text }) forms.add(f)
-                }
-            }
-            runCatching {
-                val items = api.data("/api/session/${t.sessionId}/inbox").arr.mapNotNull { it.obj }
-                t.inbox.clear(); t.inbox.addAll(items)
-            }
+            catchUp(t, heard)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            t.wanted = false      // the page that asked is gone
+            throw e
         } catch (e: Exception) {
-            t.error = describe(e)
+            if (!t.stale) t.error = describe(e)
+            return
         } finally {
+            // Not read: what was heard is all there is.
+            if (t.heard === heard) catchUp(t, heard)
             t.loading = false
+            t.reading = false
         }
+        // What belongs to it. The conversation itself is there, and can be read again meanwhile.
+        refreshContext(t)
+        runCatching {
+            for (p in api.data("/api/session/${t.sessionId}/permission").arr.mapNotNull { it.obj }) {
+                if (permissions.none { it["id"].text == p["id"].text }) permissions.add(p)
+            }
+        }
+        runCatching {
+            for (f in api.data("/api/session/${t.sessionId}/form").arr.mapNotNull { it.obj }) {
+                if (usableRequest(f, true) && forms.none { it["id"].text == f["id"].text }) forms.add(f)
+            }
+        }
+        runCatching {
+            val items = api.data("/api/session/${t.sessionId}/inbox").arr.mapNotNull { it.obj }
+            t.inbox.clear(); t.inbox.addAll(items)
+        }
+    }
+
+    /** What was heard of [t] while it was being read. */
+    private fun catchUp(t: Transcript, heard: List<(Transcript) -> Unit>) {
+        t.heard = null
+        if (t.loaded) heard.forEach { it(t); showWords() }
     }
 
     suspend fun refreshContext(t: Transcript) {
@@ -849,11 +1085,105 @@ class Store(val api: Api, val link: Link) {
         }
     }
 
-    private suspend fun fetchTail(t: Transcript) {
-        val r = api.get("/api/session/${t.sessionId}/message", mapOf("limit" to "30", "order" to "desc"))
-        val incoming = r["data"].arr.mapNotNull { it.obj }.reversed()
-        if (!t.loaded) t.olderCursor = r.path("cursor", "next").text.ifEmpty { null }.takeIf { incoming.size >= 30 }
-        merge(t, incoming)
+    /**
+     * The connection whose events are heard, waited for while it is being made (on another thread: this one is drawing the
+     * first page just now). 0 when it does not come: then what is read is read again with the next one ([refreshAll]).
+     */
+    private suspend fun heardSoon(): Long = hearing.takeIf { it != 0L } ?: withContext(Dispatchers.IO) {
+        link.baseUrlSoon() ?: throw ApiException(0, "not_connected", "Not connected")
+        withTimeoutOrNull(3_000) { opened.first { it == connection } } ?: 0L
+    }
+
+    /** The newest messages, put together with what is held. */
+    private suspend fun fetchTail(t: Transcript, anew: Boolean = false) {
+        var page: Page
+        do {
+            // Read under one connection from beginning to end: nothing falls between what is read and what is heard then.
+            val under = if (anew) heardSoon() else 0L
+            if (anew) t.heard?.clear()
+            page = readBack(if (t.loaded) t.joined else "") { cursor ->
+                val r = api.get("/api/session/${t.sessionId}/message", mapOf("limit" to "30") + if (cursor == null) mapOf("order" to "desc") else mapOf("cursor" to cursor))
+                val items = r["data"].arr.mapNotNull { it.obj }.reversed()
+                Page(items, r.path("cursor", "next").text.ifEmpty { null }.takeIf { items.size >= 30 })
+            }
+        } while (anew && hearing.let { it != 0L && it != under })
+        val first = page.items.firstOrNull()?.get("id").text
+        if (!t.loaded) t.olderCursor = page.older
+        else if (t.joined.isNotEmpty() && first > t.joined) {
+            // They do not meet: what is held goes, for a conversation with a silent hole in it reads as if it were whole.
+            t.items.removeAll { it.id < first }
+            t.olderCursor = page.older
+        }
+        if (anew) showWords()
+        merge(t, page.items, anew)
+        page.items.lastOrNull()?.let { t.joined = it["id"].text }
+    }
+
+    /**
+     * The conversations read last, as they stand, so that the next start of the app has them on the dial at once
+     * ([takeTranscripts]). As text: at most two, and [most] characters together; one that is larger is read again.
+     */
+    fun transcriptsJson(most: Int = 1_500_000): String {
+        val out = StringBuilder("""{"pc":${kotlinx.serialization.json.JsonPrimitive(link.prefs.targetHost)},"list":[""")
+        var kept = 0
+        for (t in transcripts.values.reversed()) {
+            if (kept == 2) break
+            if (!t.loaded || t.items.isEmpty()) continue
+            val items = t.items.map { written(it).toString() }
+            if (out.length + items.sumOf { it.length } > most) continue
+            if (kept++ > 0) out.append(',')
+            val head = jsonOf("id" to t.sessionId, "older" to t.olderCursor, "joined" to t.joined, "used" to t.contextUsed, "window" to t.contextWindow).toString()
+            out.append(head, 0, head.length - 1).append(",\"items\":[")
+            items.joinTo(out, ",")
+            out.append("]}")
+        }
+        return out.append("]}").toString()
+    }
+
+    /** A message as the PC would give it: one still being written here has its words only in its parts. */
+    private fun written(m: Msg): JsonObject = if (!m.live && m.from === m.json) m.json else JsonObject(m.json + ("content" to io.ocwatch.app.net.toJson(m.parts.map { p ->
+        when (p.kind) {
+            "tool" -> jsonOf(
+                "type" to "tool", "id" to p.id, "name" to p.name, "time" to jsonOf("created" to p.started, "completed" to p.ended.takeIf { it > 0 }),
+                "state" to jsonOf("status" to p.status, "input" to (if (p.status == "streaming") p.inputText else p.input), "content" to p.content.ifEmpty { null }, "metadata" to p.metadata, "error" to (p.failure ?: p.error.ifEmpty { null })),
+            )
+            "file" -> p.input
+            else -> jsonOf("type" to p.kind, "text" to p.text, "time" to jsonOf("created" to p.started, "completed" to p.ended.takeIf { it > 0 }))
+        }
+    })))
+
+    /** The other end of [transcriptsJson], made ready on any thread (each conversation's head, and its messages). */
+    internal fun readTranscripts(o: JsonObject): List<Pair<JsonObject, List<Msg>>> =
+        if (o["pc"].text != link.prefs.targetHost) emptyList()
+        else o["list"].arr.mapNotNull { it.obj }.map { k -> k to k["items"].arr.mapNotNull { it.obj }.map { build(it) } }
+
+    /** Puts them on the dial; a conversation read from the PC meanwhile is left alone. */
+    internal fun takeTranscripts(ready: List<Pair<JsonObject, List<Msg>>>) {
+        // Oldest first, so the one read last is again the last to be let go.
+        for ((k, items) in ready.reversed()) {
+            val t = transcript(k["id"].text)
+            if (t.loaded || t.items.isNotEmpty() || items.isEmpty()) continue
+            // Being asked for from the PC already: that goes on, and is put together with these when it comes.
+            if (t.loading) { t.loading = false; t.reading = true }
+            t.items.addAll(items)
+            t.olderCursor = k["older"].text.ifEmpty { null }
+            t.joined = k["joined"].text
+            t.contextUsed = k["used"].long
+            t.contextWindow = k["window"].long
+            t.stale = true
+            t.loaded = true
+            t.error = ""
+        }
+    }
+
+    /** Where [what] (a message, or a part of one) is in the conversations held. */
+    internal fun placeOf(what: Any): io.ocwatch.app.ui.InTalk? {
+        for (t in transcripts.values) for (m in t.items) {
+            if (m === what) return io.ocwatch.app.ui.InTalk(t.sessionId, m.id)
+            val i = m.parts.indexOfFirst { it === what }
+            if (i >= 0) return io.ocwatch.app.ui.InTalk(t.sessionId, m.id, i, m.parts[i].id)
+        }
+        return null
     }
 
     suspend fun loadOlder(t: Transcript) {
@@ -862,6 +1192,8 @@ class Store(val api: Api, val link: Link) {
         t.loading = true
         try {
             val r = api.get("/api/session/${t.sessionId}/message", mapOf("limit" to "30", "cursor" to cur))
+            // Read anew meanwhile, and what is held begins somewhere else now: these no longer come right before it.
+            if (t.olderCursor != cur) return
             val older = r["data"].arr.mapNotNull { it.obj }.reversed()
             val known = t.items.map { it.id }.toSet()
             t.items.addAll(0, older.filter { it["id"].text !in known }.map { build(it) })
@@ -870,12 +1202,31 @@ class Store(val api: Api, val link: Link) {
             toast(describe(e))
         } finally {
             t.loading = false
+            // A new connection came meanwhile, and could not have it read again while this was under way.
+            if (t.stale && t.onDial > 0) scope.launch { loadTranscript(t) }
         }
     }
 
     private fun build(j: JsonObject): Msg = Msg(j["id"].text, j).also { fillParts(it, j) }
 
     private fun fillParts(m: Msg, j: JsonObject) {
+        m.from = j
+        val was = m.parts.toList()
+        val open = j["type"].text == "assistant" && j.path("time", "completed").long == 0L
+        val nth = HashMap<String, Int>()
+        /**
+         * OpenCode's record has the words of a paragraph, or of a thought, only once it is finished. Those of one that is
+         * still being written are what the gateway heard of it ("ocw"), or else what was heard here before.
+         */
+        fun Part.words(c: JsonObject) {
+            val nr = nth.merge(kind, 1, Int::plus)!! - 1
+            text = c["text"].text
+            val added = c["ocw"].obj
+            whole = added == null && (text.isNotEmpty() || !open)
+            if (whole) return
+            if (added == null) { gap = true; was.filter { it.kind == kind }.getOrNull(nr)?.let { text = it.text } }
+            else { upTo = added["upTo"].text; if (!added["whole"].bool) text = "$GAP $text" }
+        }
         val parts = j["content"].arr.mapNotNull { it.obj }.map { c ->
             when (c["type"].text) {
                 "tool" -> Part("tool", c["id"].text).apply {
@@ -883,7 +1234,7 @@ class Store(val api: Api, val link: Link) {
                     val st = c["state"].obj
                     status = st["status"].text
                     val inp = st?.get("input")
-                    if (status == "streaming") inputText = inp.text else input = inp
+                    if (status == "streaming") { inputText = inp.text; gap = true } else input = inp
                     content = st["content"].arr
                     metadata = st["metadata"].obj
                     error = st.path("error", "message").text.ifEmpty { st["error"].text }
@@ -896,20 +1247,23 @@ class Store(val api: Api, val link: Link) {
                 // returns: kept whole, so the transcript can show it where it belongs.
                 "file" -> Part("file").apply { input = c; text = c["name"].text; done = true }
                 "reasoning" -> Part("reasoning").apply {
-                    text = c["text"].text
+                    words(c)
                     started = c.path("time", "created").long
                     ended = c.path("time", "completed").long
                     done = true
                 }
-                else -> Part("text").apply { text = c["text"].text; done = true }
+                else -> Part("text").apply { words(c); done = true }
             }
         }
         m.parts.clear()
         m.parts.addAll(parts)
     }
 
-    /** Merges a freshly fetched tail into the transcript without disturbing live streaming. */
-    private fun merge(t: Transcript, incoming: List<JsonObject>) {
+    /**
+     * Merges a freshly fetched tail into the transcript without disturbing live streaming. [anew]: it was not heard
+     * without a break, so what is read counts, for a message still being written as well.
+     */
+    private fun merge(t: Transcript, incoming: List<JsonObject>, anew: Boolean) {
         if (incoming.isEmpty()) return
         val byId = t.items.associateBy { it.id }
         for (j in incoming) {
@@ -921,9 +1275,11 @@ class Store(val api: Api, val link: Link) {
                 val idx = t.items.indexOfFirst { it.id > id }
                 if (idx < 0) t.items.add(m) else t.items.add(idx, m)
             } else {
+                // The very same as what is shown: its rows stay as they are, instead of every one being made anew.
+                if (!existing.live && existing.from == j) continue
                 val completed = j.path("time", "completed").long > 0 || j["type"].text != "assistant"
                 existing.json = j
-                if (completed || !existing.live) {
+                if (completed || anew || !existing.live) {
                     existing.live = false
                     fillParts(existing, j)
                 }
@@ -932,8 +1288,7 @@ class Store(val api: Api, val link: Link) {
         // Drop local placeholders the server no longer has (reverted / replaced).
         val first = incoming.first()["id"].text
         val ids = incoming.map { it["id"].text }.toSet()
-        t.items.removeAll { it.id >= first && it.id !in ids && !it.live }
-        t.revision++
+        t.items.removeAll { it.id >= first && it.id !in ids && (anew || !it.live) }
     }
 
     private fun scheduleRefetch(t: Transcript, delayMs: Long = 250) {
@@ -946,12 +1301,11 @@ class Store(val api: Api, val link: Link) {
     }
 
     private fun liveMsg(t: Transcript, id: String, seed: JsonObject? = null): Msg {
-        t.find(id)?.let { it.live = true; return it }
+        t.find(id)?.let { if (!it.live) it.live = true; return it }
         val j = seed ?: jsonOf("id" to id, "type" to "assistant", "time" to mapOf("created" to System.currentTimeMillis()))
         val m = Msg(id, j)
         m.live = true
         t.items.add(m)
-        t.revision++
         return m
     }
 
@@ -961,53 +1315,103 @@ class Store(val api: Api, val link: Link) {
             if (n == ordinal) return p
             n++
         }
-        val p = Part(kind)
-        p.started = System.currentTimeMillis()
-        m.parts.add(p)
-        return p
+        // Ones before it that nobody heard of: known is only that they are there.
+        while (n++ < ordinal) m.parts.add(Part(kind).apply { done = true; gap = true })
+        return Part(kind).apply { started = System.currentTimeMillis(); gap = true }.also { m.parts.add(it) }
     }
 
     private fun tool(m: Msg, id: String): Part = m.parts.lastOrNull { it.kind == "tool" && it.id == id }
-        ?: Part("tool", id).also { it.started = System.currentTimeMillis(); it.status = "streaming"; m.parts.add(it) }
+        ?: Part("tool", id).also { it.started = System.currentTimeMillis(); it.status = "streaming"; it.gap = true; m.parts.add(it) }
 
     // ----------------------------------------------------------------- events
+
+    /**
+     * Words as they stream in, put on the dial together a few times a second: each time they are, the paragraph they are
+     * in is worked out and laid out anew, and forty times a second of that is more than anybody reads.
+     */
+    private class Words(val part: Part, val input: Boolean) { val text = StringBuilder() }
+    private val streamed = ArrayList<Words>()
+    private var showing: Job? = null
+    /** When the first of [streamed] came. */
+    private var waitingSince = 0L
+
+    private fun stream(p: Part, input: Boolean, said: String) {
+        val words = if (p.gap && !input) "${if (p.text.isEmpty()) "" else " "}$GAP $said" else said
+        p.gap = false
+        if (streamed.isEmpty()) waitingSince = System.nanoTime()
+        (streamed.firstOrNull { it.part === p && it.input == input } ?: Words(p, input).also { streamed.add(it) }).text.append(words)
+        if (showing?.isActive != true) showing = scope.launch { delay(if (paced) STREAM_MS + FRAME_SLACK_MS else STREAM_MS); showWords() }
+    }
+
+    private fun showWords() {
+        showing?.cancel()
+        for (w in streamed) if (w.input) w.part.inputText = joined(w.part.inputText, w.text) else w.part.text = joined(w.part.text, w.text)
+        streamed.clear()
+    }
+
+    /** Both in one go: written so far is long, and is copied once. */
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private fun joined(all: String, more: CharSequence): String = (all as java.lang.String).concat(more.toString())
+
+    /** Something on the dial is drawn anew a few times a second, and says so here just before ([onStep]). */
+    @Volatile internal var paced = false
+
+    /** The dial is about to be drawn anyway: words that have waited for about their time come with it, and not in a frame of their own. */
+    internal fun onStep() {
+        if (streamed.isNotEmpty() && System.nanoTime() - waitingSince >= (STREAM_MS - FRAME_SLACK_MS) * 1_000_000) showWords()
+    }
+
+    /**
+     * What an event does to its conversation. While that is being read it waits: what is read is older. One that is not
+     * held here is not told: it is read when it is looked at.
+     */
+    private fun inTalk(session: String, change: (Transcript) -> Unit) {
+        val t = transcripts[session] ?: return
+        val heard = t.heard
+        if (heard != null) heard.add(change) else if (t.loaded) change(t)
+    }
 
     private fun onEvent(ev: JsonObject) {
         val type = ev["type"].text
         val d = ev["data"].obj ?: return
+        // Whatever is not more words comes after the ones before it.
+        if (streamed.isNotEmpty() && !type.endsWith(".delta")) showWords()
         val sid = d["sessionID"].text
         // Everything below that changes `busy`, `permissions` or `forms` (keep in step with the handlers).
         if (type.startsWith("permission.") || type.startsWith("form.") || type.startsWith("session.execution.") ||
             type.startsWith("session.step.") || type == "session.status" || type == "session.idle"
-        ) { stateEvents++; lastStateEventAt = System.currentTimeMillis() }
+        ) { stateEvents++; lastStateEventAt = System.currentTimeMillis(); heardAt = lastStateEventAt }
         if (type.startsWith("session.") || type.startsWith("permission.") || type.startsWith("form.")) lastLiveActivityAt = System.currentTimeMillis()
         when {
-            type.startsWith("session.text.") || type.startsWith("session.reasoning.") -> {
-                val t = transcripts[sid]?.takeIf { it.loaded } ?: return
+            type.startsWith("session.text.") || type.startsWith("session.reasoning.") -> inTalk(sid) { t ->
                 val m = liveMsg(t, d["assistantMessageID"].text)
                 val kind = if (type.startsWith("session.text.")) "text" else "reasoning"
                 val p = nth(m, kind, d["ordinal"].long.toInt())
                 when (type.substringAfterLast('.')) {
+                    "started" -> if (p.text.isEmpty()) p.gap = false
                     "delta" -> {
+                        // Said before what is held of it was read.
+                        if (p.whole || (p.upTo.isNotEmpty() && ev["id"].text <= p.upTo)) return@inTalk
+                        if (p.done) p.done = false
                         // A live thought knows when it began, so its row can say how long it has been thinking.
                         if (p.started == 0L) p.started = System.currentTimeMillis()
-                        p.text += d["delta"].text
+                        stream(p, false, d["delta"].text)
                     }
                     "ended" -> {
                         p.text = d["text"].text.ifEmpty { p.text }
+                        p.whole = true
                         p.done = true
                         p.ended = System.currentTimeMillis()
                     }
                 }
-                t.revision++
             }
-            type.startsWith("session.tool.") -> {
-                val t = transcripts[sid]?.takeIf { it.loaded } ?: return
+            type.startsWith("session.tool.") -> inTalk(sid) { t ->
                 val m = liveMsg(t, d["assistantMessageID"].text)
                 val p = tool(m, d["id"].text)
                 when (type.removePrefix("session.tool.")) {
-                    "input.started" -> { p.name = d["name"].text; p.status = "streaming" }
-                    "input.delta" -> p.inputText += d["delta"].text
+                    "input.started" -> { p.name = d["name"].text; p.status = "streaming"; p.gap = p.inputText.isNotEmpty() }
+                    // Its beginning was not heard: half an order cannot be read, the whole of it comes in a moment.
+                    "input.delta" -> if (!p.gap) stream(p, true, d["delta"].text)
                     "input.ended" -> p.inputText = d["text"].text.ifEmpty { p.inputText }
                     "called" -> { p.input = d["input"]; p.status = "running" }
                     "progress" -> p.metadata = d["metadata"].obj ?: p.metadata
@@ -1024,22 +1428,21 @@ class Store(val api: Api, val link: Link) {
                         p.status = "error"; p.done = true; p.ended = System.currentTimeMillis()
                     }
                 }
-                t.revision++
             }
             type == "session.step.started" -> {
                 busy[sid] = "busy"
-                val t = transcripts[sid]?.takeIf { it.loaded } ?: return
-                liveMsg(
-                    t, d["assistantMessageID"].text,
-                    jsonOf(
-                        "id" to d["assistantMessageID"].text, "type" to "assistant", "agent" to d["agent"].text,
-                        "model" to d["model"], "time" to mapOf("created" to d["started"].long),
-                    ),
-                )
-                t.queue = ""
+                transcripts[sid]?.queue = ""
+                inTalk(sid) { t ->
+                    liveMsg(
+                        t, d["assistantMessageID"].text,
+                        jsonOf(
+                            "id" to d["assistantMessageID"].text, "type" to "assistant", "agent" to d["agent"].text,
+                            "model" to d["model"], "time" to mapOf("created" to d["started"].long),
+                        ),
+                    )
+                }
             }
-            type == "session.step.ended" || type == "session.step.failed" -> {
-                val t = transcripts[sid]?.takeIf { it.loaded } ?: return
+            type == "session.step.ended" || type == "session.step.failed" -> inTalk(sid) { t ->
                 t.find(d["assistantMessageID"].text)?.live = false
                 scheduleRefetch(t)
             }
@@ -1059,8 +1462,8 @@ class Store(val api: Api, val link: Link) {
             type == "session.execution.succeeded" || type == "session.execution.failed" ||
                 type == "session.execution.interrupted" || type == "session.idle" -> {
                 val wasBusy = busy.remove(sid) != null
-                transcripts[sid]?.let { t ->
-                    t.queue = ""
+                transcripts[sid]?.queue = ""
+                inTalk(sid) { t ->
                     t.items.forEach { it.live = false }
                     scheduleRefetch(t, 150)
                     scope.launch { refreshContext(t) }
@@ -1086,8 +1489,8 @@ class Store(val api: Api, val link: Link) {
                         }
                         else -> t.inbox.removeAll { it["id"].text == d["inboxID"].text }
                     }
-                    scheduleRefetch(t)
                 }
+                inTalk(sid) { scheduleRefetch(it) }
             }
             type == "session.created" -> scope.launch { refreshSession(sid) }
             type == "session.renamed" -> session(sid)?.let { s ->
@@ -1103,19 +1506,21 @@ class Store(val api: Api, val link: Link) {
                 type.startsWith("session.agent.") -> scope.launch { refreshSession(sid) }
             type.startsWith("session.revert.") || type.startsWith("session.compaction.") ||
                 type.startsWith("session.context.") -> {
-                transcripts[sid]?.let { scheduleRefetch(it) }
+                inTalk(sid) { scheduleRefetch(it) }
                 // Whether a step is taken back is the session's to say (the menu offers to put it back).
                 if (type.startsWith("session.revert.")) scope.launch { refreshSession(sid) }
             }
             type == "permission.asked" -> {
                 if (permissions.none { it["id"].text == d["id"].text }) permissions.add(d)
-                alerts.tryEmit(Alert.Permission(sid))
+                asked?.add(d["id"].text)
+                tell(d["id"].text, Alert.Permission(sid))
             }
             type == "permission.replied" -> permissions.removeAll { it["id"].text == d["requestID"].text || it["id"].text == d["id"].text }
             type == "form.created" -> {
                 val f = d["form"].obj ?: d
                 if (usableRequest(f, true) && forms.none { it["id"].text == f["id"].text }) forms.add(f)
-                alerts.tryEmit(Alert.Form(f["sessionID"].text))
+                asked?.add(f["id"].text)
+                tell(f["id"].text, Alert.Form(f["sessionID"].text))
             }
             type == "form.replied" || type == "form.cancelled" -> {
                 val id = d["formID"].text.ifEmpty { d["id"].text.ifEmpty { d.path("form", "id").text } }
@@ -1139,7 +1544,7 @@ class Store(val api: Api, val link: Link) {
                 }
             }
             type == "tui.toast.show" -> d["message"].text.let { m -> toast(io.ocwatch.app.ui.plain(m).ifEmpty { m }) }
-            else -> if (sid.isNotEmpty() && type.startsWith("session.")) transcripts[sid]?.let { if (it.loaded && busy[sid] == null) scheduleRefetch(it, 400) }
+            else -> if (sid.isNotEmpty() && type.startsWith("session.")) inTalk(sid) { if (busy[sid] == null) scheduleRefetch(it, 400) }
         }
     }
 

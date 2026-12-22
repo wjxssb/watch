@@ -16,7 +16,6 @@ import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.clip
@@ -81,9 +80,9 @@ internal fun inputKind(d: BluetoothDevice): InputKind? {
     }
     val name = runCatching { d.name }.getOrNull().orEmpty().lowercase()
     return when {
-        Regex("controller|gamepad|xbox|dualsense|dualshock|wireless controller|pro controller|8bitdo|joy-?con|手柄").containsMatchIn(name) -> InputKind.Pad
-        Regex("keyboard|keys|键盘|k\\d{3}|mx keys|mx mechanical|mechanical|keychron|hhkb").containsMatchIn(name) -> InputKind.Keyboard
-        Regex("mouse|鼠标|mx anywhere|mx master|trackpad").containsMatchIn(name) -> InputKind.Mouse
+        re("controller|gamepad|xbox|dualsense|dualshock|wireless controller|pro controller|8bitdo|joy-?con|手柄").containsMatchIn(name) -> InputKind.Pad
+        re("keyboard|keys|键盘|k\\d{3}|mx keys|mx mechanical|mechanical|keychron|hhkb").containsMatchIn(name) -> InputKind.Keyboard
+        re("mouse|鼠标|mx anywhere|mx master|trackpad").containsMatchIn(name) -> InputKind.Mouse
         else -> null
     }
 }
@@ -829,9 +828,7 @@ fun DeviceScreen(address: String) {
  */
 @Composable
 private fun DeviceBadge(icon: ImageVector, connected: Boolean, busy: Boolean, what: String) {
-    val turn = androidx.compose.animation.core.rememberInfiniteTransition(label = "ring")
-    val angle by turn.animateFloat(0f, 360f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1200,
-        easing = androidx.compose.animation.core.LinearEasing)), label = "a")
+    val turn = if (busy) rememberTurn(1200, quick = true) else null
     val ringColor = if (connected) T.c.green else if (busy) T.c.accent else T.c.faint
     val iconTint = if (connected) T.c.green else if (busy) T.c.accent else T.c.muted
     // TalkBack hears what the ring shows.
@@ -845,7 +842,7 @@ private fun DeviceBadge(icon: ImageVector, connected: Boolean, busy: Boolean, wh
             val tl = androidx.compose.ui.geometry.Offset(inset, inset)
             if (busy) {
                 drawArc(ringColor.copy(alpha = 0.2f), 0f, 360f, false, tl, arc, style = androidx.compose.ui.graphics.drawscope.Stroke(w))
-                drawArc(ringColor, angle - 90f, 90f, false, tl, arc, style = androidx.compose.ui.graphics.drawscope.Stroke(w, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                drawArc(ringColor, 360f * (turn?.invoke() ?: 0f) - 90f, 90f, false, tl, arc, style = androidx.compose.ui.graphics.drawscope.Stroke(w, cap = androidx.compose.ui.graphics.StrokeCap.Round))
             } else drawArc(ringColor.copy(alpha = if (connected) 1f else 0.5f), 0f, 360f, false, tl, arc, style = androidx.compose.ui.graphics.drawscope.Stroke(w))
         }
         IconDisc(icon, iconTint, size = 52.dp)

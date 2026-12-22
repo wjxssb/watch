@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -80,6 +81,15 @@ class Prefs(context: Context) {
     var accent: Int
         get() = sp.getInt("accent", 0)
         set(v) = sp.edit().putInt("accent", v).apply()
+    /** When the app ended itself and left its service to be brought back by Android; 0 once that came. */
+    var awaited: Long
+        get() = sp.getLong("awaited", 0)
+        @android.annotation.SuppressLint("ApplySharedPref")      // the process ends right after
+        set(v) { sp.edit().putLong("awaited", v).commit() }
+    /** How many times in a row it did not come back, in this version of the app. */
+    var notBack: Int
+        get() = sp.getInt("notBack${io.ocwatch.app.BuildConfig.VERSION_CODE}", 0)
+        set(v) { if (v != notBack) sp.edit().putInt("notBack${io.ocwatch.app.BuildConfig.VERSION_CODE}", v).apply() }
     var directory: String
         get() = sp.getString("directory", "")!!
         set(v) = sp.edit().putString("directory", v).apply()
@@ -151,9 +161,12 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
     /** Base URL for API calls, or null when the link is not ready. */
     fun baseUrl(): String? {
         if (prefs.targetHost.isEmpty()) return null
+        if (paused) return null
         if (prefs.mode == "direct") return "http://${prefs.targetHost}:${prefs.targetPort}"
+        // Asked in this order: the first word to the library loads it, twenty megabytes of it, and not on this thread.
+        if (_node.value.phase != "running") return null
         val port = tsnode.Tsnode.proxyPort()
-        if (port <= 0L || _node.value.phase != "running") return null
+        if (port <= 0L) return null
         return "http://127.0.0.1:$port"
     }
 
@@ -163,11 +176,15 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
      * or is not being made at all.
      */
     suspend fun baseUrlSoon(): String? {
-        val until = android.os.SystemClock.elapsedRealtime() + COMING_UP_MS
+        var until = android.os.SystemClock.elapsedRealtime() + COMING_UP_MS
         while (true) {
+            val seen = _node.value
+            // Let go while nobody is looking ([pause]): what is asked for then waits for the link to be back.
+            if (paused) { kotlinx.coroutines.delay(250); until = android.os.SystemClock.elapsedRealtime() + COMING_UP_MS; continue }
             baseUrl()?.let { return it }
-            if (paused || prefs.targetHost.isEmpty() || _node.value.phase == "needs_login" || android.os.SystemClock.elapsedRealtime() > until) return null
-            kotlinx.coroutines.delay(100)
+            if (prefs.targetHost.isEmpty() || seen.phase == "needs_login" || android.os.SystemClock.elapsedRealtime() > until) return null
+            // Until the node says something new; and looked at anyway now and then, for what it does not say.
+            kotlinx.coroutines.withTimeoutOrNull(100) { _node.first { it !== seen } }
         }
     }
 
@@ -187,20 +204,34 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
      * The app is away and idle: stop the Tailscale node (its login stays on disk) and give back the Wi-Fi it
      * asked for, so nothing keeps the radio awake. [resume] brings both back.
      */
-    fun pause() {
-        if (paused) return
+    fun pause(): kotlinx.coroutines.Job? {
+        if (paused) return stopping
         paused = true
         releaseWifi()
         // Whatever the mode now, a node still running from before stops too.
-        scope.launch(nodeQueue) { runCatching { tsnode.Tsnode.stop() } }
+        stopping = if (loaded) scope.launch(nodeQueue) { runCatching { tsnode.Tsnode.stop() } } else null
+        return stopping
     }
+    private var stopping: kotlinx.coroutines.Job? = null
+
+    /** Let go of, because nothing went on ([pause]); and not asked for again since. */
+    val resting: Boolean get() = paused
 
     fun resume() {
+        if (loaded) scope.launch { runCatching { tsnode.Tsnode.wake() } }
         if (!paused) return
         paused = false
         if (!defaultIsDirect) requestWifi()
         if (started) startNode()
     }
+
+    /** Not looked at for a while: the parts of the library and the system that were only read in are given back. Not on the main thread. */
+    fun rest() {
+        if (loaded) runCatching { tsnode.Tsnode.rest() }
+    }
+
+    /** The Tailscale library is in memory: only from the first start of the node on, never for a PC reached directly. */
+    @Volatile private var loaded = false
 
     /** The wearer asked to try again: a node that did not start is started again, one that is up looks at the network anew. */
     fun retry() {
@@ -222,7 +253,6 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
     fun start() {
         if (started) return
         started = true
-        captureCrashes()
         watchNetworks()
         startNode()
     }
@@ -249,6 +279,7 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
         if (prefs.mode != "tailscale") return
         scope.launch(nodeQueue) {
             try {
+                if (!loaded) { loaded = true; captureCrashes() }
                 val dir = File(context.filesDir, "tailscale").absolutePath
                 val host = "watch-" + Build.MODEL.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
                 tsnode.Tsnode.start(dir, host, Build.MODEL, Build.VERSION.RELEASE, this@Link)
@@ -413,7 +444,7 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
     }
 
     private fun notifyNode(ifName: String) {
-        if (prefs.mode != "tailscale") return
+        if (prefs.mode != "tailscale" || !loaded) return
         scope.launch {
             try {
                 tsnode.Tsnode.networkChanged(ifName)

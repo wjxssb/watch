@@ -157,8 +157,8 @@ fun OcwTheme(accent: Int, textScale: Float, content: @Composable () -> Unit) {
         onError = Color(0xFF2A0B0E),
         onErrorContainer = p.red,
     )
-    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val fonts = remember { loadTextFonts(appContext) }
+    // Made here, should the other thread not have begun with them yet.
+    val fonts = remember { io.ocwatch.app.App.instance.fonts.also { it.run() }.get() }
     CompositionLocalProvider(LocalPalette provides p, LocalType provides remember(textScale, fonts) { typeFor(textScale, fonts) }) {
         MaterialTheme(colorScheme = scheme, content = content)
     }

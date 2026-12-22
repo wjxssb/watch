@@ -12,47 +12,59 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import io.ocwatch.app.data.Store
 import io.ocwatch.app.net.get
 import io.ocwatch.app.net.text
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * Keeps the link to the PC alive after the wearer leaves the app, but only
  * while something is actually happening: a session is running or a request is
  * waiting. It stops itself shortly after everything goes quiet, so an idle
  * watch spends no battery on it.
+ *
+ * The app's own process ends soon after it is left ([App.leave]); Android then brings this service back alone, in a new
+ * process without any page, and it goes on from what the last one knew ([App.kept]).
  */
 class LinkService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var quietSince = 0L
+    private var said = ""
+    private var restAt = 0L
 
     private val tick = object : Runnable {
         override fun run() {
             val app = application as App
             val store = app.store
+            // Alone: once everything has been read, what that took is given back, and now and then again.
+            if (!app.paged && !store.refreshIncomplete && SystemClock.elapsedRealtime() >= restAt) {
+                restAt = SystemClock.elapsedRealtime() + REST_MS
+                store.scope.launch(Dispatchers.IO) { app.link.rest() }
+            }
             // Conversations at work, not every agent and script inside them (three research agents are one conversation).
             val active = store.activeConversations()
             val waiting = store.permissions.size + store.forms.size
             // The same test the app uses: also "a prompt was just sent" and "the last refresh was incomplete".
             if (app.quiet()) {
                 if (quietSince == 0L) quietSince = System.currentTimeMillis()
-                if (System.currentTimeMillis() - quietSince > QUIET_MS) {
-                    (application as App).linkNoLongerNeeded()
-                    stopSelf()
-                    return
-                }
+                // The process ends once the service is gone (onDestroy): ended before, Android would bring it back.
+                if (System.currentTimeMillis() - quietSince > QUIET_MS) { stopSelf(); return }
             } else quietSince = 0L
-            Notifier.manager(this@LinkService).notify(STATUS_ID, status(active, waiting))
-            handler.postDelayed(this, 15_000)
+            val text = words(active, waiting)
+            if (text != said) { said = text; Notifier.manager(this@LinkService).notify(STATUS_ID, status(text)) }
+            handler.postDelayed(this, if (restAt == 0L && !app.paged) 5_000 else 15_000)
         }
     }
 
-    private fun status(active: Int, waiting: Int): Notification {
-        val text = when {
-            waiting > 0 -> "$waiting waiting for you"
-            active > 0 -> "$active running"
-            else -> "Connected"
-        }
+    private fun words(active: Int, waiting: Int) = when {
+        waiting > 0 -> "$waiting waiting for you"
+        active > 0 -> "$active running"
+        else -> "Connected"
+    }
+
+    private fun status(text: String): Notification {
         return Notification.Builder(this, Notifier.STATUS)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("OpenCode")
@@ -64,29 +76,59 @@ class LinkService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Notifier.channels(this)
-        val store = (application as App).store
-        val n = status(store.activeConversations(), store.permissions.size + store.forms.size)
-        try {
-            if (Build.VERSION.SDK_INT >= 34) startForeground(STATUS_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(STATUS_ID, n)
-        } catch (e: Exception) {
+        val app = application as App
+        val store = app.store
+        // No intent: Android brought the service back, a moment after the app had ended itself.
+        val alone = intent == null
+        if (alone) app.kept.going()?.let(store::takeGoingOn)
+        said = words(store.activeConversations(), store.permissions.size + store.forms.size)
+        val up = inFront(status(said))
+        // Brought back is only half of it: a watch that then does not let it go on is one that does not bring it back.
+        if (alone) { app.prefs.awaited = 0; app.prefs.notBack = if (up) 0 else app.prefs.notBack + 1 }
+        // Back at a moment when the app is being opened again: it does its own watching.
+        if (!up || (alone && app.visible)) {
+            overdue = alone
             stopSelf()
             return START_NOT_STICKY
         }
+        running = true
+        if (alone) store.connectNow()
         handler.removeCallbacks(tick)
-        handler.postDelayed(tick, 15_000)
-        return START_NOT_STICKY
+        handler.postDelayed(tick, if (alone) 5_000 else 15_000)
+        return START_STICKY
     }
 
+    /**
+     * The PC is a device the watch is connected to over the network; a service of that kind may stay for as long as the
+     * work on the PC takes. One of the kind used before ("data sync") is ended by Android after six hours.
+     */
+    private fun inFront(n: Notification): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return runCatching { startForeground(STATUS_ID, n) }.isSuccess
+        return runCatching { startForeground(STATUS_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE) }.isSuccess ||
+            runCatching { startForeground(STATUS_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) }.isSuccess
+    }
+
+    /** Android's time for a service of this kind is up: gone at once, or it ends the whole app as failed. */
+    override fun onTimeout(startId: Int, fgsType: Int) { overdue = true; stopSelf() }
+    private var overdue = false
+
     override fun onDestroy() {
+        running = false
         handler.removeCallbacks(tick)
         super.onDestroy()
+        (application as App).serviceEnded(overdue)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
         const val STATUS_ID = 1
-        const val QUIET_MS = 90_000L
+        const val QUIET_MS = 30_000L
+        private const val REST_MS = 10 * 60_000L
+
+        /** Up and accepted by Android: it goes on, or is brought back, whatever becomes of the app's process. */
+        @Volatile var running = false
+            private set
 
         /**
          * Started when the app leaves the screen unless it is plainly idle: something running or waiting, or a

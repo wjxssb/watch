@@ -1,6 +1,7 @@
 package io.ocwatch.app.ui
 
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.toArgb
@@ -18,12 +19,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -50,6 +46,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.getValue
@@ -138,11 +137,8 @@ fun Bezel(
     modifier: Modifier = Modifier,
 ) {
     val p by animateFloatAsState(progress.coerceIn(0f, 1f), tween(600), label = "bezel")
-    val infinite = rememberInfiniteTransition(label = "bezel")
-    val angle by if (busy) infinite.animateFloat(0f, 360f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "sweep")
-    else remember { mutableStateOf(0f) }
-    val pulse by if (attention) infinite.animateFloat(0.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "pulse")
-    else remember { mutableStateOf(1f) }
+    val turn = if (busy && !attention) rememberTurn(2400, quick = true) else null
+    val pulse = if (attention) rememberBreath(700, 0.35f, 1f) else null
     val trackColor = T.c.line
     val warn = T.c.yellow
     Canvas(modifier.fillMaxSize()) {
@@ -152,7 +148,7 @@ fun Bezel(
         val arc = Size(size.width - inset * 2, size.height - inset * 2)
         val stroke = Stroke(w, cap = StrokeCap.Round)
         if (attention) {
-            drawArc(warn.copy(alpha = pulse), -90f, 360f, false, topLeft, arc, style = stroke)
+            drawArc(warn.copy(alpha = pulse?.invoke() ?: 1f), -90f, 360f, false, topLeft, arc, style = stroke)
             return@Canvas
         }
         if (track && (p > 0f)) drawArc(trackColor, -90f, 360f, false, topLeft, arc, style = Stroke(w))
@@ -161,7 +157,7 @@ fun Bezel(
             drawArc(c.copy(alpha = if (busy) 0.45f else 0.9f), -90f, 360f * p, false, topLeft, arc, style = stroke)
         }
         if (busy) {
-            rotate(angle) {
+            rotate(360f * (turn?.invoke() ?: 0f)) {
                 drawArc(
                     Brush.sweepGradient(0f to Color.Transparent, 0.18f to color.copy(alpha = 0.15f), 0.25f to color, 0.2501f to Color.Transparent, 1f to Color.Transparent),
                     0f, 90f, false, topLeft, arc, style = stroke,
@@ -182,11 +178,10 @@ fun Bezel(
  * o'clock, drawn dashed, so the top of what is loaded never looks like the start of the conversation.
  */
 @Composable
-fun RimPosition(state: TransformingLazyColumnState, keys: List<Pair<Any, Any>>, gap: androidx.compose.ui.unit.Dp, earlier: Boolean = false, modifier: Modifier = Modifier) {
-    val heights = remember(state) { HashMap<Any, Pair<Any, Int>>() }
+internal fun RimPosition(state: TransformingLazyColumnState, rows: List<RimRow>, gap: androidx.compose.ui.unit.Dp, earlier: Boolean = false, modifier: Modifier = Modifier) {
     val gapPx = with(androidx.compose.ui.platform.LocalDensity.current) { gap.toPx() }
-    val keysNow by androidx.compose.runtime.rememberUpdatedState(keys)
-    val at by remember(state) { derivedStateOf { readSpan(state, keysNow, heights, gapPx) } }
+    val rowsNow by androidx.compose.runtime.rememberUpdatedState(rows)
+    val at by remember(state) { derivedStateOf { readSpan(state, rowsNow, gapPx) } }
     val track = T.c.line
     val accent = T.c.accent
     Canvas(modifier.fillMaxSize()) {
@@ -209,25 +204,27 @@ fun RimPosition(state: TransformingLazyColumnState, keys: List<Pair<Any, Any>>, 
     }
 }
 
+/** A row as the rim counts it. [what] makes its height: when that is something else it is another row, and has none until it is measured. */
+internal class RimRow(val key: Any, val what: Any) {
+    var height = 0
+    var stamp = 0L
+}
+
 /**
  * Where the screen is in the list: (start 0..1 of the free travel, share shown 0..1), or null when it all fits. Content
- * height = the list's padding + every row (measured ones by their key; the rest the average of the measured rows still
- * in the list) + the spacing between rows. [keys]: every row's (key, version), in order: heights follow a row wherever it
- * moves, and count only for the version measured (what changes a row's height changes its version).
+ * height = the list's padding + every row (measured ones by their own height; the rest the average of the measured rows
+ * in the list) + the spacing between rows. [rows]: every row, in order: heights follow a row wherever it moves.
  */
-private fun readSpan(state: TransformingLazyColumnState, keys: List<Pair<Any, Any>>, heights: HashMap<Any, Pair<Any, Int>>, gap: Float): Pair<Float, Float>? {
+private fun readSpan(state: TransformingLazyColumnState, rows: List<RimRow>, gap: Float): Pair<Float, Float>? {
     val info = state.layoutInfo
     val items = info.visibleItems
-    if (items.isEmpty() || keys.isEmpty() || (!state.canScrollBackward && !state.canScrollForward)) return null
-    // A height holds for the row as it was measured: once its content changes (streaming, expanded) it is estimated again.
-    for (it in items) if (it.measuredHeight > 0 && it.index < keys.size && keys[it.index].first == it.key) heights[it.key] = keys[it.index].second to it.measuredHeight
-    if (heights.size > keys.size * 2 + 16) heights.keys.retainAll(keys.mapTo(HashSet()) { it.first })     // rows gone from the list
-    fun known(i: Int): Int? = heights[keys[i].first]?.takeIf { it.first == keys[i].second }?.second
+    if (items.isEmpty() || rows.isEmpty() || (!state.canScrollBackward && !state.canScrollForward)) return null
+    for (it in items) if (it.measuredHeight > 0) rows.getOrNull(it.index)?.takeIf { r -> r.key == it.key }?.height = it.measuredHeight
     var sum = 0f; var n = 0
-    for (i in keys.indices) known(i)?.let { sum += it; n++ }
+    for (r in rows) if (r.height > 0) { sum += r.height; n++ }
     val average = if (n > 0) sum / n else 1f
-    fun h(i: Int) = known(i)?.toFloat() ?: average
-    val count = minOf(keys.size, info.totalItemsCount)
+    fun h(i: Int) = rows[i].height.let { if (it > 0) it.toFloat() else average }
+    val count = minOf(rows.size, info.totalItemsCount)
     var total = info.beforeContentPadding.toFloat() + info.afterContentPadding + gap * (count - 1).coerceAtLeast(0)
     for (i in 0 until count) total += h(i)
     // Where the first row on the screen starts in the content, less how far it is above the top of the screen.
@@ -269,13 +266,75 @@ fun TransformingLazyColumnItemScope.morph(spec: TransformationSpec): Modifier {
 @Composable
 fun TransformingLazyColumnItemScope.reading(ctx: ListCtx): Modifier = morph(ctx.spec).padding(horizontal = 5.dp)
 
+/** A point on the dial as the pages' saved state keeps it. */
+internal val PointSaver = androidx.compose.runtime.saveable.listSaver<Offset, Float>({ listOf(it.x, it.y) }, { Offset(it[0], it[1]) })
+
+/** How far the middle of row [index] is above the dial's; null when that row is not on the dial. */
+private fun TransformingLazyColumnState.above(index: Int): Int? = layoutInfo.let { l ->
+    l.visibleItems.firstOrNull { it.index == index }?.let { l.viewportSize.height / 2 - it.transformedHeight / 2 - it.offset }
+}
+
+/** Where a list stands: the row at its middle, and how far that row's own middle is above the dial's. */
+internal fun TransformingLazyColumnState.standing(): Pair<Int, Int>? = anchorItemIndex.let { i -> above(i)?.let { i to it } }
+
+/**
+ * Puts the list where [standing] found it. The list's own way there lands up to a line of text off, for it sizes the row
+ * as at another place on the dial (99, then 65, then 44 px over three returns to a page, 2026-12-22); the rest is
+ * scrolled, before anything of it is drawn. (By then another row may be the one at the middle: a tall one is.)
+ */
+internal suspend fun TransformingLazyColumnState.stand(index: Int, offset: Int) {
+    scrollToItem(index, offset)
+    repeat(4) {
+        val off = offset - (above(index) ?: return)
+        if (off == 0) return
+        scrollBy(off.toFloat())
+    }
+}
+
+/** Whether the list stands there already. */
+internal fun TransformingLazyColumnState.standsAt(index: Int, offset: Int): Boolean = above(index) == offset
+
+/** Where a list stood when its page was last left (nowhere in particular: -1); [waiting] until it stands there again. */
+private class ListPlace(val state: TransformingLazyColumnState, val index: Int, val offset: Int) {
+    var waiting = index >= 0
+    init { if (waiting) state.requestScrollToItem(index, offset) }
+    fun now(): List<Int> = if (waiting) listOf(index, offset) else state.standing()?.toList() ?: listOf(-1, 0)
+}
+
+/**
+ * A list's state, with its place kept as the page itself is. After the app was ended ([io.ocwatch.app.App]), and on
+ * coming back from another page, the list may be there before what is in it: with no row yet to stand at, its place would
+ * be the top. So it goes to its place once there are rows enough, unless the wearer has moved it meanwhile.
+ */
+@Composable
+fun rememberListPlace(): TransformingLazyColumnState {
+    val state = rememberTransformingLazyColumnState()
+    val place = androidx.compose.runtime.saveable.rememberSaveable(saver = androidx.compose.runtime.saveable.listSaver<ListPlace, Int>(
+        save = { it.now() }, restore = { ListPlace(state, it[0], it[1]) },
+    )) { ListPlace(state, -1, 0) }
+    LaunchedEffect(place) {
+        if (!place.waiting) return@LaunchedEffect
+        withTimeoutOrNull(15_000) {
+            // Rows come in steps, and the list gets there only once enough of them are under it as well.
+            snapshotFlow { if (state.isScrollInProgress) null else state.layoutInfo.totalItemsCount }.first { rows ->
+                rows == null || (rows > place.index && runCatching {
+                    if (!state.standsAt(place.index, place.offset)) state.stand(place.index, place.offset)
+                    state.standsAt(place.index, place.offset)
+                }.getOrDefault(false))
+            }
+        }
+        place.waiting = false
+    }
+    return state
+}
+
 @Composable
 fun ListScreen(
     edgeLabel: String? = null,
     edgeIcon: ImageVector? = null,
     onEdge: (() -> Unit)? = null,
     edgeEnabled: Boolean = true,
-    state: TransformingLazyColumnState = rememberTransformingLazyColumnState(),
+    state: TransformingLazyColumnState = rememberListPlace(),
     snap: Boolean = false,
     overlay: @Composable BoxScope.() -> Unit = {},
     content: TransformingLazyColumnScope.(ListCtx) -> Unit,
@@ -670,12 +729,10 @@ fun RoundAction(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 40.
 
 @Composable
 fun Dots(color: Color = T.c.accent, modifier: Modifier = Modifier) {
-    val t = rememberInfiniteTransition(label = "dots")
-    val phase by t.animateFloat(0f, 3f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "phase")
+    val turn = rememberTurn(900)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         repeat(3) { i ->
-            val d = kotlin.math.abs(((phase - i + 3f) % 3f) - 1f).coerceIn(0f, 1f)
-            Box(Modifier.size(5.dp).graphicsLayer { alpha = 1f - d * 0.75f }.clip(CircleShape).background(color))
+            Box(Modifier.size(5.dp).graphicsLayer { alpha = 1f - kotlin.math.abs(((turn() * 3f - i + 3f) % 3f) - 1f).coerceIn(0f, 1f) * 0.75f }.clip(CircleShape).background(color))
         }
     }
 }
@@ -819,7 +876,7 @@ fun compactNumber(n: Long): String = when {
 
 fun shortPath(path: String, home: String = "/home/"): String {
     if (path.isEmpty()) return ""
-    val p = path.replace(Regex("^/home/[^/]+"), "~")
+    val p = path.replace(re("^/home/[^/]+"), "~")
     val parts = p.split('/')
     return if (parts.size <= 3) p else "…/" + parts.takeLast(2).joinToString("/")
 }
@@ -962,11 +1019,10 @@ fun Modifier.pressGlow(p: Press): Modifier = indication(p.source, androidx.compo
 /** Work going on: a short arc going round. Quieter than dots for a row that is one of many. */
 @Composable
 fun Spinner(color: Color = T.c.accent, modifier: Modifier = Modifier, size: Dp = 11.dp) {
-    val t = rememberInfiniteTransition(label = "spin")
-    val turn by t.animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn")
+    val turn = rememberTurn(900)
     androidx.compose.foundation.Canvas(modifier.size(size)) {
         val w = 1.6.dp.toPx()
         drawArc(color.copy(alpha = 0.18f), 0f, 360f, false, topLeft = Offset(w / 2, w / 2), size = Size(this.size.width - w, this.size.height - w), style = Stroke(w))
-        drawArc(color, turn - 90f, 100f, false, topLeft = Offset(w / 2, w / 2), size = Size(this.size.width - w, this.size.height - w), style = Stroke(w, cap = StrokeCap.Round))
+        drawArc(color, turn() * 360f - 90f, 100f, false, topLeft = Offset(w / 2, w / 2), size = Size(this.size.width - w, this.size.height - w), style = Stroke(w, cap = StrokeCap.Round))
     }
 }

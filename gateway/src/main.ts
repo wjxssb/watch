@@ -25,6 +25,7 @@ import { animatedThumbnail, convert } from "./thumb"
 import { mediaRoute, MEDIA_DIR } from "./media"
 import { desktopRoute } from "./desktop"
 import { usageRoute } from "./usage"
+import { addWords, hear, listening } from "./writing"
 
 export const VERSION = "0.1.0"
 
@@ -342,8 +343,10 @@ async function proxyHttp(req: Request, url: URL, server: Server, deviceId: strin
     untrack()
     req.signal.removeEventListener("abort", onClientAbort)
   }
+  // What becomes of the PC's end when the watch lets go. The event stream is read on for a while (writing.ts).
+  let leave = () => abort.abort()
   const onClientAbort = () => {
-    abort.abort()
+    leave()
     done()
   }
   req.signal.addEventListener("abort", onClientAbort)
@@ -371,7 +374,7 @@ async function proxyHttp(req: Request, url: URL, server: Server, deviceId: strin
       done()
       let outText = text
       try {
-        outText = JSON.stringify(slimMessages(JSON.parse(text), listMatch[1]))
+        outText = JSON.stringify(slimMessages(JSON.parse(text), listMatch[1], req.headers.has("x-ocw-words")))
       } catch {}
       out.delete("content-encoding")
       out.delete("content-length")
@@ -399,24 +402,30 @@ async function proxyHttp(req: Request, url: URL, server: Server, deviceId: strin
       return new Response(null, { status: res.status, statusText: res.statusText, headers: out })
     }
     // Released however the stream ends: completed, failed, or cancelled by the client.
-    const source = url.pathname === "/api/event" && (res.headers.get("content-type") ?? "").includes("event-stream") ? slimEventStream(res.body) : res.body
+    const events = url.pathname === "/api/event" && (res.headers.get("content-type") ?? "").includes("event-stream")
+    const source = events ? slimEventStream(res.body) : res.body
     const reader = source.getReader()
+    const words = events ? listening(reader, () => abort.abort()) : undefined
+    if (words) leave = words.leave
     const body = new ReadableStream<Uint8Array>({
       async pull(c) {
         try {
           const { done: end, value } = await reader.read()
           if (end) {
             done()
+            words?.over()
             c.close()
           } else c.enqueue(value)
         } catch (err) {
           done()
+          // Nobody takes it any more: not the stream's end, when it is being read on.
+          if (!req.signal.aborted) words?.over()
           c.error(err)
         }
       },
       cancel(reason) {
         done()
-        return reader.cancel(reason).catch(() => {})
+        return words ? words.leave() : reader.cancel(reason).catch(() => {})
       },
     })
     return new Response(body, { status: res.status, statusText: res.statusText, headers: out })
@@ -892,6 +901,7 @@ function slimEventStream(body: ReadableStream<Uint8Array>): ReadableStream<Uint8
   const encoder = new TextEncoder()
   let carry = ""
   const slimLine = (line: string) => {
+    hear(line)
     // Only tool results with an embedded file are touched (cheap test first); small ones still get a reference.
     if (!line.startsWith("data:") || !line.includes("session.tool.") || !line.includes('"uri":"data:')) return line
     try {
@@ -920,8 +930,10 @@ function slimEventStream(body: ReadableStream<Uint8Array>): ReadableStream<Uint8
   }))
 }
 
-function slimMessages(body: any, sessionId: string) {
+/** [words]: with those of a paragraph still being written, for a watch app that knows them (1.6.19): an older one adds them twice. */
+function slimMessages(body: any, sessionId: string, words: boolean) {
   const list = Array.isArray(body?.data) ? body.data : body?.data && typeof body.data === "object" ? [body.data] : []
+  if (words) addWords(list)
   for (const msg of list) {
     // Tool results (a page rendered as a picture, a screenshot) carry files as data: URIs the same way.
     if (msg?.type === "assistant" && Array.isArray(msg.content)) {

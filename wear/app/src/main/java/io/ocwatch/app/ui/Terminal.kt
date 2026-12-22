@@ -75,6 +75,8 @@ import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.path
 import io.ocwatch.app.net.text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -155,6 +157,13 @@ private class TermSession(val store: Store, val ptyId: String, directory: String
 
     fun send(text: String) { ws?.send(text) }
 
+    /**
+     * Words from the keyboard. With no way to the PC just now (it comes back a moment after the watch is looked at again)
+     * they wait for it; a key pressed meanwhile does not, for it would arrive when nobody expects it any more.
+     */
+    fun type(text: String) { if (status.isNotEmpty() || ws?.send(text) != true) waiting += text }
+    private var waiting = ""
+
     fun feed(bytes: ByteArray) {
         if (bytes.isEmpty()) return
         if (bytes[0].toInt() == 0) return // control frame: {cursor}
@@ -170,20 +179,31 @@ private class TermSession(val store: Store, val ptyId: String, directory: String
         cols = c; rows = r
         emulator.resize(c, r)
         version++
-        runCatching { store.api.put("/api/pty/$ptyId", jsonOf("size" to mapOf("rows" to r, "cols" to c)), loc) }
+        tellSize()
     }
+
+    /** Tells the PC the size it has by then, one at a time: whatever is told last is what is on the dial. */
+    private suspend fun tellSize() = telling.withLock {
+        runCatching { store.api.put("/api/pty/$ptyId", jsonOf("size" to mapOf("rows" to rows, "cols" to cols)), loc) }
+    }
+    private val telling = Mutex()
 
     suspend fun connect() {
         fun over() { ended = true; linking = false; status = "The terminal ended" }
         while (!closed) {
             status = "Connecting"; linking = true
             try {
-                runCatching { store.api.put("/api/pty/$ptyId", jsonOf("size" to mapOf("rows" to rows, "cols" to cols)), loc) }
+                tellSize()
                 val ticket = store.api.call("POST", "/api/pty/$ptyId/connect-token", null, loc, mapOf("x-opencode-ticket" to "1")).path("data", "ticket").text
                 emulator = TerminalEmulator(output, cols, rows, 2000, client).also { tint(it) }
                 val done = kotlinx.coroutines.CompletableDeferred<String>()
                 ws = store.api.webSocket("/api/pty/$ptyId/connect", mapOf("ticket" to ticket, "cursor" to "0") + loc, object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) { handler.post { status = ""; linking = false } }
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        handler.post {
+                            status = ""; linking = false
+                            if (waiting.isNotEmpty() && webSocket.send(waiting)) waiting = ""
+                        }
+                    }
                     override fun onMessage(webSocket: WebSocket, text: String) { feed(text.toByteArray()) }
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) { feed(bytes.toByteArray()) }
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { done.complete(if (code == 4404) "Ended" else "") }
@@ -232,12 +252,12 @@ fun TerminalScreen(args: TermArgs) {
     var more by remember { mutableStateOf(false) }
     // The edge swipe closes the key ring or the key list first, then leaves the terminal.
     BackHandler(enabled = keys || more) { if (more) more = false else keys = false }
-    var fontSp by remember { mutableFloatStateOf(0f) }
+    var fontSp by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0f) }
     var colsWanted by remember { mutableIntStateOf(if (args.cols > 0) args.cols else app.prefs.termCols) }
-    var pan by remember { mutableStateOf(Offset.Zero) }
+    var pan by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = PointSaver) { mutableStateOf(Offset.Zero) }
     var scrollBack by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
-    val input = rememberTextInput { text -> session.send(text) }
+    val input = rememberTextInput { text -> session.type(text) }
 
     LaunchedEffect(session) { session.connect() }
     DisposableEffect(session) { onDispose { session.close() } }

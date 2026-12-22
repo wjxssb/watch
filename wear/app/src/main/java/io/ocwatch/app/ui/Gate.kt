@@ -178,10 +178,11 @@ private fun AskToEnter(app: App, p: LetIn) {
                 when (r["state"].text) {
                     "approved" -> {
                         // Let in by hand just now: said clearly.
-                        if (p.code.isNotEmpty()) Haptics.done(ctx)
+                        val justNow = p.code.isNotEmpty()
+                        if (justNow) Haptics.done(ctx)
                         p.code = ""
                         p.paired = true
-                        app.store.connectNow()
+                        app.store.connectNow(anew = justNow)
                         return@LaunchedEffect
                     }
                     "rejected" -> {

@@ -28,7 +28,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,11 +116,8 @@ fun StatusDot(now: Conn, size: androidx.compose.ui.unit.Dp = 7.dp) {
         if (now == Conn.Connecting && conn == Conn.Online) delay(1200)
         conn = now
     }
-    val pulse = if (conn == Conn.Connecting) {
-        val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "conn")
-        t.animateFloat(0.3f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(650), androidx.compose.animation.core.RepeatMode.Reverse), label = "breath").value
-    } else 1f
-    Box(Modifier.size(size).graphicsLayer { alpha = pulse }.clip(CircleShape).background(when (conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.muted; else -> T.c.red }))
+    val breath = if (conn == Conn.Connecting) rememberBreath(650, 0.3f, 1f) else null
+    Box(Modifier.size(size).graphicsLayer { alpha = breath?.invoke() ?: 1f }.clip(CircleShape).background(when (conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.muted; else -> T.c.red }))
 }
 
 /**
@@ -196,7 +192,7 @@ fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
  * packages inside a project (~/opencode/work/…) stay that project's. "" for the home folder itself.
  */
 internal fun projectName(dir: String): String {
-    val parts = dir.trimEnd('/').replace(Regex("^/home/[^/]+"), "").split('/').filter { it.isNotEmpty() }
+    val parts = dir.trimEnd('/').replace(re("^/home/[^/]+"), "").split('/').filter { it.isNotEmpty() }
     val name = parts.firstOrNull { it.lowercase() !in CONTAINERS } ?: parts.lastOrNull() ?: return ""
     return name.removeSuffix("-wt")
 }

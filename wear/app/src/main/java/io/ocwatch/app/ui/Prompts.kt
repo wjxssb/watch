@@ -44,6 +44,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.longOrNull
 
 /** What a permission is for, in words. */
 internal fun actionName(action: String): String = when (action) {
@@ -125,8 +126,8 @@ fun PermissionSheet(req: JsonObject) {
     }
 }
 
-private fun JsonElement?.plain(): Any? = when (this) {
-    is JsonPrimitive -> if (isString) content else booleanOrNull ?: doubleOrNull ?: content
+internal fun JsonElement?.plain(): Any? = when (this) {
+    is JsonPrimitive -> if (isString) content else booleanOrNull ?: longOrNull ?: doubleOrNull ?: content
     is JsonArray -> map { it.text }
     else -> null
 }
@@ -136,12 +137,9 @@ private fun JsonElement?.plain(): Any? = when (this) {
 fun FormSheet(form: JsonObject) {
     val store = LocalApp.current.store
     val fields = remember(form) { form["fields"].arr.mapNotNull { it.obj } }
-    val answers = remember(form) {
-        mutableStateMapOf<String, Any?>().apply {
-            for (f in fields) f["default"].plain()?.let { put(f["key"].text, it) }
-        }
-    }
-    var editing by remember { mutableStateOf("") }
+    val answers = remember(form) { Begun.of(form) }
+    // Saveable: the words come back from the keyboard's own window, and the app may have been ended meanwhile.
+    var editing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val input = rememberTextInput { text ->
         val f = fields.firstOrNull { it["key"].text == editing } ?: return@rememberTextInput
         when (f["type"].text) {

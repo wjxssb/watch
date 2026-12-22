@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Text
@@ -35,6 +36,8 @@ object ScreenCache {
     @Suppress("UNCHECKED_CAST")
     fun <T> get(key: Any?): T? = synchronized(map) { key?.let { map[it] as T? } }
     fun put(key: Any?, value: Any?) { if (key != null) synchronized(map) { map[key] = value } }
+
+    init { io.ocwatch.app.Spare.add { synchronized(map) { map.clear() } } }
 }
 
 /** Loads something for a screen and handles the waiting and failure states. */
@@ -100,7 +103,7 @@ fun ModelsScreen(target: Any?) {
     val sid = target as? String
     val draft = target as? Draft
     val current = sid?.let { store.engine(it) }?.takeIf { it.model.isNotEmpty() } ?: draft?.model?.let { io.ocwatch.app.data.Engine(it.first, it.second, it.third, "") }
-    var filter by remember { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("") }
     val search = rememberTextInput(empty = true, live = true) { filter = it }
     // The conversation's own folder (asked of the PC when it is not among the recent ones), else the draft's.
     Loaded("models$sid:${draft?.sessionId}:${draft?.directory}", "Model", load = { store.api.data("/api/model", store.api.loc(pickerDir(store, sid ?: draft?.sessionId, draft))).arr.mapNotNull { it.obj }.filter { it["enabled"].bool } }) { all, _ ->
@@ -204,7 +207,7 @@ fun CommandsScreen(draft: Draft) {
     EditingDraft(draft)
     val store = LocalApp.current.store
     val nav = LocalNav.current
-    var filter by remember { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("") }
     val search = rememberTextInput(empty = true, live = true) { filter = it }
     // The conversation's own workspace (asked of the PC if need be; an error rather than another project's commands).
     Loaded("commands:${draft.sessionId}:${draft.directory}", "Commands", load = {
@@ -244,7 +247,7 @@ fun AttachScreen(draft: Draft) {
     EditingDraft(draft)
     val store = LocalApp.current.store
     val nav = LocalNav.current
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var agents by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var base by remember { mutableStateOf("") }
@@ -289,7 +292,7 @@ fun AttachScreen(draft: Draft) {
         // Quotes are attachments too, managed here with the rest (there is no separate quote list).
         for ((i, q) in draft.quotes.toList().withIndex()) item(key = "has-q$i-${q.text.hashCode()}") {
             Item(
-                q.text.replace(Regex("\\s+"), " "), sub = q.source.ifEmpty { "Quote" }, icon = Ic.Reply, tint = T.c.accent,
+                q.text.replace(re("\\s+"), " "), sub = q.source.ifEmpty { "Quote" }, icon = Ic.Reply, tint = T.c.accent,
                 trailingIcon = Ic.Close, maxTitleLines = 1, modifier = morph(ctx.spec),
             ) { Haptics.tick(ctxA); draft.quotes.remove(q); store.toast("Quote removed") }
         }
@@ -395,10 +398,12 @@ fun DirectoriesScreen(target: Any?) {
 @Composable
 fun SearchScreen() {
     val store = LocalApp.current.store
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf<List<io.ocwatch.app.data.SessionInfo>?>(null) }
     val input = rememberTextInput(empty = true, live = true) { query = it }
-    LaunchedEffect(Unit) { input("Search sessions", null) }
+    // Straight to writing the first time; back on this page (from a conversation, or after the app was away) it stays as it was.
+    var asked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { if (!asked) { asked = true; input("Search sessions", null) } }
     LaunchedEffect(query) {
         // Emptied: the screen goes back to asking for a word, with no stale list under it.
         if (query.isBlank()) { results = null; return@LaunchedEffect }

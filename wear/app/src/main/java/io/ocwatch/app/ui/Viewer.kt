@@ -70,8 +70,8 @@ fun ZoomableImage(
     bitmap: ImageBitmap?, resetKey: Any?, onPage: ((Int) -> Unit)? = null, onZoomChanged: (Boolean) -> Unit = {},
     look: PictureLook? = null, onLongPress: (() -> Unit)? = null,
 ) {
-    var scale by remember(resetKey) { mutableFloatStateOf(1f) }
-    var offset by remember(resetKey) { mutableStateOf(Offset.Zero) }
+    var scale by rememberSaveable(resetKey) { mutableFloatStateOf(1f) }
+    var offset by rememberSaveable(resetKey, stateSaver = PointSaver) { mutableStateOf(Offset.Zero) }
     val focus = remember { FocusRequester() }
     val ctx = LocalContext.current
     val density = LocalDensity.current
