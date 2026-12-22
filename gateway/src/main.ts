@@ -318,6 +318,14 @@ const HOP_HEADERS = new Set([
   "accept-encoding",
 ])
 
+/**
+ * How long a connection is kept for its next question, in seconds. The watch lets go of one after 90, so this ends only
+ * those of a watch that went without a word (out of the network, or its app ended by Android). A limit switched off for
+ * a long answer stays off for the connection, so it is switched on again with every answer: else such a connection is
+ * kept for ever (61 of them after a day and a half, 2026-12-22).
+ */
+const IDLE_S = 120
+
 async function proxyHttp(req: Request, url: URL, server: Server, deviceId: string): Promise<Response> {
   let u: Upstream
   try {
@@ -332,7 +340,7 @@ async function proxyHttp(req: Request, url: URL, server: Server, deviceId: strin
   headers.set("authorization", upstreamAuth(u))
   const target = `http://127.0.0.1:${u.port}${url.pathname}${url.search}`
   const hasBody = !["GET", "HEAD"].includes(req.method)
-  // Streams (SSE, long polls) must not be cut by the idle timer.
+  // Streams (SSE, long polls) must not be cut by the idle timer; it is back once the answer is through (done).
   server.timeout(req, 0)
   // Revoking the device aborts this request, including an event stream that would otherwise run on.
   const abort = new AbortController()
@@ -340,6 +348,7 @@ async function proxyHttp(req: Request, url: URL, server: Server, deviceId: strin
   const done = () => {
     if (finished) return
     finished = true
+    server.timeout(req, IDLE_S)
     untrack()
     req.signal.removeEventListener("abort", onClientAbort)
   }
@@ -1362,6 +1371,7 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
     server.timeout(req, 0) // a transcode of a long clip takes longer than the default request budget
     pruneDir(MEDIA_DIR)
     const res = await mediaRoute(url)
+    server.timeout(req, IDLE_S)
     if (res) return res
   }
 
@@ -1409,6 +1419,7 @@ async function handle(req: Request, server: Server): Promise<Response | undefine
       const u = getUpstream()
       return { port: u.port, auth: upstreamAuth(u) }
     }, device.id)
+    server.timeout(req, IDLE_S)
     if (res) return res
   }
 
@@ -1487,7 +1498,7 @@ function listen(host: string) {
     const server = Bun.serve<WsData, {}>({
       hostname: host,
       port: config.port,
-      idleTimeout: 120,
+      idleTimeout: IDLE_S,
       maxRequestBodySize: 64 * 1024 * 1024,
       async fetch(req, srv) {
         try {
