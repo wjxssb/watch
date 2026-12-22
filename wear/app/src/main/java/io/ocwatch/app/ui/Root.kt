@@ -348,7 +348,6 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "attach" to { k -> LocalNav.current.arg<Draft>(k)?.let { AttachScreen(it) } },
     "directories" to { k -> DirectoriesScreen(LocalNav.current.arg<Any>(k)) },
     "browse" to { k -> BrowseScreen(LocalNav.current.arg<BrowseArgs>(k) ?: BrowseArgs("")) },
-    "file" to { k -> FileScreen(LocalNav.current.arg<String>(k) ?: "") },
     "search" to { _ -> SearchScreen() },
     "tool" to { k -> LocalNav.current.arg<io.ocwatch.app.data.Part>(k)?.let { ToolScreen(it) } },
     "thought" to { k -> LocalNav.current.arg<ThoughtArgs>(k)?.let { ThoughtScreen(it) } },
@@ -398,7 +397,6 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "patch" to { k -> LocalNav.current.arg<TextArgs>(k)?.let { PatchScreen(it) } },
     "queue" to { k -> QueueScreen(LocalNav.current.arg<String>(k) ?: "") },
     "context" to { k -> ContextScreen(LocalNav.current.arg<String>(k) ?: "") },
-    "children" to { k -> ChildrenScreen(LocalNav.current.arg<String>(k) ?: "") },
     "timeline" to { k -> TimelineScreen(LocalNav.current.arg<String>(k) ?: "") },
     "diff" to { k -> DiffScreen(LocalNav.current.arg<DiffArgs>(k) ?: DiffArgs()) },
     "running" to { k -> RunningScreen(LocalNav.current.arg<String>(k) ?: "") },
@@ -406,15 +404,11 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "goal" to { k -> GoalScreen(LocalNav.current.arg<String>(k) ?: "") },
     "terminal" to { k ->
         val nav = LocalNav.current
-        (nav.arg<TermArgs>(k) ?: nav.arg<String>(k)?.let { TermArgs(it, "Terminals") })?.let { TerminalScreen(it) }
+        (nav.arg<TermArgs>(k) ?: nav.arg<String>(k)?.let { TermArgs(it, "Terminal") })?.let { TerminalScreen(it) }
     },
     "computer" to { _ -> ComputerScreen() },
     "hub" to { _ -> HubScreen() },
     "mcp" to { _ -> McpScreen() },
-    "plugins" to { _ -> PluginsScreen() },
-    "skills" to { _ -> SkillsScreen() },
-    "providers" to { _ -> ProvidersScreen() },
-    "integrations" to { _ -> IntegrationsScreen() },
     "saved" to { _ -> SavedPermissionsScreen() },
     "stats" to { _ -> StatsScreen() },
     "usageDay" to { k -> UsageDayScreen(LocalNav.current.arg<String>(k) ?: "") },
@@ -423,9 +417,8 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "price" to { k -> val nav = LocalNav.current; nav.arg<PriceArgs>(k)?.let { PriceScreen(it) } ?: LaunchedEffect(k) { nav.back() } },
     "worktrees" to { _ -> WorktreesScreen() },
     "worktree" to { k -> val nav = LocalNav.current; nav.arg<Tree>(k)?.let { WorktreeScreen(it) } ?: LaunchedEffect(k) { nav.back() } },
-    "requests" to { _ -> RequestsScreen() },
     "controls" to { _ -> ControlsScreen() },
     "modelRef" to { k -> LocalNav.current.arg<ModelRefArgs>(k)?.let { ModelRefScreen(it) } },
-    "vcs" to { _ -> VcsScreen() },
     "settings" to { _ -> SettingsScreen() },
+    "connection" to { _ -> val nav = LocalNav.current; ConnectionOptions(LocalApp.current, onKeep = { nav.back() }) { nav.home() } },
 )

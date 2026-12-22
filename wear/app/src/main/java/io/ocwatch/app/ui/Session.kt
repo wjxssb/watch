@@ -701,7 +701,7 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
                 listOf<Pair<Any, Any>>("head" to listOf(info?.title, info?.directory, t.olderCursor != null, t.loading, t.loaded, t.error)) +
                     rows.map { r -> r.key to rowVersion(r, expanded.contains(r.key), t) } +
                     ("foot" to listOf(store.busy.containsKey(sessionId), t.queue, t.inbox.count { isShellResult(it) }, t.inbox.size,
-                        info?.modelId, info?.variant, info?.agent))
+                        store.engine(sessionId)))
             }
         }
         // Over both fades: the rim is never dimmed at the top or the bottom of the dial.
@@ -854,7 +854,6 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
     val app = LocalApp.current
     val store = app.store
     val nav = LocalNav.current
-    val info = store.session(sessionId)
     Column(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         // What it is doing right now, and for how long: comes in and goes away smoothly as a turn starts and ends.
         androidx.compose.animation.AnimatedVisibility(
@@ -884,8 +883,7 @@ private fun SessionFooter(sessionId: String, t: Transcript, busy: Boolean, onMen
             if (busy) RoundAction(Ic.Keyboard, size = 36.dp, description = "Cut in", container = T.c.accentDim, tint = T.c.accent) { nav.go("compose", Drafts.forSession(sessionId)) }
         }
         Spacer(Modifier.height(4.dp))
-        val model = info?.modelId.orEmpty()
-        val line = listOf(model, info?.variant.orEmpty(), info?.agent.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
+        val line = store.engine(sessionId).words
         if (line.isNotEmpty()) Text(line, style = T.t.tiny, color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 20.dp))
         Spacer(Modifier.height(8.dp))
     }
@@ -990,7 +988,7 @@ private fun defaultName(kind: FileKind) = when (kind) {
     FileKind.Image -> "Picture"
     FileKind.Video -> "Video"
     FileKind.Audio -> "Sound"
-    FileKind.Doc -> "Files"
+    FileKind.Doc -> "Document"
 }
 
 /**

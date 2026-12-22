@@ -102,13 +102,6 @@ private fun connectedNames(ctx: Context): Set<String> {
         .filter { !it.isVirtual && it.isExternal }.map { it.name.trim().lowercase() }.toSet()
 }
 
-/** Connected as an input device: one of the system's input devices bears its name (or starts with it: "… Keyboard"). */
-@SuppressLint("MissingPermission")
-private fun isLive(d: BluetoothDevice, names: Set<String>): Boolean {
-    val n = runCatching { d.name }.getOrNull()?.trim()?.lowercase().orEmpty()
-    return n.isNotEmpty() && names.any { it == n || it.startsWith("$n ") }
-}
-
 /**
  * Pairs one device, start to end, one attempt at a time, as the watch's own settings do: discovery stopped, a moment
  * for the radio to settle (an LE device asked while it still scanned timed out at once: reason 105), then the bond

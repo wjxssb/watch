@@ -80,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
 import io.ocwatch.app.App
@@ -535,8 +536,8 @@ private fun WbTableScreen(d: JsonObject) {
             }
             item { LinksIn(parentOf(path)) { TableBlock(rows) } }
             item { PillButton("Row by row", primary = false, icon = Ic.Stack) { nav.go("table", TableArgs(rows, parentOf(path))) } }
-            if (first > 0) item { Item("Back", icon = Ic.Up, tint = T.c.muted, modifier = morph(ctx.spec)) { first = (first - 40).coerceAtLeast(0) } }
-            if (first + body.size < total) item { Item("On", sub = "From row ${first + body.size + 1}", icon = Ic.Down, tint = T.c.muted, modifier = morph(ctx.spec)) { first += 40 } }
+            if (first > 0) item { Item("Earlier rows", sub = "From row ${(first - 40).coerceAtLeast(0) + 1}", icon = Ic.Up, tint = T.c.muted, modifier = morph(ctx.spec)) { first = (first - 40).coerceAtLeast(0) } }
+            if (first + body.size < total) item { Item("More rows", sub = "From row ${first + body.size + 1}", icon = Ic.Down, tint = T.c.muted, modifier = morph(ctx.spec)) { first += 40 } }
         }
     }
 }
@@ -627,22 +628,20 @@ fun WorkbenchScreen(sessionId: String?) {
     val ptyRefused = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
     // Terminals live per project directory: ask for every directory in use, not just the default one.
     val dirs = remember(store.sessions.size, dir) { (listOfNotNull(dir) + store.sessions.map { it.directory }).filter { it.isNotEmpty() }.distinct().take(10) }
-    LaunchedEffect(dirs) {
-        while (isActive) {
-            runCatching {
-                val u = store.api.url("/watch/ptys")!!.newBuilder().apply { dirs.forEach { addQueryParameter("dir", it) } }.build()
-                store.api.get(u.encodedPath + "?" + (u.encodedQuery ?: ""))
-            }.onSuccess { r ->
-                ptys = r["data"].arr.mapNotNull { it.obj }
-                idleMinutes = r["idleMinutes"].long
-            }.onFailure { if (ptys == null) ptys = emptyList() }
-            delay(8000)
-        }
+    AskWhileSeen(8_000, dirs) {
+        runCatching {
+            val u = store.api.url("/watch/ptys")!!.newBuilder().apply { dirs.forEach { addQueryParameter("dir", it) } }.build()
+            store.api.get(u.encodedPath + "?" + (u.encodedQuery ?: ""))
+        }.onSuccess { r ->
+            ptys = r["data"].arr.mapNotNull { it.obj }
+            idleMinutes = r["idleMinutes"].long
+        }.onFailure { if (ptys == null) ptys = emptyList() }
+        true
     }
     fun newTerminal() = store.act("Open a terminal") {
-        val r = store.api.post("/api/pty", jsonOf("title" to "Terminals", "cwd" to dir, "env" to mapOf("TERM" to "xterm-256color", "COLORTERM" to "truecolor")))
+        val r = store.api.post("/api/pty", jsonOf("title" to "Terminal", "cwd" to dir, "env" to mapOf("TERM" to "xterm-256color", "COLORTERM" to "truecolor")))
         val pty = r["data"].obj ?: return@act
-        nav.go("terminal", TermArgs(pty["id"].text, shortPath(pty["cwd"].text).ifEmpty { "Terminals" }, directory = r.path("location", "directory").text.ifEmpty { null }))
+        nav.go("terminal", TermArgs(pty["id"].text, shortPath(pty["cwd"].text).ifEmpty { "Terminal" }, directory = r.path("location", "directory").text.ifEmpty { null }))
     }
     LaunchedEffect(Unit) {
         var stamp: Long? = null
@@ -679,65 +678,67 @@ fun WorkbenchScreen(sessionId: String?) {
     // The PC's one record of the game (scripts/game-state.py): its phase, the game, who, why, when (null: an older PC).
     var pcState by remember { mutableStateOf<kotlinx.serialization.json.JsonObject?>(null) }
     // Games being quit (kept for the app, not this screen: the confirmation screen comes and goes in between).
-    LaunchedEffect(Unit) {
-        while (isActive) {
-            runCatching { app.api.get("/watch/game").obj }.getOrNull()?.let { g ->
-                // The record when it could tell what runs; when not (its scans failed), the live checks decide.
-                val st = (g["state"] as? kotlinx.serialization.json.JsonObject)?.takeIf { it["phase"].text.isNotEmpty() && it["known"]?.toString() != "false" }
-                // The record could not tell what runs (its scans failed): no answer about the game, never an empty one.
-                if (st == null) { pcMissed++; return@let }
-                pcState = st
-                if (st != null) {
-                    // Shown as the PC's record says, nothing pieced together here.
-                    val phase = st["phase"].text; val name = st["app"].text
-                    pcGame = if (phase in listOf("launching", "preparing", "running", "quit_failed")) name else ""
-                    pcClosing = if (phase == "quitting") name else ""
-                    pcQuitFailed = if (phase == "quit_failed") name else ""
-                } else {
-                    // Up, being launched from the watch, or being prepared by its launcher (started on the PC too).
-                    pcGame = g["gameApp"].text.ifEmpty { g["launching"].text }.ifEmpty { g["preparing"].text }
-                    pcClosing = g["cancelling"].text
-                    pcQuitFailed = g["quitFailed"].text
-                }
-                pcSeenAt = android.os.SystemClock.uptimeMillis()
-                pcMissed = 0
-            } ?: run { pcMissed++ }
-            delay(4000)
-        }
+    AskWhileSeen(4_000) {
+        runCatching { app.api.get("/watch/game").obj }.getOrNull()?.let { g ->
+            // The record when it could tell what runs; when not (its scans failed), the live checks decide.
+            val st = (g["state"] as? kotlinx.serialization.json.JsonObject)?.takeIf { it["phase"].text.isNotEmpty() && it["known"]?.toString() != "false" }
+            // The record could not tell what runs (its scans failed): no answer about the game, never an empty one.
+            if (st == null) { pcMissed++; return@let }
+            pcState = st
+            if (st != null) {
+                // Shown as the PC's record says, nothing pieced together here.
+                val phase = st["phase"].text; val name = st["app"].text
+                pcGame = if (phase in listOf("launching", "preparing", "running", "quit_failed")) name else ""
+                pcClosing = if (phase == "quitting") name else ""
+                pcQuitFailed = if (phase == "quit_failed") name else ""
+            } else {
+                // Up, being launched from the watch, or being prepared by its launcher (started on the PC too).
+                pcGame = g["gameApp"].text.ifEmpty { g["launching"].text }.ifEmpty { g["preparing"].text }
+                pcClosing = g["cancelling"].text
+                pcQuitFailed = g["quitFailed"].text
+            }
+            pcSeenAt = android.os.SystemClock.uptimeMillis()
+            pcMissed = 0
+        } ?: run { pcMissed++ }
+        true
     }
-    // A game quit that has not worked after 45 s (still running): its row comes back and says so.
     // A game being quit: hidden at first, then shown as closing while the PC's quit is at work (a launch still starting
     // is waited out); once that is done and the game is still there, its row comes back and says so.
+    // Waited out only while the screen is looked at, like the asking itself: in the dark nothing is asked, and "no answer"
+    // would be said about a PC that was never spoken to.
+    val seenBy = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(GameQuits.asked.toMap()) {
         val (name, at) = GameQuits.asked.entries.minByOrNull { it.value }?.toPair() ?: return@LaunchedEffect
-        delay((15_000 - (android.os.SystemClock.uptimeMillis() - at)).coerceAtLeast(0))
-        // Judged only on an answer from the PC given after its quit was seen to have ended (no answer: still waiting).
-        // No answer at all for 90 s: not known; the row comes back and the wearer is told so (never hidden for good).
-        var unknown = false
-        while (true) {
-            val asked = android.os.SystemClock.uptimeMillis()
-            while (pcSeenAt <= asked && android.os.SystemClock.uptimeMillis() - asked < 90_000) delay(1000)
-            if (pcSeenAt <= asked) { unknown = true; break }
-            if (pcClosing != name) break
+        seenBy.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            delay((15_000 - (android.os.SystemClock.uptimeMillis() - at)).coerceAtLeast(0))
+            // Judged only on an answer from the PC given after its quit was seen to have ended (no answer: still waiting).
+            // No answer at all for 90 s: not known; the row comes back and the wearer is told so (never hidden for good).
+            var unknown = false
+            while (true) {
+                val asked = android.os.SystemClock.uptimeMillis()
+                while (pcSeenAt <= asked && android.os.SystemClock.uptimeMillis() - asked < 90_000) delay(1000)
+                if (pcSeenAt <= asked) { unknown = true; break }
+                if (pcClosing != name) break
+            }
+            GameQuits.asked.remove(name)
+            when {
+                unknown -> store.toast("No answer from the PC: no telling whether $name closed")
+                pcQuitFailed == name -> store.toast("$name was not confirmed closed: have a look on the PC")
+                pcGame == name -> store.toast("$name is still running: it did not close; you can try again")
+            }
         }
-        GameQuits.asked.remove(name)
-        if (unknown) { store.toast("No answer from the PC: no telling whether $name closed"); return@LaunchedEffect }
-        if (pcQuitFailed == name) store.toast("$name was not confirmed closed: have a look on the PC")
-        else if (pcGame == name) store.toast("$name is still running: it did not close; you can try again")
     }
     // Everything open on the PC's own desktop, newest used first (scripts/desktop-windows.py): listed as it is, not only
     // what was opened from here (2026-12-04, the user: 「直接显示当前电脑上所有打开的窗口和应用」). Asked again every few seconds
     // while this screen is in front; an older PC that does not know the question answers nothing and nothing changes.
     var pcWindows by remember { mutableStateOf<List<JsonObject>?>(null) }
-    LaunchedEffect(Unit) {
-        while (isActive) {
-            // Debug builds: a listing handed in by the demo stands in for the PC's (Demo.kt, "wb:").
-            DemoDesktop.windows?.takeIf { io.ocwatch.app.BuildConfig.DEBUG }?.let { pcWindows = it; delay(4000); continue }
-            runCatching { app.api.get("/watch/desktop/windows") }.onSuccess { r ->
-                pcWindows = if (r["known"].bool) r["windows"].arr.mapNotNull { it.obj } else emptyList()
-            }.onFailure { if (pcWindows == null) pcWindows = emptyList() }
-            delay(4000)
-        }
+    AskWhileSeen(4_000) {
+        // Debug builds: a listing handed in by the demo stands in for the PC's (Demo.kt, "wb:").
+        DemoDesktop.windows?.takeIf { io.ocwatch.app.BuildConfig.DEBUG }?.let { pcWindows = it; return@AskWhileSeen true }
+        runCatching { app.api.get("/watch/desktop/windows") }.onSuccess { r ->
+            pcWindows = if (r["known"].bool) r["windows"].arr.mapNotNull { it.obj } else emptyList()
+        }.onFailure { if (pcWindows == null) pcWindows = emptyList() }
+        true
     }
     // The programs' own icons (the list 应用 shows), by desktop id.
     val appIcons by produceState<Map<String, ImageBitmap?>>(emptyMap()) {
@@ -771,7 +772,7 @@ fun WorkbenchScreen(sessionId: String?) {
                 RoundAction(Ic.Folder, size = 40.dp, label = "Files", container = T.c.blue.copy(alpha = 0.22f), tint = T.c.blue) { nav.go("wbFiles", dir) }
                 RoundAction(Ic.Apps, size = 40.dp, label = "Apps", container = T.c.purple.copy(alpha = 0.22f), tint = T.c.purple) { nav.go("apps", sessionId ?: "") }
                 RoundAction(Ic.Globe, size = 40.dp, label = "Web", container = T.c.green.copy(alpha = 0.22f), tint = T.c.green) { url("Address or search", null) }
-                RoundAction(Ic.Terminal, size = 40.dp, label = "Terminals", container = T.c.cyan.copy(alpha = 0.22f), tint = T.c.cyan) { newTerminal() }
+                RoundAction(Ic.Terminal, size = 40.dp, label = "Terminal", container = T.c.cyan.copy(alpha = 0.22f), tint = T.c.cyan) { newTerminal() }
             }
         }
         val all = cards?.filter { it["id"].text !in closing }
@@ -800,7 +801,7 @@ fun WorkbenchScreen(sessionId: String?) {
             val g = GameHub.games.firstOrNull { it.appName == pcGame }
             val poster = g?.let { GameHub.posters[it.appId] }
             var unsure by remember { mutableStateOf(0) }
-            SwipeRow(label = "Leave", icon = Ic.Power, modifier = morph(ctx.spec), resetKey = unsure.takeIf { it > 0 }, onAction = {
+            SwipeRow(label = "Quit", icon = Ic.Power, modifier = morph(ctx.spec), resetKey = unsure.takeIf { it > 0 }, onAction = {
                 // The game and its run as the row showed them when swiped (whatever polls change while the confirmation
                 // is open): the PC refuses the stop if that very run is over.
                 val name = pcGame
@@ -809,7 +810,7 @@ fun WorkbenchScreen(sessionId: String?) {
                 if (gen == null || epoch.isNullOrEmpty()) { unsure++; store.toast("The game's state on the PC is unknown; try again shortly"); return@SwipeRow }
                 nav.go("quitConfirm", QuitAsk(name, game = true) {
                     GameQuits.asked[name] = android.os.SystemClock.uptimeMillis()
-                    store.act("Leave the game") {
+                    store.act("Quit the game") {
                         try {
                             app.api.post("/watch/game/stop", jsonOf("app" to name, "gen" to gen, "epoch" to epoch))
                             store.toast("Closing $name")
@@ -905,7 +906,7 @@ fun WorkbenchScreen(sessionId: String?) {
                     CardThumb(id, Modifier.size(66.dp, 46.dp).border(1.dp, T.c.line, RoundedCornerShape(8.dp)))
                     Spacer(Modifier.width(9.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(c["title"].text.ifEmpty { c.path("program", "name").text.ifEmpty { "Windows" } }, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(c["title"].text.ifEmpty { c.path("program", "name").text.ifEmpty { "Window" } }, style = T.t.small.copy(fontWeight = FontWeight.Medium), color = T.c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(5.dp).clip(CircleShape).background(if (web) T.c.green else T.c.purple))
                             Spacer(Modifier.width(4.dp))
@@ -915,7 +916,7 @@ fun WorkbenchScreen(sessionId: String?) {
                             val title = c["title"].text
                             Text(
                                 (if (web) "Web · " + c["url"].text.removePrefix("https://").removePrefix("http://").substringBefore('/').ifEmpty { "Browser" }
-                                else if (program.isEmpty() || title.contains(program, true)) "Programs"
+                                else if (program.isEmpty() || title.contains(program, true)) "Program"
                                 else "Program · $program") + if (mine) "" else " · the agent's",
                                 style = T.t.tiny, color = T.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
@@ -924,14 +925,14 @@ fun WorkbenchScreen(sessionId: String?) {
                 }
             }
             SwipeRow(
-                label = "Leave", icon = Ic.Power, modifier = morph(ctx.spec), resetKey = refused[id],
+                label = if (mine) "Quit" else "Close", icon = Ic.Power, modifier = morph(ctx.spec), resetKey = refused[id],
                 onAction = {
                     // Swiped and tapped: asked once more on a screen of its own, then the program is quit on the PC
                     // completely (not only this window): memory and processor given back.
                     refused[id] = (refused[id] ?: 0) + 1           // slid shut again behind the question
                     nav.go("quitConfirm", QuitAsk(cardName(c), game = false, agent = !mine) {
                         closing.add(id)
-                        store.act("Leave the program") {
+                        store.act("Quit the program") {
                             try {
                                 val r = app.api.post("/watch/program/quit", jsonOf("card" to id))
                                 store.toast(when {
@@ -966,7 +967,7 @@ fun WorkbenchScreen(sessionId: String?) {
             val p = openPtys!![i]
             val id = p["id"].text
             SwipeRow(
-                label = "Off", icon = Ic.Close, modifier = morph(ctx.spec), resetKey = ptyRefused[id],
+                label = "Close", icon = Ic.Close, modifier = morph(ctx.spec), resetKey = ptyRefused[id],
                 onAction = {
                     ptyClosing.add(id)
                     store.act("Close the terminal") {
@@ -980,7 +981,7 @@ fun WorkbenchScreen(sessionId: String?) {
                         }
                     }
                 },
-            ) { TerminalRow(p) { nav.go("terminal", TermArgs(id, shortPath(p["cwd"].text).ifEmpty { "Terminals" }, directory = p["directory"].text.ifEmpty { null })) } }
+            ) { TerminalRow(p) { nav.go("terminal", TermArgs(id, shortPath(p["cwd"].text).ifEmpty { "Terminal" }, directory = p["directory"].text.ifEmpty { null })) } }
         }
         if (hiddenHere > 0) item(key = "hidden") {
             Item(many(hiddenHere, "hidden window"), icon = Ic.Eye, tint = T.c.muted, modifier = morph(ctx.spec)) {
@@ -1120,7 +1121,7 @@ fun QuitConfirmScreen(a: QuitAsk) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 26.dp)) {
             IconDisc(Ic.Power, T.c.red, size = 34.dp)
             Spacer(Modifier.height(8.dp))
-            Text((if (a.agent) "Close " else "Leave ") + "${a.name}?", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text((if (a.agent) "Close " else "Quit ") + "${a.name}?", style = T.t.title, color = T.c.text, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
             Text(when {
                 a.game -> "The game closes on the PC and gives back the card and the memory; anything unsaved is lost"
@@ -1131,13 +1132,13 @@ fun QuitConfirmScreen(a: QuitAsk) {
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(34.dp)) {
                 RoundAction(Ic.Close, size = 46.dp, description = "Cancel", container = T.c.surfaceHi, tint = T.c.text) { Haptics.tick(ctx); nav.back() }
-                RoundAction(Ic.Check, size = 46.dp, description = "Leave", container = T.c.red, tint = Color.White) { Haptics.done(ctx); nav.back(); a.onYes() }
+                RoundAction(Ic.Check, size = 46.dp, description = if (a.agent) "Close" else "Quit", container = T.c.red, tint = Color.White) { Haptics.done(ctx); nav.back(); a.onYes() }
             }
         }
     }
 }
 
-private fun cardName(c: JsonObject) = c["title"].text.ifEmpty { c.path("program", "name").text.ifEmpty { "Windows" } }
+private fun cardName(c: JsonObject) = c["title"].text.ifEmpty { c.path("program", "name").text.ifEmpty { "Window" } }
 
 /**
  * Asks the PC to close a window the way its own close button would. True when it is gone; false when the
@@ -1453,7 +1454,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     // Where on the window the wearer is looking, for marking: the mark screen opens zoomed in on the same spot.
     val look = remember(cardId) { PictureLook() }
     var menu by remember { mutableStateOf(false) }
-    /** The key pad (copy, paste, Enter, Delete, arrows...) over the window. */
+    /** The key pad (copy, paste, Enter, arrows...) over the window. */
     var keys by remember { mutableStateOf(false) }
     var program by remember(cardId) { mutableStateOf("") }
     // The click waiting to be told from a double-tap, and the tap it may pair with: kept for the whole screen, so
@@ -1518,7 +1519,10 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     }
     LaunchedEffect(live, sound) { live.setAudio(sound) }
     val liveOk = live.shown != null && live.videoError == null && !live.stale
-    if (live.gone && status.isEmpty()) status = "The window closed"
+    // Closed on the PC (or by the agent it belongs to) while it was being looked at: said in the middle of the dial, with
+    // the way back. It stood as four letters in the top capsule over dots that turned for ever.
+    var feedGone by remember(cardId) { mutableStateOf(false) }
+    val over = live.gone || feedGone
     // A request that got no answer while the live picture kept (or got back) its connection: once the picture's link
     // has held for a while, the link is fine again (the next failing request says otherwise), never poor for good.
     LaunchedEffect(linkDown, live.connected) { if (linkDown && live.connected) { delay(8000); linkDown = false } }
@@ -1648,7 +1652,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 throw e
             } catch (e: Exception) {
                 if (store.isLinkTrouble(e)) linkDown = true else status = store.describe(e)
-                if ((e as? ApiException)?.code in setOf("NO_CARD", "GONE", "UNKNOWN_CARD")) { status = "The window closed"; break }
+                if ((e as? ApiException)?.code in setOf("NO_CARD", "GONE", "UNKNOWN_CARD")) { status = ""; feedGone = true; break }
                 delay(2500)
             }
         }
@@ -1713,45 +1717,48 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     }
     if (menu) {
         ListScreen { lc ->
-            item { Heading(title.ifEmpty { "Windows" }, sub = pageUrl.removePrefix("https://").take(40).ifEmpty { null }, modifier = morph(lc.spec)) }
-            item { Item("Write", icon = Ic.Keyboard, modifier = morph(lc.spec)) { menu = false; typing("Type into the window", null) } }
-            item { Item("Keys", icon = Ic.Keys, modifier = morph(lc.spec)) { menu = false; keys = true } }
+            item { Heading(title.ifEmpty { "Window" }, sub = pageUrl.removePrefix("https://").take(40).ifEmpty { null }, modifier = morph(lc.spec)) }
+            item {
+                Row(morph(lc.spec).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    RoundAction(Ic.Keyboard, label = "Type") { menu = false; typing("Type into the window", null) }
+                    RoundAction(Ic.Keys, label = "Keys") { menu = false; keys = true }
+                    if (kind == "web" && pageUrl.startsWith("http")) RoundAction(Ic.Book, label = "Read") { menu = false; nav.go("reader", pageUrl) }
+                }
+            }
             if (kind == "web") {
                 item {
                     Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        RoundAction(Ic.Back, size = 36.dp, label = "Back") { act(jsonOf("op" to "back", "card" to cardId)); menu = false }
-                        RoundAction(Ic.Refresh, size = 36.dp, label = "Refresh") { act(jsonOf("op" to "reload", "card" to cardId)); menu = false }
-                        RoundAction(Ic.Globe, size = 36.dp, label = "Address") { menu = false; address("Address or search", null) }
+                        RoundAction(Ic.Back, label = "Page back") { act(jsonOf("op" to "back", "card" to cardId)); menu = false }
+                        RoundAction(Ic.Refresh, label = "Reload") { act(jsonOf("op" to "reload", "card" to cardId)); menu = false }
+                        RoundAction(Ic.Globe, label = "Address") { menu = false; address("Address or search", null) }
                     }
                 }
-                if (pageUrl.startsWith("http")) item { Item("Reading", icon = Ic.Text, modifier = morph(lc.spec)) { menu = false; nav.go("reader", pageUrl) } }
             }
             if (kind == "web") item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    RoundAction(Ic.Text, size = 30.dp, label = "Smaller") { pageZoom = (pageZoom - 25).coerceAtLeast(50); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
+                    RoundAction(Ic.Shrink, size = 36.dp, label = "Smaller") { pageZoom = (pageZoom - 25).coerceAtLeast(50); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
                     Text("$pageZoom%", style = T.t.small, color = T.c.muted)
-                    RoundAction(Ic.Text, size = 40.dp, label = "Bigger") { pageZoom = (pageZoom + 25).coerceAtMost(300); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
+                    RoundAction(Ic.Expand, size = 36.dp, label = "Bigger") { pageZoom = (pageZoom + 25).coerceAtMost(300); act(jsonOf("op" to "zoom", "card" to cardId, "to" to pageZoom)) }
                 }
             }
             item {
                 Item(
-                    "Sound", sub = live.audioError ?: if (!sound) "Closed" else if (volume == 0) "The watch's media volume is 0; turn it up below" else "Play on the watch",
+                    "Sound", sub = live.audioError ?: if (!sound) "Off" else if (volume == 0) "The watch's volume is 0; turn it up below" else "On this watch",
                     icon = if (sound) Ic.Volume else Ic.Mute, tint = if (sound) T.c.accent else T.c.muted, modifier = morph(lc.spec),
                 ) { sound = !sound; app.prefs.cardSound = sound }
             }
             // The watch's own media volume, right here (at 0 the window's sound is there but silent).
             if (sound) item {
                 Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    RoundAction(Ic.Mute, size = 30.dp, label = "Quieter") { setVolume(android.media.AudioManager.ADJUST_LOWER) }
+                    RoundAction(Ic.Mute, size = 36.dp, label = "Quieter") { setVolume(android.media.AudioManager.ADJUST_LOWER) }
                     Text("Volume $volume/$volumeMax", style = T.t.small, color = if (volume == 0) T.c.yellow else T.c.muted)
-                    RoundAction(Ic.Volume, size = 40.dp, label = "Louder") { setVolume(android.media.AudioManager.ADJUST_RAISE) }
+                    RoundAction(Ic.Volume, size = 36.dp, label = "Louder") { setVolume(android.media.AudioManager.ADJUST_RAISE) }
                 }
             }
-            item { Item(if (zoom > 1.01f) "Whole picture" else "Closer", sub = if (zoom > 1.01f) null else "Pinch or double-tap works too", icon = Ic.Expand, tint = T.c.muted, modifier = morph(lc.spec)) { zoom = if (zoom > 1.01f) 1f else 2.5f; pan = Offset.Zero; menu = false } } // 2.5x of the whole window, centred
             // Only leaving here (the window stays in 工作台); quitting the program is 工作台's: swipe it, confirm twice,
             // so the two never sit side by side (2026-11-29, the user).
-            item { Item("Leave", sub = "The program keeps running on the PC", icon = Ic.Back, modifier = morph(lc.spec)) { menu = false; nav.back() } }
-            item { Item("Back to the window", icon = Ic.Windows, tint = T.c.muted, modifier = morph(lc.spec)) { menu = false } }
+            item { Item("Leave the window", sub = "It keeps running", icon = Ic.Back, modifier = morph(lc.spec)) { menu = false; nav.back() } }
+            if (!swipeClosesMenus) item { Item("Close this menu", icon = Ic.Windows, tint = T.c.muted, modifier = morph(lc.spec)) { menu = false } }
         }
         return
     }
@@ -2201,7 +2208,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
                 delay(1800)
                 hint = ""
             }
-            val text = hint.ifEmpty { shownStatus.ifEmpty { title.ifEmpty { "Windows" } } }
+            val text = hint.ifEmpty { shownStatus.ifEmpty { title.ifEmpty { "Window" } } }
             val tone = if (hint.isNotEmpty()) (if (locked) T.c.accent else T.c.text) else if (shownStatus.isEmpty()) T.c.text else T.c.yellow
             Text(text, style = T.t.tiny.copy(fontWeight = if (hint.isNotEmpty()) FontWeight.SemiBold else null), color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             Spacer(Modifier.width(5.dp))
@@ -2227,7 +2234,7 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             ) {
                 Icon(Ic.Keyboard, null, Modifier.size(11.dp), tint = T.c.onAccent)
                 Spacer(Modifier.width(3.dp))
-                Text("In", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.onAccent)
+                Text("Type", style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.onAccent)
             }
             if (kind == "web") Box(Modifier.size(22.dp).clip(CircleShape).clickable { Haptics.tick(ctx); act(jsonOf("op" to "back", "card" to cardId)) }, contentAlignment = Alignment.Center) {
                 Icon(Ic.Back, "Back", Modifier.size(12.dp), tint = T.c.text)
@@ -2238,6 +2245,14 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             lockNote, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = T.c.accent,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 36.dp).clip(CircleShape).background(Color(0xE6151518)).padding(horizontal = 8.dp, vertical = 2.dp),
         )
+        if (over) Column(
+            Modifier.fillMaxSize().background(Color(0xD0000000)).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
+            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("The window closed", style = T.t.title, color = T.c.text)
+            Spacer(Modifier.height(9.dp))
+            PillButton("Back", icon = Ic.Back) { nav.back() }
+        }
     }
 }
 
@@ -2450,12 +2465,13 @@ object WindowClipboard {
     fun clear() { history.clear(); text = ""; save() }
 }
 
-private val TERMINALS = listOf("terminal", "Terminals", "kitty", "alacritty", "konsole", "xterm", "tilix", "wezterm", "foot", "terminator", "ghostty", "urxvt", "st-")
+private val TERMINALS = listOf("terminal", "终端", "kitty", "alacritty", "konsole", "xterm", "tilix", "wezterm", "foot", "terminator", "ghostty", "urxvt", "st-")
 
 /**
  * The keys a desktop needs, for the window under it: copy and paste that work in every program (a terminal's are
- * Ctrl+Shift+C/V, everyone else's Ctrl+C/V: neither is guessed), Enter, Backspace, Delete, Esc, Tab, undo, select all,
- * the arrows, Home/End and the page keys. A key goes at once and the pad stays, so a key can be pressed again.
+ * Ctrl+Shift+C/V, everyone else's Ctrl+C/V: neither is guessed), Enter, Backspace, Tab, Esc, the arrows and page keys,
+ * undo, select all, line start and end. A key goes at once and the pad stays, so a key can be pressed again. No Delete
+ * (2026-12-21, the user): Backspace takes text out, and beside it Delete was only a key to hit by mistake.
  *
  * Copy takes the text selected in the window (a long-press drag selects): the X selection holds it in any program; with
  * nothing selected, the program's own copy key and then its clipboard. Paste types that text into the window (the same
@@ -2673,22 +2689,15 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
         item {
             KeyRow(morph(lc.spec)) {
                 KeyCap(Ic.Backspace, "Backspace") { key("BackSpace") }
-                KeyCap(Ic.DeleteKey, "Delete") { key("Delete") }
+                KeyCap(Ic.Tab, "Tab") { key("Tab") }
                 KeyCap("Esc", "Esc") { key("Escape") }
             }
         }
         item {
             KeyRow(morph(lc.spec)) {
-                KeyCap(Ic.Tab, "Tab") { key("Tab") }
-                KeyCap(Ic.Home, "Line start") { key("Home") }
-                KeyCap(Ic.End, "Line end") { key("End") }
-            }
-        }
-        item {
-            KeyRow(morph(lc.spec)) {
-                KeyCap(Ic.PageUp, "Page up") { key("Prior") }
+                KeyCap(Ic.PageUp, "PgUp") { key("Prior") }
                 KeyCap(Ic.Up, null) { key("Up") }
-                KeyCap(Ic.PageDown, "Page down") { key("Next") }
+                KeyCap(Ic.PageDown, "PgDn") { key("Next") }
             }
         }
         item {
@@ -2706,13 +2715,19 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
                     KeyCap(Ic.Undo, "Undo") { key("ctrl+z") }
                     KeyCap(Ic.Redo, "Redo") { key("ctrl+shift+z") }
                 } else {
-                    KeyCap("^C", "Break") { key("ctrl+c") }
-                    KeyCap("^D", "End") { key("ctrl+d") }
+                    KeyCap("^C", "Stop") { key("ctrl+c") }
+                    KeyCap("^D", "Exit") { key("ctrl+d") }
                     KeyCap("^L", "Clear") { key("ctrl+l") }
                 }
             }
         }
-        item { Item("Back to the window", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { onClose() } }
+        item {
+            KeyRow(morph(lc.spec)) {
+                KeyCap(Ic.Home, "Line start") { key("Home") }
+                KeyCap(Ic.End, "Line end") { key("End") }
+            }
+        }
+        if (!swipeClosesMenus) item { Item("Back to the window", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { onClose() } }
         item { Spacer(Modifier.height(44.dp)) }     // room under the pinned line: the last row is never hidden by it
     }
 }

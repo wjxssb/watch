@@ -80,6 +80,25 @@ class SessionInfo(json: JsonObject) {
     }
 }
 
+/** What a conversation works with: a model at a thinking level, and an agent ("" for what is not known). */
+data class Engine(val provider: String, val model: String, val variant: String, val agent: String) {
+    /** "glm-5.3 · max": the model, and its thinking level when one is set. */
+    val modelWords: String get() = listOf(model, variant).filter { it.isNotEmpty() }.joinToString(" · ")
+    val words: String get() = listOf(modelWords, agent).filter { it.isNotEmpty() }.joinToString(" · ")
+}
+
+/**
+ * As the conversation says; one whose model or agent was never picked says nothing, and then it is what made its
+ * latest answer (the menu and the end of the conversation stood empty for those, 2026-12-21).
+ */
+internal fun engineOf(session: JsonObject?, answer: JsonObject?): Engine {
+    val m = session["model"].obj ?: answer["model"].obj
+    return Engine(
+        m["providerID"].text, m["id"].text, m["variant"].text.takeIf { it != "default" }.orEmpty(),
+        session["agent"].text.ifEmpty { answer["agent"].text },
+    )
+}
+
 /** One piece of an assistant message. */
 class Part(val kind: String, val id: String = "") {
     var text by mutableStateOf("")
@@ -199,6 +218,9 @@ class Store(val api: Api, val link: Link) {
     val madeUpHelpers = HashSet<String>()
 
     fun session(id: String): SessionInfo? = sessions.firstOrNull { it.id == id } ?: helpers[id] ?: offList[id]
+
+    /** The model and agent a conversation works with (see [engineOf]). */
+    fun engine(id: String): Engine = engineOf(session(id)?.json, transcripts[id]?.items?.lastOrNull { it.type == "assistant" }?.json)
 
     /** The conversations among [list]; helpers go to [helpers] and machine sessions to [offList]. */
     private fun conversations(list: List<SessionInfo>): List<SessionInfo> {
@@ -1080,7 +1102,11 @@ class Store(val api: Api, val link: Link) {
             type == "session.updated" || type == "session.moved" || type.startsWith("session.model.") ||
                 type.startsWith("session.agent.") -> scope.launch { refreshSession(sid) }
             type.startsWith("session.revert.") || type.startsWith("session.compaction.") ||
-                type.startsWith("session.context.") -> transcripts[sid]?.let { scheduleRefetch(it) }
+                type.startsWith("session.context.") -> {
+                transcripts[sid]?.let { scheduleRefetch(it) }
+                // Whether a step is taken back is the session's to say (the menu offers to put it back).
+                if (type.startsWith("session.revert.")) scope.launch { refreshSession(sid) }
+            }
             type == "permission.asked" -> {
                 if (permissions.none { it["id"].text == d["id"].text }) permissions.add(d)
                 alerts.tryEmit(Alert.Permission(sid))

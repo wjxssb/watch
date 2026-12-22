@@ -52,6 +52,8 @@ fun DemoScreen(arg: String, key: String = "") {
         "md" -> DemoMarkdown(dir)
         "launch" -> DemoLaunch(dir)
         "ends" -> DemoEnds()
+        "goal" -> DemoGoal(dir)
+        "asks" -> DemoAsks(dir)
     }
 }
 
@@ -381,8 +383,43 @@ private fun DemoWorkbench(b64: String) {
     LaunchedEffect(Unit) { nav.go("workbench", null as String?) }
 }
 
-@Suppress("unused")
-private val keepImports: JsonObject = JsonObject(emptyMap())
+/** What an agent asks of the wearer: leave to do something (`asks:permission`), or questions to answer (`asks:form`). */
+@Composable
+private fun DemoAsks(which: String) {
+    if (which == "form") FormSheet(jsonOf(
+        "id" to "form_demo", "sessionID" to "ses_demo", "title" to "Before I start",
+        "fields" to listOf(
+            mapOf("key" to "where", "type" to "string", "title" to "Where should it go?", "required" to true, "custom" to true,
+                "options" to listOf(mapOf("value" to "a", "label" to "The settings page", "description" to "Beside the other switches"), mapOf("value" to "b", "label" to "A page of its own"))),
+            mapOf("key" to "also", "type" to "multiselect", "title" to "What else?", "options" to listOf(mapOf("value" to "x", "label" to "Write tests"), mapOf("value" to "y", "label" to "Update the notes"))),
+            mapOf("key" to "now", "type" to "boolean", "title" to "Start right away?"),
+        ),
+    )) else PermissionSheet(jsonOf(
+        "id" to "per_demo", "sessionID" to "ses_demo", "action" to "shell", "resources" to listOf("npm install --save-dev vitest"), "save" to listOf("npm install *"),
+        "metadata" to mapOf("command" to "npm install --save-dev vitest"),
+    ))
+}
+
+/** A goal in each of its states (`goal:active|waiting|paused|blocked|stopped|review|done|none`). */
+@Composable
+private fun DemoGoal(which: String) {
+    val rest = which !in listOf("active", "waiting", "done")
+    val g = if (which == "none") jsonOf() else jsonOf(
+        "state" to if (which == "blocked") "paused" else which,
+        "condition" to "The new settings page opens in under a second, every switch keeps what it was set to after a restart, and all the tests pass on both machines.",
+        "turns" to if (which == "stopped") 20 else 7, "maxTurns" to 20, "minutes" to 95, "maxMinutes" to 240,
+        "milestones" to listOf(
+            mapOf("id" to "a", "title" to "The page opens in under a second", "status" to "passed", "evidence" to "Opened ten times: 0.4 to 0.7 s."),
+            mapOf("id" to "b", "title" to "Switches keep what they were set to", "status" to if (which == "review" || which == "done") "passed" else "in_progress"),
+            mapOf("id" to "c", "title" to "Tests pass on both machines", "status" to if (which == "review" || which == "done") "passed" else if (which == "blocked") "failed" else "pending"),
+        ),
+        "passed" to if (which == "review" || which == "done") 3 else 1,
+        "next" to "Restart the second machine and look at the switches again", "note" to if (which == "blocked") "The second machine is switched off: turn it on to go on" else "",
+        "blocked" to (which == "blocked"), "exhausted" to (which == "stopped"), "verified" to (which == "done"),
+        "actions" to when { which == "active" || which == "waiting" -> listOf("pause", "clear"); which == "review" -> listOf("confirm", "resume", "clear"); which == "stopped" -> listOf("clear"); rest -> listOf("resume", "clear"); else -> listOf("clear") },
+    )
+    GoalPage(g, onSet = {}, onAct = {})
+}
 
 /**
  * The real conversation screen over a made-up conversation that sent out three research agents and a reviewer and

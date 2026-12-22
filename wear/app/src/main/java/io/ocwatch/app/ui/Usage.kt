@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -113,7 +114,7 @@ internal fun priceKey(m: JsonObject): String = m.path("model", "providerID").tex
 
 /** A model as a short name: "glm-5.3 · max". */
 internal fun modelName(m: JsonObject): String =
-    m.path("model", "id").text + m.path("model", "variant").text.let { v -> if (v.isEmpty()) "" else " · $v" }
+    m.path("model", "id").text.ifEmpty { "Not recorded" } + m.path("model", "variant").text.let { v -> if (v.isEmpty() || v == "default") "" else " · $v" }
 
 /** Dollars, short: $0.42, $12.3, $1.2k. */
 internal fun money(v: Double): String = when {
@@ -126,11 +127,14 @@ internal fun money(v: Double): String = when {
 
 // -------------------------------------------------------------------- query
 
-/** OpenCode's usage numbers, by this watch's calendar (days were UTC days before: after 4 pm "today" was tomorrow). */
-internal suspend fun usage(store: Store, from: Long? = null, to: Long? = null): JsonObject =
+/**
+ * OpenCode's usage numbers between two times, by this watch's calendar (days were UTC days before: after 4 pm "today"
+ * was tomorrow). For a day at most: over months it holds the whole server up (see UsageBook).
+ */
+internal suspend fun usage(store: Store, from: Long, to: Long): JsonObject =
     store.api.data(
         "/api/experimental/session/stats",
-        mapOf("timezone" to ZoneId.systemDefault().id, "from" to from?.toString(), "to" to to?.toString()),
+        mapOf("timezone" to ZoneId.systemDefault().id, "from" to from.toString(), "to" to to.toString()),
     ).obj ?: JsonObject(emptyMap())
 
 private val DAY_LABEL = DateTimeFormatter.ofPattern("EEE M/d", Locale.US)
@@ -216,16 +220,16 @@ internal fun TokenKinds(tokens: JsonObject?, models: List<JsonObject>, modifier:
     }
 }
 
-/** The big figure at the top: all the tokens, and three small marks (sessions, messages, subagents). */
+/** The big figure at the top: all the tokens, and small marks (sessions, messages, subagents: those there are). */
 @Composable
 private fun UsageHead(label: String, tokens: JsonObject?, s: JsonObject, modifier: Modifier) {
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, style = T.t.tiny, color = T.c.muted, maxLines = 1)
+        if (label.isNotEmpty()) Text(label, style = T.t.tiny, color = T.c.muted, maxLines = 1)
         Text(compactNumber(tokenTotal(tokens)), style = T.t.display, color = T.c.accent, maxLines = 1)
         Text("tokens", style = T.t.tiny, color = T.c.faint, maxLines = 1)
         Spacer(Modifier.height(5.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((icon, value) in listOf(Ic.Chat to s["sessions"].long, Ic.Send to s["prompts"].long, Ic.Agent to s["subagents"].long)) {
+            for ((icon, value) in listOf(Ic.Chat to s["sessions"].long, Ic.Send to s["prompts"].long, Ic.Agent to s["subagents"].long).filter { it.second > 0 }) {
                 Row(Modifier.clip(CircleShape).background(T.c.surface).padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(icon, null, Modifier.size(11.dp), tint = T.c.muted)
                     Spacer(Modifier.width(3.dp))
@@ -391,79 +395,100 @@ fun AgentUsageScreen(args: AgentUsageArgs) {
 
 // ------------------------------------------------------------------- screen
 
+/** All of it, as the book has it now: the days added up, and what is still to come (see [UsageBook]). */
+private class AllUsage(val sum: JsonObject, val first: LocalDate?, val trouble: String, val retry: () -> Unit)
+
+/** The usage book, brought up to date while a page that shows it is open; the sums follow as days come in. */
+@Composable
+private fun rememberUsage(): AllUsage {
+    val app = LocalApp.current
+    val book = app.usage
+    var trouble by remember { mutableStateOf("") }
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tick) {
+        trouble = ""
+        try {
+            book.update()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            trouble = app.store.describe(e)
+        }
+    }
+    val sum by remember { androidx.compose.runtime.derivedStateOf { io.ocwatch.app.data.sumUsage(book.days.values.toList()) } }
+    val first by remember {
+        androidx.compose.runtime.derivedStateOf { book.days.filterValues { it["steps"].long > 0 }.keys.minOrNull()?.let { d -> runCatching { LocalDate.parse(d) }.getOrNull() } }
+    }
+    return AllUsage(sum, first, trouble) { tick++ }
+}
+
 @Composable
 fun StatsScreen() {
-    val store = LocalApp.current.store
+    val app = LocalApp.current
+    val store = app.store
     val nav = LocalNav.current
     val ctx = LocalContext.current
-    Loaded("stats", "Usage", load = {
-        kotlinx.coroutines.coroutineScope {
-            val agents = async { agentUsage(store) }
-            val s = usage(store)
-            s to agents.await()
-        }
-    }) { (s, agents), _ ->
-        val today = LocalDate.now()
-        val byDate = s["activity"].arr.mapNotNull { it.obj }.associate { it["date"].text to it["steps"].long }
-        val dates = (27 downTo 0).map { today.minusDays(it.toLong()) }
-        val days = dates.map { byDate[it.toString()] ?: 0L }
-        var picked by rememberSaveable { mutableIntStateOf(dates.lastIndex) }
-        var allAgents by rememberSaveable { mutableStateOf(false) }
-        var allModels by rememberSaveable { mutableStateOf(false) }
-        val models = s["models"].arr.mapNotNull { it.obj }.sortedByDescending { tokenTotal(it["tokens"].obj) }
-        val calls = s.path("tools", "totals", "calls").long.coerceAtLeast(1)
-        val failed = s.path("tools", "totals", "failed").long
-        Prices.version
-        val priced = models.sumOf { Prices.get(ctx, priceKey(it)).cost(it["tokens"].obj) }
-        val anyPrice = models.any { Prices.get(ctx, priceKey(it)).set }
-        val since = s.path("range", "from").long.takeIf { it > 0 }?.let { java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
-        val label = since?.let { "Since " + it.format(DateTimeFormatter.ofPattern("MMM d", Locale.US)) } ?: "All time"
-        ListScreen { lc ->
-            item { UsageHead(label, s["tokens"].obj, s, morph(lc.spec)) }
-            item { TokenKinds(s["tokens"].obj, models, morph(lc.spec)) }
-            item { CostCard(s["cost"].double, priced, anyPrice, morph(lc.spec)) { nav.go("prices") } }
-            agentsSection(agents, lc, allAgents, { allAgents = true }) { nav.go("usageAgent", AgentUsageArgs(it, label)) }
-            item(key = "days") { SectionMark(Ic.Chart, "28 days", null, morph(lc.spec)) }
-            item(key = "chart") {
-                Column(reading(lc).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.c.surface).padding(horizontal = 10.dp, vertical = 8.dp)) {
-                    // The day picked: its name and steps; tap (or the arrow) for that day's details.
-                    val d = dates[picked]
-                    val press = rememberPress(0.95f)
-                    Row(
-                        Modifier.fillMaxWidth().pressScale(press).clip(CircleShape)
-                            .pressClick(press) { Haptics.tick(ctx); nav.go("usageDay", d.toString()) }.padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(if (d == today) "Today" else d.format(DAY_LABEL), style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1)
-                        Spacer(Modifier.width(6.dp))
-                        Icon(Ic.Bolt, null, Modifier.size(10.dp), tint = T.c.accent)
-                        Text(" ${compactNumber(days[picked])}", style = T.t.tiny, color = T.c.accent, maxLines = 1, modifier = Modifier.weight(1f))
-                        Icon(Ic.Forward, "Open this day", Modifier.size(13.dp), tint = T.c.muted)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    DayBars(days, picked, onPick = { picked = it }, onOpen = { nav.go("usageDay", dates[it].toString()) })
-                    Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
-                        Text(dates.first().format(DateTimeFormatter.ofPattern("M/d")), style = T.t.tiny, color = T.c.faint, modifier = Modifier.weight(1f))
-                        Text("Today", style = T.t.tiny, color = T.c.faint)
-                    }
+    val book = app.usage
+    val all = rememberUsage()
+    val agents by androidx.compose.runtime.produceState<List<JsonObject>?>(ScreenCache.get("usageAgents")) {
+        agentUsage(store)?.let { value = it; ScreenCache.put("usageAgents", it) }
+    }
+    val today = LocalDate.now()
+    val dates = remember(today) { (27 downTo 0).map { today.minusDays(it.toLong()) } }
+    var picked by rememberSaveable { mutableIntStateOf(dates.lastIndex) }
+    var allAgents by rememberSaveable { mutableStateOf(false) }
+    var allModels by rememberSaveable { mutableStateOf(false) }
+    if (book.days.isEmpty()) {
+        if (all.trouble.isEmpty()) Centered(title = "Usage", busy = true)
+        else Centered(Ic.Warn, "Usage", all.trouble, action = "Try again", onAction = all.retry)
+        return
+    }
+    val s = all.sum
+    val days = dates.map { tokenTotal(book.days[it.toString()]["tokens"].obj) }
+    val models = s["models"].arr.mapNotNull { it.obj }
+    Prices.version
+    val priced = models.sumOf { Prices.get(ctx, priceKey(it)).cost(it["tokens"].obj) }
+    val anyPrice = models.any { Prices.get(ctx, priceKey(it)).set }
+    val label = all.first?.let { "Since " + it.format(DateTimeFormatter.ofPattern("MMM d", Locale.US)) } ?: "All time"
+    // The first time, every day there ever was is asked for, one after another: the figures grow, and this says so.
+    val counting = book.left > 1
+    val head = JsonObject(s + io.ocwatch.app.net.jsonOf("sessions" to agents.orEmpty().sumOf { it["sessions"].long }))
+    ListScreen { lc ->
+        item(key = "head") { UsageHead(if (counting) "Adding up · ${book.left} days to go" else label, s["tokens"].obj, head, morph(lc.spec)) }
+        item(key = "kinds") { TokenKinds(s["tokens"].obj, models, morph(lc.spec)) }
+        item(key = "cost") { CostCard(s["cost"].double, priced, anyPrice, morph(lc.spec)) { nav.go("prices") } }
+        agentsSection(agents, lc, allAgents, { allAgents = true }) { nav.go("usageAgent", AgentUsageArgs(it, label)) }
+        item(key = "days") { SectionMark(Ic.Chart, "28 days", null, morph(lc.spec)) }
+        item(key = "chart") {
+            Column(reading(lc).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.c.surface).padding(horizontal = 10.dp, vertical = 8.dp)) {
+                // The day picked: its name and tokens; tap (or the arrow) for that day's details.
+                val d = dates[picked]
+                val press = rememberPress(0.95f)
+                Row(
+                    Modifier.fillMaxWidth().pressScale(press).clip(CircleShape)
+                        .pressClick(press) { Haptics.tick(ctx); nav.go("usageDay", d.toString()) }.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (d == today) "Today" else d.format(DAY_LABEL), style = T.t.small.copy(fontWeight = FontWeight.SemiBold), color = T.c.text, maxLines = 1)
+                    Spacer(Modifier.width(6.dp))
+                    Text("${compactNumber(days[picked])} tok", style = T.t.tiny, color = T.c.accent, maxLines = 1, modifier = Modifier.weight(1f))
+                    Icon(Ic.Forward, "Open this day", Modifier.size(13.dp), tint = T.c.muted)
                 }
-            }
-            if (models.isNotEmpty()) {
-                item(key = "models") { SectionMark(Ic.Model, "Models", models.size, morph(lc.spec)) }
-                val shown = if (allModels) models else models.take(MODELS_SHOWN)
-                items(shown.size, key = { "m" + priceKey(shown[it]) + it }) { i -> ModelRow(shown[i], morph(lc.spec)) { nav.go("price", PriceArgs(shown[i])) } }
-                if (!allModels && models.size > MODELS_SHOWN) item(key = "models-more") { MoreChip(models.size - MODELS_SHOWN, morph(lc.spec)) { allModels = true } }
-            }
-            item(key = "tools") { SectionMark(Ic.Wrench, "Tool calls", null, morph(lc.spec)) }
-            item(key = "toolbar") { ShareBar(listOf(Triple("Done", calls - failed, T.c.green), Triple("Failed", failed, T.c.red)), reading(lc)) }
-            item(key = "streak") {
-                Row(morph(lc.spec).fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Ic.Bolt, null, Modifier.size(12.dp), tint = T.c.accent)
-                    Text(" ${s["streak"].long} d streak", style = T.t.tiny, color = T.c.muted, maxLines = 1)
-                    Text("  ·  ${s["activeDays"].long} d active", style = T.t.tiny, color = T.c.faint, maxLines = 1)
+                Spacer(Modifier.height(4.dp))
+                DayBars(days, picked, onPick = { picked = it }, onOpen = { nav.go("usageDay", dates[it].toString()) })
+                Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                    Text(dates.first().format(DateTimeFormatter.ofPattern("M/d")), style = T.t.tiny, color = T.c.faint, modifier = Modifier.weight(1f))
+                    Text("Today", style = T.t.tiny, color = T.c.faint)
                 }
             }
         }
+        if (models.isNotEmpty()) {
+            item(key = "models") { SectionMark(Ic.Model, "Models", models.size, morph(lc.spec)) }
+            val shown = if (allModels) models else models.take(MODELS_SHOWN)
+            items(shown.size, key = { "m" + priceKey(shown[it]) + it }) { i -> ModelRow(shown[i], morph(lc.spec)) { nav.go("price", PriceArgs(shown[i])) } }
+            if (!allModels && models.size > MODELS_SHOWN) item(key = "models-more") { MoreChip(models.size - MODELS_SHOWN, morph(lc.spec)) { allModels = true } }
+        }
+        if (all.trouble.isNotEmpty()) item(key = "trouble") { Item(all.trouble, icon = Ic.Refresh, tint = T.c.yellow, modifier = morph(lc.spec), onClick = all.retry) }
     }
 }
 
@@ -515,7 +540,7 @@ private fun DayBars(values: List<Long>, picked: Int, onPick: (Int) -> Unit, onOp
     val current by androidx.compose.runtime.rememberUpdatedState(picked)
     Canvas(
         Modifier.fillMaxWidth().height(height).edgeBackOnly()
-            .semantics { contentDescription = "Last 28 days. Picked: ${values[picked]} steps" }
+            .semantics { contentDescription = "Last 28 days. Picked: ${compactNumber(values[picked])} tokens" }
             .pointerInput(n) {
                 detectTapGestures { p ->
                     val i = indexAt(p.x, size.width.toFloat())
@@ -562,10 +587,11 @@ fun UsageDayScreen(date: String) {
     val zone = ZoneId.systemDefault()
     val from = d.atStartOfDay(zone).toInstant().toEpochMilli()
     val to = d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    val book = LocalApp.current.usage
     Loaded("day$day", d.format(DAY_TITLE), load = {
         kotlinx.coroutines.coroutineScope {
             val agents = async { agentUsage(store, from, to) }
-            val s = usage(store, from, to)
+            val s = book.day(d, zone)
             s to agents.await()
         }
     }) { (s, agents), _ ->
@@ -578,7 +604,8 @@ fun UsageDayScreen(date: String) {
         val label = if (d == today) "Today" else d.format(DAY_LABEL)
         ListScreen { lc ->
             item {
-                Row(morph(lc.spec).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                // In from the sides: this high up on the dial the rim cut the arrows' outer edges off.
+                Row(morph(lc.spec).fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     RoundAction(Ic.Back, size = 30.dp, description = "The day before", container = T.c.surface, tint = T.c.muted) { day = d.minusDays(1).toString() }
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(if (d == today) "Today" else d.format(DateTimeFormatter.ofPattern("EEEE", Locale.US)), style = T.t.tiny, color = T.c.muted, maxLines = 1)
@@ -646,17 +673,20 @@ private fun ModelRow(m: JsonObject, modifier: Modifier, sessions: Boolean = fals
 /** A model's usage handed to its price page (live: what it is priced against). */
 class PriceArgs(val model: JsonObject)
 
-/** Every model of the last 28 days with its price; tap one to set it. */
+/** Every model used, the most first, with its price; tap one to set it. */
 @Composable
 fun PricesScreen() {
-    val store = LocalApp.current.store
     val nav = LocalNav.current
-    Loaded("prices", "Prices", load = { usage(store) }) { s, _ ->
-        val models = s["models"].arr.mapNotNull { it.obj }.sortedByDescending { it["steps"].long }
-        ListScreen { lc ->
-            item { Heading("Prices", sub = "Per million tokens · last 28 days", modifier = morph(lc.spec)) }
-            items(models.size, key = { priceKey(models[it]) + it }) { i -> ModelRow(models[i], morph(lc.spec)) { nav.go("price", PriceArgs(models[i])) } }
-        }
+    val all = rememberUsage()
+    val models = all.sum["models"].arr.mapNotNull { it.obj }
+    if (models.isEmpty()) {
+        if (all.trouble.isEmpty()) Centered(title = "Prices", busy = true)
+        else Centered(Ic.Warn, "Prices", all.trouble, action = "Try again", onAction = all.retry)
+        return
+    }
+    ListScreen { lc ->
+        item { Heading("Prices", sub = "Per million tokens", modifier = morph(lc.spec)) }
+        items(models.size, key = { priceKey(models[it]) + it }) { i -> ModelRow(models[i], morph(lc.spec)) { nav.go("price", PriceArgs(models[i])) } }
     }
 }
 

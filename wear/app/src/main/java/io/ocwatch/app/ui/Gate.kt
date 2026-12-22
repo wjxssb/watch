@@ -114,7 +114,7 @@ fun Gate(app: App, content: @Composable () -> Unit) {
     val page: (@Composable () -> Unit)? = when {
         options -> ({
             androidx.activity.compose.BackHandler { options = false }
-            ConnectionOptions(app) { options = false }
+            ConnectionOptions(app, onKeep = { options = false }, backRow = !swipeClosesMenus) { options = false }
         })
         facts.tailscale && node.phase == "needs_login" && node.authUrl.isNotEmpty() -> ({ SignIn(node.authUrl, onOptions) })
         facts.tailscale && node.phase == "needs_approval" -> ({
@@ -309,31 +309,39 @@ private fun DirectHost(app: App, onOptions: () -> Unit) {
     }
 }
 
+/**
+ * How the watch reaches the PC, and which PC: the page behind "How to connect" on the way in, and behind Settings.
+ * With a PC in use, changing any of it takes that PC away (it has to be found, and maybe approved, again): asked twice.
+ * [onKeep]: nothing changed (the way already in use tapped, or back); [onDone]: something did.
+ */
 @Composable
-private fun ConnectionOptions(app: App, onClose: () -> Unit) {
+internal fun ConnectionOptions(app: App, onKeep: () -> Unit, backRow: Boolean = false, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     val node by app.link.node.collectAsState()
+    val ui = app.ui
+    val inUse = ui.targetHost.isNotEmpty()
     ListScreen { ctx ->
-        item { Heading("How to connect", modifier = morph(ctx.spec)) }
-        item {
-            Item("Tailscale", sub = if (node.phase == "running") "Signed in as ${node.user}" else "From anywhere", icon = Ic.Mesh, selected = app.ui.mode == "tailscale", modifier = morph(ctx.spec)) {
-                app.switchMode("tailscale"); onClose()
+        item { Heading("How to connect", sub = ui.targetName.ifEmpty { null }, modifier = morph(ctx.spec)) }
+        for ((mode, name, words) in listOf(
+            Triple("tailscale", "Tailscale", if (node.phase == "running" && node.user.isNotEmpty()) "Signed in as ${node.user}" else "From anywhere"),
+            Triple("direct", "Same network", if (ui.mode == "direct" && inUse) ui.targetHost else "Straight to the PC's address"),
+        )) item(key = mode) {
+            val icon = if (mode == "tailscale") Ic.Mesh else Ic.Link
+            if (ui.mode == mode) Item(name, sub = words, icon = icon, selected = true, trailingIcon = Ic.Check, modifier = morph(ctx.spec), onClick = onKeep)
+            else if (inUse) ConfirmItem(name, "Tap again to switch", sub = words, icon = icon, tint = T.c.muted, modifier = morph(ctx.spec)) { app.switchMode(mode); onDone() }
+            else Item(name, sub = words, icon = icon, tint = T.c.muted, modifier = morph(ctx.spec)) { app.switchMode(mode); onDone() }
+        }
+        if (inUse) item(key = "pc") {
+            ConfirmItem("Another PC", "Tap again to leave ${ui.targetName.ifEmpty { "this one" }}", sub = "Look for one again", icon = Ic.Computer, tint = T.c.muted, modifier = morph(ctx.spec)) { app.forgetTarget(); onDone() }
+        }
+        if (ui.mode == "tailscale" && node.phase == "running") item(key = "out") {
+            ConfirmItem("Sign out of Tailscale", "Tap again to sign out", icon = Ic.Power, tint = T.c.red, titleColor = T.c.red, modifier = morph(ctx.spec)) {
+                scope.launch { app.link.logout() }; app.forgetTarget(); onDone()
             }
         }
-        item {
-            Item("Direct", sub = "Same network", icon = Ic.Link, selected = app.ui.mode == "direct", modifier = morph(ctx.spec)) {
-                app.switchMode("direct"); onClose()
-            }
+        if (ui.mode == "tailscale" && node.phase == "needs_login") item(key = "code") {
+            Item("Get a new code", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { app.link.login(); onDone() }
         }
-        if (app.ui.targetHost.isNotEmpty()) item {
-            Item("Another PC", sub = app.ui.targetName, icon = Ic.Computer, tint = T.c.muted, modifier = morph(ctx.spec)) { app.forgetTarget(); onClose() }
-        }
-        if (app.ui.mode == "tailscale" && node.phase == "running") item {
-            Item("Sign out of Tailscale", icon = Ic.Power, tint = T.c.red, modifier = morph(ctx.spec)) { scope.launch { app.link.logout() }; onClose() }
-        }
-        if (app.ui.mode == "tailscale" && node.phase == "needs_login") item {
-            Item("Get a new code", icon = Ic.Refresh, tint = T.c.muted, modifier = morph(ctx.spec)) { app.link.login(); onClose() }
-        }
-        item { Item("Back", icon = Ic.Back, tint = T.c.muted, modifier = morph(ctx.spec), onClick = onClose) }
+        if (backRow) item(key = "back") { Item("Back", icon = Ic.Back, tint = T.c.muted, modifier = morph(ctx.spec), onClick = onKeep) }
     }
 }

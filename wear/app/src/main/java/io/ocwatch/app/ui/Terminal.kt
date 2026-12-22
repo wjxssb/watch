@@ -105,7 +105,12 @@ private class TermSession(val store: Store, val ptyId: String, directory: String
     val handler = Handler(Looper.getMainLooper())
     var ws: WebSocket? = null
     var version by mutableIntStateOf(0)
+    /** What there is to say about the link ("" while it is up), and whether the terminal itself is over. */
     var status by mutableStateOf("Connecting")
+    var linking by mutableStateOf(true)
+        private set
+    var ended by mutableStateOf(false)
+        private set
     var closed = false
     var cols = 40
     var rows = 16
@@ -169,15 +174,16 @@ private class TermSession(val store: Store, val ptyId: String, directory: String
     }
 
     suspend fun connect() {
+        fun over() { ended = true; linking = false; status = "The terminal ended" }
         while (!closed) {
-            status = "Connecting"
+            status = "Connecting"; linking = true
             try {
                 runCatching { store.api.put("/api/pty/$ptyId", jsonOf("size" to mapOf("rows" to rows, "cols" to cols)), loc) }
                 val ticket = store.api.call("POST", "/api/pty/$ptyId/connect-token", null, loc, mapOf("x-opencode-ticket" to "1")).path("data", "ticket").text
                 emulator = TerminalEmulator(output, cols, rows, 2000, client).also { tint(it) }
                 val done = kotlinx.coroutines.CompletableDeferred<String>()
                 ws = store.api.webSocket("/api/pty/$ptyId/connect", mapOf("ticket" to ticket, "cursor" to "0") + loc, object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) { handler.post { status = "" } }
+                    override fun onOpen(webSocket: WebSocket, response: Response) { handler.post { status = ""; linking = false } }
                     override fun onMessage(webSocket: WebSocket, text: String) { feed(text.toByteArray()) }
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) { feed(bytes.toByteArray()) }
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { done.complete(if (code == 4404) "Ended" else "") }
@@ -185,15 +191,17 @@ private class TermSession(val store: Store, val ptyId: String, directory: String
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { done.complete(if (response?.code == 404) "Ended" else "") }
                 })
                 val why = done.await()
-                if (why == "Ended") { status = "The terminal ended"; return }
+                if (why == "Ended") { over(); return }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if ((e as? io.ocwatch.app.net.ApiException)?.status == 404) { status = "The terminal ended"; return }
-                status = store.describe(e)
+                if ((e as? io.ocwatch.app.net.ApiException)?.status == 404) { over(); return }
+                // Said while it tries again: why, not only that it does.
+                status = store.describe(e); linking = false
+                delay(1500)
             }
             if (closed) return
-            status = "Reconnecting…"
+            status = "Reconnecting…"; linking = true
             delay(1500)
         }
     }
@@ -208,6 +216,9 @@ private class TermSession(val store: Store, val ptyId: String, directory: String
 
 private data class Key(val label: String, val seq: String)
 
+/** The text size a terminal opens at (sp). */
+private const val TERMINAL_TEXT = 8.4f
+
 @Composable
 fun TerminalScreen(args: TermArgs) {
     NoClock() // the terminal gets the whole dial
@@ -221,7 +232,6 @@ fun TerminalScreen(args: TermArgs) {
     var more by remember { mutableStateOf(false) }
     // The edge swipe closes the key ring or the key list first, then leaves the terminal.
     BackHandler(enabled = keys || more) { if (more) more = false else keys = false }
-    var confirmKill by remember { mutableStateOf(false) }
     var fontSp by remember { mutableFloatStateOf(0f) }
     var colsWanted by remember { mutableIntStateOf(if (args.cols > 0) args.cols else app.prefs.termCols) }
     var pan by remember { mutableStateOf(Offset.Zero) }
@@ -255,7 +265,7 @@ fun TerminalScreen(args: TermArgs) {
             val innerW = panelW - padX * 2
             val innerH = panelH - padY * 2
             val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE } }
-            val sp = if (fontSp > 0f) fontSp else 8.4f
+            val sp = if (fontSp > 0f) fontSp else TERMINAL_TEXT
             paint.textSize = with(density) { sp.sp.toPx() }
             val cw = paint.measureText("M")
             val fm = paint.fontMetrics
@@ -390,30 +400,30 @@ fun TerminalScreen(args: TermArgs) {
             }
         }
 
-        Bezel(busy = session.status == "Connecting" || session.status == "Reconnecting…", track = false, color = T.c.green)
+        Bezel(busy = session.linking, track = false, color = T.c.green)
         // Title between the clock and the screen: what this terminal is, and whether it is connected.
         Row(Modifier.align(Alignment.TopCenter).padding(top = 23.dp, start = 40.dp, end = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-            val exited = session.status.contains("Leave")
-            val tone = if (session.status.isEmpty()) T.c.green else if (exited) T.c.faint else T.c.yellow
+            val tone = if (session.ended) T.c.faint else if (session.status.isEmpty()) T.c.green else if (session.linking) T.c.muted else T.c.yellow
             IconDisc(Ic.Prompt, tone, size = 16.dp)
             Spacer(Modifier.width(5.dp))
-            Text(session.status.ifEmpty { args.title.ifEmpty { "Terminals" } }, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = if (session.status.isEmpty() || exited) T.c.muted else T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(session.status.ifEmpty { args.title.ifEmpty { "Terminal" } }, style = T.t.tiny.copy(fontWeight = FontWeight.SemiBold), color = if (session.status.isEmpty() || session.ended || session.linking) T.c.muted else T.c.yellow, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (scrollBack > 0) Row(
             Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(CircleShape).background(T.c.surfaceHi).clickable { scrollBack = 0 }.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Ic.ArrowDown, null, Modifier.size(13.dp), tint = T.c.accent)
+            Icon(Ic.ArrowDown, "To the bottom", Modifier.size(13.dp), tint = T.c.accent)
             Spacer(Modifier.width(4.dp))
-            Text("To the bottom · $scrollBack lines back", style = T.t.tiny, color = T.c.text)
+            Text(many(scrollBack, "line"), style = T.t.tiny, color = T.c.text)
         }
         else if (!keys && !more) Row(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+            // Small enough to stand whole between the terminal and the rim (at 36 dp the dial cut both their corners off).
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (session.status.contains("Leave")) PillButton("Off", icon = Ic.Close, primary = false) { store.act { runCatching { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)) }; nav.back() } }
+            if (session.ended) PillButton("Close", icon = Ic.Close, primary = false, compact = true) { store.act { runCatching { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)) }; nav.back() } }
             else {
-                RoundAction(Ic.Mesh, size = 36.dp, description = "Keys") { keys = true }
-                PillButton("In", icon = Ic.Keyboard) { input("Send to the terminal", null) }
+                RoundAction(Ic.Keys, size = 32.dp, description = "Keys") { keys = true }
+                PillButton("Type", icon = Ic.Keyboard, compact = true) { input("Send to the terminal", null) }
             }
         }
 
@@ -439,16 +449,20 @@ fun TerminalScreen(args: TermArgs) {
         // Rarely used keys and view settings: an ordinary list, so nothing here needs a small target.
         if (more) Box(Modifier.fillMaxSize().background(T.c.bg)) {
             ListScreen { lc ->
-                item { Heading("Terminals", modifier = morph(lc.spec)) }
-                item { Item("← left", icon = Ic.Back, modifier = morph(lc.spec)) { sendKey("\u001b[D") } }
-                item { Item("→ right", icon = Ic.Forward, modifier = morph(lc.spec)) { sendKey("\u001b[C") } }
-                item { Item("Ctrl-D", sub = "Leave", icon = Ic.Power, tint = T.c.muted, modifier = morph(lc.spec)) { sendKey("\u0004"); more = false; keys = false } }
-                item { Item("Ctrl-Z", sub = "Suspend", icon = Ic.Pause, tint = T.c.muted, modifier = morph(lc.spec)) { sendKey("\u001a"); more = false; keys = false } }
-                item { Section("Show", morph(lc.spec)) }
+                item { Heading("Terminal", sub = args.title.takeIf { it != "Terminal" }, modifier = morph(lc.spec)) }
+                // Pressed over and over, each beside the other; the list stays open for the next press.
                 item {
-                    val cur = if (fontSp > 0) fontSp else 9.2f
+                    Row(morph(lc.spec).fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceEvenly) {
+                        RoundAction(Ic.Back, label = "Left") { sendKey("\u001b[D") }
+                        RoundAction(Ic.Power, label = "Ctrl-D") { sendKey("\u0004"); more = false; keys = false }
+                        RoundAction(Ic.Pause, label = "Ctrl-Z") { sendKey("\u001a"); more = false; keys = false }
+                        RoundAction(Ic.Forward, label = "Right") { sendKey("\u001b[C") }
+                    }
+                }
+                item {
+                    val cur = if (fontSp > 0) fontSp else TERMINAL_TEXT
                     Item("Text size", trailing = String.format("%.0f", cur), icon = Ic.Text, modifier = morph(lc.spec)) {
-                        fontSp = if (cur >= 15f) 7f else cur + 1f
+                        fontSp = if (cur >= 14.5f) 7f else kotlin.math.floor(cur) + 1f
                     }
                 }
                 item {
@@ -457,13 +471,12 @@ fun TerminalScreen(args: TermArgs) {
                         if (args.cols == 0) app.prefs.termCols = colsWanted
                     }
                 }
-                item { Section("", morph(lc.spec)) }
                 item {
-                    Item(if (confirmKill) "Tap again to close it" else "Close this terminal", sub = "What runs in it ends", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
-                        if (!confirmKill) confirmKill = true else store.act("Close the terminal") { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)); nav.back() }
+                    ConfirmItem("Close this terminal", "Tap again to close it", sub = "What runs in it ends", icon = Ic.Trash, tint = T.c.red, titleColor = T.c.red, modifier = morph(lc.spec)) {
+                        store.act("Close the terminal") { store.api.delete("/api/pty/${args.ptyId}", store.api.loc(args.directory)); nav.back() }
                     }
                 }
-                item { Item("Back to the terminal", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { more = false; keys = false; confirmKill = false } }
+                if (!swipeClosesMenus) item { Item("Back to the terminal", icon = Ic.Back, tint = T.c.muted, modifier = morph(lc.spec)) { more = false; keys = false } }
             }
         }
     }

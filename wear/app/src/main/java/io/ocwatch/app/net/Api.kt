@@ -175,6 +175,15 @@ class Api(private val link: Link) {
         return r["data"] ?: r
     }
 
+    /**
+     * Whether a folder is there on the PC. Only the answer's status is waited for, not the list of what is in it: that
+     * is half a megabyte for some folders, and nobody asked for it.
+     */
+    suspend fun folderThere(path: String): Boolean = withContext(Dispatchers.IO) {
+        val u = urlSoon("/api/fs/list", mapOf("path" to path))
+        execute(authorized(Request.Builder().url(u)).get().build()).use { it.code !in setOf(400, 403, 404, 500) }
+    }
+
     fun loc(directory: String?): Map<String, String?> =
         if (directory.isNullOrEmpty()) emptyMap() else mapOf("location[directory]" to directory)
 

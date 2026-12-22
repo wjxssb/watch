@@ -4,6 +4,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,14 +44,19 @@ fun <T> Loaded(key: Any?, title: String, load: suspend () -> T, content: @Compos
     var value by remember(key) { mutableStateOf<T?>(ScreenCache.get(key)) }
     var error by remember(key) { mutableStateOf("") }
     var tick by remember(key) { mutableIntStateOf(0) }
-    LaunchedEffect(key, tick) {
-        error = ""
-        try {
-            value = load().also { ScreenCache.put(key, it) }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            error = store.describe(e)
+    val ask by rememberUpdatedState(load)
+    LaunchedEffect(key) {
+        // One at a time: asked again while an answer is on its way, it asks once more after that one. (Starting over
+        // each time, a page that refreshes itself over a slow link would never have shown a newer answer.)
+        snapshotFlow { tick }.collect {
+            error = ""
+            try {
+                value = ask().also { ScreenCache.put(key, it) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = store.describe(e)
+            }
         }
     }
     val v = value
@@ -92,7 +99,7 @@ fun ModelsScreen(target: Any?) {
     val nav = LocalNav.current
     val sid = target as? String
     val draft = target as? Draft
-    val current = sid?.let { store.session(it) }
+    val current = sid?.let { store.engine(it) }?.takeIf { it.model.isNotEmpty() } ?: draft?.model?.let { io.ocwatch.app.data.Engine(it.first, it.second, it.third, "") }
     var filter by remember { mutableStateOf("") }
     val search = rememberTextInput(empty = true, live = true) { filter = it }
     // The conversation's own folder (asked of the PC when it is not among the recent ones), else the draft's.
@@ -110,19 +117,21 @@ fun ModelsScreen(target: Any?) {
             }
         }
         val models = all.filter { filter.isEmpty() || it["name"].text.contains(filter, true) || it["id"].text.contains(filter, true) || it["providerID"].text.contains(filter, true) }
-        val grouped = models.groupBy { it["providerID"].text }
+        val lately = if (filter.isNotEmpty()) emptyList() else latelyUsed(store, all, listOfNotNull(current?.let { "${it.provider}/${it.model}" }))
+        val grouped = listOf("" to lately).filter { it.second.isNotEmpty() } + models.filter { it !in lately }.groupBy { it["providerID"].text }.toList()
         ListScreen { ctx ->
-            item { Heading("Model", sub = current?.let { it.modelId + if (it.variant.isEmpty()) "" else " · ${it.variant}" }, modifier = morph(ctx.spec)) }
+            item { Heading("Model", sub = current?.modelWords, modifier = morph(ctx.spec)) }
             item { Item(if (filter.isEmpty()) "Filter" else "Filter: $filter", icon = Ic.Search, tint = T.c.muted, trailingIcon = if (filter.isEmpty()) null else Ic.Close, modifier = morph(ctx.spec)) { if (filter.isEmpty()) search("Model name", null) else filter = "" } }
             for ((provider, list) in grouped) {
-                item(key = "p$provider") { Section(provider, morph(ctx.spec)) }
-                items(list.size, key = { "m$provider${list[it]["id"].text}" }) { i ->
+                if (provider.isNotEmpty()) item(key = "p$provider") { Section(provider, morph(ctx.spec)) }
+                items(list.size, key = { "m$provider:${list[it]["providerID"].text}/${list[it]["id"].text}" }) { i ->
                     val m = list[i]
-                    val selected = current != null && current.modelId == m["id"].text && current.providerId == provider
+                    val selected = current != null && current.model == m["id"].text && current.provider == m["providerID"].text
                     val variants = m["variants"].arr.map { it["id"].text }.filter { it.isNotEmpty() }
                     Item(
                         m["name"].text.ifEmpty { m["id"].text },
-                        sub = listOf(compactNumber(m.path("limit", "context").long) + " context", if (variants.isNotEmpty()) "${variants.size} thinking levels" else "").filter { it.isNotEmpty() && !it.startsWith("0 ") }.joinToString(" · "),
+                        // The arrow says there are thinking levels to choose from; a count of them only made the line too long.
+                        sub = if (provider.isEmpty()) m["providerID"].text else windowSize(m.path("limit", "context").long).let { if (it.isEmpty()) null else "$it context" },
                         selected = selected, trailingIcon = if (variants.isNotEmpty()) Ic.Forward else null, modifier = morph(ctx.spec),
                     ) {
                         if (variants.isEmpty()) pick(m, "") else nav.go("variants", VariantArgs(m["name"].text, variants, if (selected) current?.variant.orEmpty() else "") { v -> nav.back(); pick(m, v) })
@@ -134,10 +143,18 @@ fun ModelsScreen(target: Any?) {
     }
 }
 
+/**
+ * The models to offer first: those [first] ("provider/model"), then what the latest conversations ran on. The one wanted
+ * is nearly always among these, and the whole list is long (the user's own model stood 58th in it, 2026-12-21).
+ */
+internal fun latelyUsed(store: io.ocwatch.app.data.Store, all: List<JsonObject>, first: List<String>): List<JsonObject> =
+    (first + store.sessions.map { s -> store.engine(s.id).let { "${it.provider}/${it.model}" } }).distinct()
+        .mapNotNull { ref -> all.firstOrNull { "${it["providerID"].text}/${it["id"].text}" == ref } }.take(4)
+
 class VariantArgs(val model: String, val variants: List<String>, val current: String, val onPick: (String) -> Unit)
 
 private fun variantLabel(v: String) = when (v) {
-    "minimal" -> "Least"; "low" -> "Low"; "medium" -> "Middle"; "high" -> "High"; "xhigh" -> "Higher"; "max" -> "Most"; "none" -> "Off"; else -> v
+    "minimal" -> "Minimal"; "low" -> "Low"; "medium" -> "Medium"; "high" -> "High"; "xhigh" -> "Extra high"; "max" -> "Max"; "none" -> "Off"; else -> v
 }
 
 @Composable
@@ -147,7 +164,7 @@ fun VariantsScreen(args: VariantArgs) {
         item { Item("Default", selected = args.current.isEmpty(), modifier = morph(ctx.spec)) { args.onPick("") } }
         items(args.variants.size) { i ->
             val v = args.variants[i]
-            Item(variantLabel(v), sub = if (variantLabel(v) != v) v else null, icon = Ic.Thought, tint = T.c.purple, selected = v == args.current, modifier = morph(ctx.spec)) { args.onPick(v) }
+            Item(variantLabel(v), icon = Ic.Thought, tint = T.c.purple, selected = v == args.current, modifier = morph(ctx.spec)) { args.onPick(v) }
         }
     }
 }
@@ -161,7 +178,7 @@ fun AgentsScreen(target: Any?) {
     val nav = LocalNav.current
     val sid = target as? String
     val draft = target as? Draft
-    val current = sid?.let { store.session(it)?.agent }
+    val current = (sid?.let { store.engine(it).agent } ?: draft?.agent)?.ifEmpty { null }
     Loaded("agents$sid:${draft?.sessionId}:${draft?.directory}", "Agent", load = { store.api.data("/api/agent", store.api.loc(pickerDir(store, sid ?: draft?.sessionId, draft))).arr.mapNotNull { it.obj }.filter { !it["hidden"].bool && it["mode"].text != "subagent" } }) { agents, _ ->
         ListScreen { ctx ->
             item { Heading("Agent", modifier = morph(ctx.spec)) }
@@ -267,7 +284,7 @@ fun AttachScreen(draft: Draft) {
     val ctxA = LocalContext.current
     val attachedCount = draft.quotes.size + draft.files.size + draft.agents.size + draft.skills.size
     ListScreen { ctx ->
-        item { Heading("Add", sub = if (attachedCount == 0) "Let it see a file, or hand it to a subagent" else "$attachedCount added · × removes one", modifier = morph(ctx.spec)) }
+        item { Heading("Add", sub = if (attachedCount == 0) null else "$attachedCount added · × removes one", modifier = morph(ctx.spec)) }
         // What is attached comes first, each removable on the spot: replacing one is remove, then pick.
         // Quotes are attachments too, managed here with the rest (there is no separate quote list).
         for ((i, q) in draft.quotes.toList().withIndex()) item(key = "has-q$i-${q.text.hashCode()}") {
@@ -287,12 +304,12 @@ fun AttachScreen(draft: Draft) {
             }
         }
         for (a in draft.agents.toList()) item(key = "has-a$a") {
-            Item("@$a", sub = "Subagents", icon = Ic.Agent, tint = T.c.purple, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) {
+            Item("@$a", sub = "Subagent", icon = Ic.Agent, tint = T.c.purple, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) {
                 Haptics.tick(ctxA); draft.agents.remove(a); store.toast("Removed @$a")
             }
         }
         for (sk in draft.skills.toList()) item(key = "has-s${sk.first}") {
-            Item(sk.second, sub = "Skills", icon = Ic.Book, tint = T.c.cyan, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) {
+            Item(sk.second, sub = "Skill", icon = Ic.Book, tint = T.c.cyan, trailingIcon = Ic.Close, modifier = morph(ctx.spec)) {
                 Haptics.tick(ctxA); draft.skills.remove(sk); store.toast("Removed ${sk.second}")
             }
         }
@@ -358,17 +375,16 @@ fun DirectoriesScreen(target: Any?) {
         if (draft != null) { draft.directory = path; draft.directoryChosen = true; nav.back() } else args?.onPick?.invoke(path)
     }
     val typed = rememberTextInput { choose(it.trim()) }
-    Loaded("projects", "Folder", load = { store.api.get("/api/project").arr.mapNotNull { it.obj }.sortedByDescending { it.path("time", "active").long } }) { projects, _ ->
+    Loaded("projects", "Folder", load = { recentProjects(store, 15) }) { shown, _ ->
         ListScreen { ctx ->
             item { Heading(args?.title ?: "Working folder", modifier = morph(ctx.spec)) }
-            item { Item("Home", sub = "~", icon = Ic.Folder, modifier = morph(ctx.spec)) { choose("") } }
+            item { Item("Home", icon = Ic.Folder, modifier = morph(ctx.spec)) { choose("") } }
             item { Item("Browse…", icon = Ic.Search, tint = T.c.muted, modifier = morph(ctx.spec)) { nav.go("browse", BrowseArgs(args?.start ?: "", pickDirectory = true) { choose(it) }) } }
             item { Item("Type a path", icon = Ic.Keyboard, tint = T.c.muted, modifier = morph(ctx.spec)) { typed("Absolute path", null) } }
             item { Section("Recent projects", morph(ctx.spec)) }
-            val shown = projects.filter { p -> val c = p["canonical"].text; !c.contains("/.local/") && !c.startsWith("/tmp") }.take(25)
             items(shown.size, key = { shown[it]["id"].text }) { i ->
                 val c = shown[i]["canonical"].text
-                Item(shown[i]["name"].text.ifEmpty { c.substringAfterLast('/') }, sub = shortPath(c), icon = Ic.Folder, tint = T.c.blue, modifier = morph(ctx.spec)) { choose(c) }
+                Item(shown[i]["name"].text.ifEmpty { c.substringAfterLast('/') }, sub = shortPath(c).takeIf { it != "~" }, icon = Ic.Folder, tint = T.c.blue, modifier = morph(ctx.spec)) { choose(c) }
             }
         }
     }
