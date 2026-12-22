@@ -156,7 +156,7 @@ private const val INFO_FRESH_MS = 15_000L
 
 private val mediaInfos = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, Remembered>() {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Remembered>?) = size > 64
-})
+}).also { io.ocwatch.app.Spare.add { it.clear() } }
 
 suspend fun mediaInfo(app: App, path: String): MediaInfo? {
     val now = android.os.SystemClock.elapsedRealtime()
@@ -202,8 +202,10 @@ suspend fun mediaFile(app: App, path: String, onProgress: (Float) -> Unit): java
     }
     val out = java.io.File(dir, key + if (info?.video != false) ".mp4" else ".m4a")
     onProgress(-1f)
-    app.api.download("/watch/media", mapOf("op" to "play", "size" to "540", "path" to path), out) { done, total ->
-        onProgress(if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else -1f)
+    io.ocwatch.app.Held.during {
+        app.api.download("/watch/media", mapOf("op" to "play", "size" to "540", "path" to path), out) { done, total ->
+            onProgress(if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else -1f)
+        }
     }
     pruneMedia(dir, out)
     out
@@ -299,7 +301,9 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
     val player = remember(file) { MediaPlayer() }
     var ready by remember(file) { mutableStateOf(false) }
     var playing by remember(file) { mutableStateOf(false) }
-    var position by remember(file) { mutableLongStateOf(0L) }
+    // Where it stands is kept: back on it (from marking a moment, or after the app was away) it is there, stopped.
+    var position by androidx.compose.runtime.saveable.rememberSaveable(file.path) { mutableLongStateOf(0L) }
+    var begun by androidx.compose.runtime.saveable.rememberSaveable(file.path) { mutableStateOf(false) }
     var duration by remember(file) { mutableLongStateOf(((info?.seconds ?: 0.0) * 1000).toLong()) }
     var surface by remember(file) { mutableStateOf<android.view.Surface?>(null) }
     var keysAt by remember(file) { mutableLongStateOf(android.os.SystemClock.uptimeMillis()) }
@@ -318,9 +322,9 @@ private fun Player(args: MediaArgs, info: MediaInfo?, file: java.io.File, name: 
             player.setDataSource(file.path)
             player.setOnPreparedListener {
                 duration = it.duration.toLong()
+                if (begun) it.seekTo(position.coerceIn(0, duration).toInt())
                 ready = true
-                it.start()
-                playing = true
+                if (!begun) { it.start(); playing = true; begun = true }
             }
             player.setOnCompletionListener { playing = false; position = duration }
             player.prepareAsync()

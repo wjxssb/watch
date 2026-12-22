@@ -12,8 +12,8 @@ android {
         applicationId = "io.ocwatch.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = 54
-        versionName = "1.6.18"
+        versionCode = 55
+        versionName = "1.6.19"
     }
 
     // One APK per CPU family keeps the watch install small (the embedded
@@ -29,8 +29,11 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // -PreadableNames: the release build with its names as they are written, to record the start profile with
+            // (scripts/record-profile.sh). Never for a release.
+            val shrink = !providers.gradleProperty("readableNames").isPresent
+            isMinifyEnabled = shrink
+            isShrinkResources = shrink
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
@@ -52,11 +55,18 @@ android {
     externalNativeBuild {
         ndkBuild { path = file("src/main/jni/Android.mk") }
     }
+    // The store is tested on the PC (HeardAndReadTest): what it asks of Android there says nothing instead of failing.
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    implementation(files("libs/tsnode.aar"))
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+    // Only to hold the app's own pairing certificate and cipher against (SelfSignedTest); it is no part of the app.
+    testImplementation("org.bouncycastle:bcprov-jdk18on:1.85.2")
+    testImplementation("org.bouncycastle:bcpkix-jdk18on:1.85")
+    // -PtsnodeAar=<file>: a test build of the library (its own control server; see tsnode.go), never for a release.
+    implementation(files(providers.gradleProperty("tsnodeAar").getOrElse("libs/tsnode.aar")))
 
     implementation(platform("androidx.compose:compose-bom:2026.11.01"))
     implementation("androidx.compose.ui:ui")
@@ -81,8 +91,6 @@ dependencies {
     // Terminal emulation (xterm state machine and screen buffer) for the PTY screen.
     implementation("com.github.termux.termux-app:terminal-emulator:v0.118.0")
     implementation("com.google.zxing:core:3.5.4")
-    // Game streaming (moonlight-android's Java side): pairing certificate and AES, SPS fix-ups for the decoder.
-    implementation("org.bouncycastle:bcprov-jdk18on:1.85.2")
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.85")
+    // Game streaming (moonlight-android's Java side): SPS fix-ups for the decoder.
     implementation("org.jcodec:jcodec:0.2.5")
 }

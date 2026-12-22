@@ -107,7 +107,8 @@ class Api(private val link: Link) {
         return url(path, query) ?: throw ApiException(0, "not_connected", "Not connected")
     }
 
-    fun authorized(builder: Request.Builder): Request.Builder = builder.header("authorization", authHeader())
+    /** Who asks, and that this app knows what "ocw" says of words still being written: an older one would add them twice. */
+    fun authorized(builder: Request.Builder): Request.Builder = builder.header("authorization", authHeader()).header("x-ocw-words", "1")
 
     private suspend fun execute(request: Request, client: OkHttpClient = http): Response =
         suspendCancellableCoroutine { cont ->
@@ -141,14 +142,15 @@ class Api(private val link: Link) {
         val req = authorized(Request.Builder().url(u)).method(method, rb).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
         execute(req).use { res ->
             val text = res.body.string()
-            if (!res.isSuccessful) {
-                val o = runCatching { LenientJson.parseToJsonElement(text) }.getOrNull()
-                val code = o["error"].text.ifEmpty { o["_tag"].text.ifEmpty { o["name"].text } }
-                val msg = o["message"].text.ifEmpty { o["detail"].text.ifEmpty { code.ifEmpty { "HTTP ${res.code}" } } }
-                throw ApiException(res.code, code, msg)
-            }
+            if (!res.isSuccessful) throw refusal(res.code, text)
             text
         }
+    }
+
+    private fun refusal(status: Int, text: String): ApiException {
+        val o = runCatching { LenientJson.parseToJsonElement(text) }.getOrNull()
+        val code = o["error"].text.ifEmpty { o["_tag"].text.ifEmpty { o["name"].text } }
+        return ApiException(status, code, o["message"].text.ifEmpty { o["detail"].text.ifEmpty { code.ifEmpty { "HTTP $status" } } })
     }
 
     suspend fun call(
@@ -160,7 +162,8 @@ class Api(private val link: Link) {
     ): JsonElement {
         val text = raw(method, path, body, query, headers)
         if (text.isBlank()) return JsonNull
-        return runCatching { LenientJson.parseToJsonElement(text) }.getOrElse { JsonPrimitive(text) }
+        // Not where it is asked for: that is the thread that draws, and a conversation is a hundred kilobytes of it.
+        return withContext(Dispatchers.Default) { runCatching { LenientJson.parseToJsonElement(text) }.getOrElse { JsonPrimitive(text) } }
     }
 
     suspend fun get(path: String, query: Map<String, String?> = emptyMap()) = call("GET", path, null, query)
@@ -301,23 +304,29 @@ class Api(private val link: Link) {
     /**
      * The server's event stream. Emits one JSON object per event and completes
      * when the stream ends or stays silent past the heartbeat window; the caller
-     * reconnects.
+     * reconnects. It is asked for the moment there is a way to the PC, however long
+     * that takes, and not on the caller's thread ([asked]: just before; [open]: from
+     * now on everything that happens is heard).
      */
-    fun events(): Flow<JsonObject> = callbackFlow {
-        val u = url("/api/event") ?: throw ApiException(0, "not_connected", "Not connected")
+    fun events(asked: () -> Unit, open: () -> Unit): Flow<JsonObject> = callbackFlow {
+        while (link.baseUrlSoon() == null) kotlinx.coroutines.delay(150)
+        val u = urlSoon("/api/event")
+        asked()
         val req = authorized(Request.Builder().url(u)).header("accept", "text/event-stream").build()
         val call = streamHttp.newBuilder().readTimeout(50, TimeUnit.SECONDS).build().newCall(req)
         val thread = Thread {
             try {
                 call.execute().use { res ->
-                    if (!res.isSuccessful) throw ApiException(res.code, "", "HTTP ${res.code}")
+                    if (!res.isSuccessful) throw refusal(res.code, res.body.string())
                     val src = res.body.source()
                     val data = StringBuilder()
+                    var first = true
                     while (true) {
                         val line = src.readUtf8Line() ?: break
                         when {
                             line.isEmpty() -> {
                                 if (data.isNotEmpty()) {
+                                    if (first) { first = false; open() }
                                     val el = runCatching { LenientJson.parseToJsonElement(data.toString()) }.getOrNull()
                                     // Never drop an event: if the reader falls this far behind, end the stream so the
                                     // caller reconnects and starts from a fresh snapshot.

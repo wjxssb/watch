@@ -54,6 +54,15 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
+import androidx.compose.runtime.saveable.rememberSaveable
+import io.ocwatch.app.Held
+import io.ocwatch.app.net.arr
+import io.ocwatch.app.net.bool
+import io.ocwatch.app.net.double
+import io.ocwatch.app.net.get
+import io.ocwatch.app.net.jsonOf
+import io.ocwatch.app.net.text
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.math.max
 import kotlin.math.min
@@ -67,7 +76,28 @@ import kotlin.math.min
  * null). Both travel with the picture: a marked frame without its moment, or a page without its document, is a
  * picture of nothing in particular, and the agent cannot go back to the thing itself.
  */
-class MarkArgs(val image: ImageBitmap, val subject: String, val sessionId: String?, val source: String? = null, val view: PictureView? = null)
+class MarkArgs(
+    val image: ImageBitmap, val subject: String, val sessionId: String?, val source: String? = null, val view: PictureView? = null,
+    val id: String = java.lang.Long.toString(System.nanoTime(), 36),
+) {
+    /** What has been drawn so far. Kept here and not on the page, so it is written down with the rest (Kept). */
+    internal val marks = mutableStateListOf<Mark>()
+
+    internal fun toJson(): JsonObject = jsonOf(
+        "subject" to subject, "session" to sessionId, "source" to source, "view" to view?.let { listOf(it.cx, it.cy, it.zoom) },
+        "marks" to marks.map { mapOf("box" to it.box, "points" to pointsJson(it.points)) },
+    )
+
+    internal companion object {
+        fun of(id: String, image: ImageBitmap, o: JsonObject): MarkArgs {
+            val v = o["view"].arr.map { it.double.toFloat() }
+            return MarkArgs(
+                image, o["subject"].text, o["session"].text.ifEmpty { null }, o["source"].text.ifEmpty { null },
+                if (v.size == 3) PictureView(v[0], v[1], v[2]) else null, id,
+            ).apply { o["marks"].arr.forEach { m -> marks.add(Mark(m["box"].bool, pointsOf(m["points"]))) } }
+        }
+    }
+}
 
 /**
  * Where the wearer was looking at a picture: the picture's point at the middle of the dial ([cx], [cy], fractions of
@@ -93,7 +123,7 @@ fun markSubject(subject: String, source: String?): String =
 
 private val INK = Color(0xFFFF6B5E)
 
-private class Mark(val box: Boolean, val points: List<Offset>) // points in picture fractions (0..1)
+internal class Mark(val box: Boolean, val points: List<Offset>) // points in picture fractions (0..1)
 
 @Composable
 fun MarkScreen(a: MarkArgs) {
@@ -103,10 +133,10 @@ fun MarkScreen(a: MarkArgs) {
     val nav = LocalNav.current
     val ctx = LocalContext.current
     val density = LocalDensity.current
-    val marks = remember { mutableStateListOf<Mark>() }
+    val marks = a.marks
     var current by remember { mutableStateOf<List<Offset>>(emptyList()) }
     // The tool in hand: pen, box, or none (tap the active tool again to put it down; drags then do nothing).
-    var tool by remember { mutableStateOf<String?>("pen") }
+    var tool by rememberSaveable { mutableStateOf<String?>("pen") }
     val box = tool == "box"
     var busy by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -117,7 +147,7 @@ fun MarkScreen(a: MarkArgs) {
         val here = app.ui.directory // where the wearer is now, for a new conversation's folder
         // Tied to this screen: leaving it cancels the upload, so nothing navigates from under the wearer later.
         scope.launch {
-            try {
+            Held.during { try {
                 val bytes = render(a.image, marks.toList())
                 val path = app.api.postBytes("/watch/mark", bytes).let { io.ocwatch.app.net.LenientJson.parseToJsonElement(String(it)) }
                     .let { (it as? kotlinx.serialization.json.JsonObject)?.get("path") as? JsonPrimitive }?.content
@@ -136,15 +166,15 @@ fun MarkScreen(a: MarkArgs) {
                 store.toast(store.describe(e, "Mark"))
             } finally {
                 busy = false
-            }
+            } }
         }
     }
 
     // Where on the picture the wearer is looking: opened where they were (zoomed in on a detail, the detail is what
     // fills the dial here too), then pinch, two-finger drag or the bezel to look elsewhere. One finger draws.
-    var zoom by remember { mutableFloatStateOf((a.view?.zoom ?: 1f).coerceIn(1f, PICTURE_MAX_ZOOM)) }
-    var cx by remember { mutableFloatStateOf(if ((a.view?.zoom ?: 1f) > 1.01f) a.view!!.cx else 0.5f) }
-    var cy by remember { mutableFloatStateOf(if ((a.view?.zoom ?: 1f) > 1.01f) a.view!!.cy else 0.5f) }
+    var zoom by rememberSaveable { mutableFloatStateOf((a.view?.zoom ?: 1f).coerceIn(1f, PICTURE_MAX_ZOOM)) }
+    var cx by rememberSaveable { mutableFloatStateOf(if ((a.view?.zoom ?: 1f) > 1.01f) a.view!!.cx else 0.5f) }
+    var cy by rememberSaveable { mutableFloatStateOf(if ((a.view?.zoom ?: 1f) > 1.01f) a.view!!.cy else 0.5f) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val hostView = androidx.compose.ui.platform.LocalView.current

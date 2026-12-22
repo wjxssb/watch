@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,11 +47,13 @@ import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
 import io.ocwatch.app.App
 import io.ocwatch.app.net.LenientJson
+import io.ocwatch.app.net.get
 import io.ocwatch.app.net.jsonOf
 import io.ocwatch.app.net.text
 import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.long
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -137,6 +140,16 @@ class ExplainerPlace {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ExplainerPlace>?) = size > 24
         }
         fun of(path: String): ExplainerPlace = synchronized(places) { places.getOrPut(path) { ExplainerPlace() } }
+
+        /** Every place away from the start, for the next start of the app ([take] reads it back). */
+        fun toJson(): JsonObject = synchronized(places) {
+            JsonObject(places.filterValues { it.step > 0 || it.values.isNotEmpty() }.mapValues { (_, p) -> jsonOf("step" to p.step, "values" to p.values.toMap()) })
+        }
+        fun take(j: JsonElement?) = synchronized(places) {
+            (j as? JsonObject)?.forEach { (path, o) ->
+                places.getOrPut(path) { ExplainerPlace() }.apply { step = o["step"].long.toInt(); (o["values"] as? JsonObject)?.forEach { (k, v) -> values[k] = v.text } }
+            }
+        }
     }
 }
 
@@ -309,7 +322,7 @@ fun ExplainerScreen(path: String) {
         val step = place.step.coerceIn(0, steps.lastIndex)
         val frame = steps[step]
         val look = remember(path) { PictureLook() }
-        var captionOpen by remember { mutableStateOf(false) }
+        var captionOpen by rememberSaveable { mutableStateOf(false) }
         val fv = rememberFrame(frame.uri(1400), 1400)
         val bmp = fv.shown?.takeIf { fv.current } // full screen shows only the selected step's pixels
         LaunchedEffect(fv.changed, frame.uri(1400)) { if (fv.changed) reload() }

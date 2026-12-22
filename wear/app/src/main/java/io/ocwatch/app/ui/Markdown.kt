@@ -64,9 +64,27 @@ sealed class MdBlock {
     data object Rule : MdBlock()
 }
 
-fun parseMarkdown(src: String): List<MdBlock> {
+// Made once: an answer is read anew with every few words that come in, and making these took longer than reading it.
+private val IMAGE_LINE = Regex("^!\\[[^\\]]*\\]\\([^)\\s]+\\)$")
+private val HEAD_LINE = Regex("^#{1,6}\\s+.*")
+private val RULE_LINE = Regex("^(-{3,}|\\*{3,}|_{3,})$")
+private val LIST_LINE = Regex("^\\s*([-*+]|\\d+[.)])\\s+(.*)")
+private val CHECK_BOX = Regex("^\\[([ xX])]\\s+(.*)")
+private val TABLE_RULE = Regex("^\\|?\\s*:?-{2,}.*")
+private val TABLE_RULE_CELL = Regex("^:?-{2,}:?$")
+private val DIGIT_LETTER = Regex("\\d[a-zA-Z]")
+
+fun parseMarkdown(src: String): List<MdBlock> = parseMarkdown(src, null)
+
+/**
+ * [blank] is told of every blank line that stands by itself, outside a code block, a formula and the like: its number
+ * among the lines of [src], and how many blocks there are before it. What follows such a line reads the same whether
+ * or not anything is before it.
+ */
+private fun parseMarkdown(src: String, blank: ((line: Int, blocks: Int) -> Unit)?): List<MdBlock> {
     val out = ArrayList<MdBlock>()
-    val lines = splitDisplayMath(src.replace("\r\n", "\n").split('\n')).toMutableList()
+    val from = if (blank == null) null else ArrayList<Int>()
+    val lines = splitDisplayMath(src.replace("\r\n", "\n").split('\n'), from)
     var i = 0
     val para = StringBuilder()
     fun flush() {
@@ -115,19 +133,22 @@ fun parseMarkdown(src: String): List<MdBlock> {
                 out.add(MdBlock.Code("math", texToUnicode(tex.toString().trim())))
                 if (tail.isNotBlank() && i < lines.size) { lines[i] = tail.trimStart(); i-- } // parsed next
             }
-            t.isEmpty() -> flush()
+            t.isEmpty() -> {
+                flush()
+                if (from != null && from[i] >= 0) blank?.invoke(from[i], out.size)
+            }
             // A diagram drawn with frame characters straight into the text: kept line for line, not run together.
             textArtRun(lines, i).let { n -> if (n > 0) { flush(); out.add(MdBlock.Code("", lines.subList(i, i + n).joinToString("\n"))); i += n - 1; true } else false } -> Unit
-            Regex("^!\\[[^\\]]*\\]\\([^)\\s]+\\)$").matches(t) -> {
+            IMAGE_LINE.matches(t) -> {
                 flush()
                 out.add(MdBlock.Image(t.substringAfter("![").substringBefore("]"), t.substringAfterLast("(").removeSuffix(")")))
             }
-            Regex("^#{1,6}\\s+.*").matches(t) -> {
+            HEAD_LINE.matches(t) -> {
                 flush()
                 val level = t.takeWhile { it == '#' }.length
                 out.add(MdBlock.Head(level, t.drop(level).trim().trimEnd('#').trim()))
             }
-            Regex("^(-{3,}|\\*{3,}|_{3,})$").matches(t) -> { flush(); out.add(MdBlock.Rule) }
+            RULE_LINE.matches(t) -> { flush(); out.add(MdBlock.Rule) }
             t.startsWith(">") -> {
                 flush()
                 val q = StringBuilder()
@@ -137,22 +158,22 @@ fun parseMarkdown(src: String): List<MdBlock> {
                 i--
                 out.add(MdBlock.Quote(q.toString().trim()))
             }
-            Regex("^\\s*([-*+]|\\d+[.)])\\s+.*").matches(line) -> {
+            LIST_LINE.matches(line) -> {
                 flush()
                 val indent = line.takeWhile { it == ' ' || it == '\t' }.length / 2
-                val m = Regex("^\\s*([-*+]|\\d+[.)])\\s+(.*)").find(line)!!
+                val m = LIST_LINE.find(line)!!
                 val marker = m.groupValues[1].let { if (it.length == 1 && it[0] in "-*+") "•" else it }
                 var body = m.groupValues[2]
-                val box = Regex("^\\[([ xX])]\\s+(.*)").find(body)
+                val box = CHECK_BOX.find(body)
                 val mk = if (box != null) { body = box.groupValues[2]; if (box.groupValues[1] == " ") "☐" else "☑" } else marker
                 out.add(MdBlock.Bullet(indent.coerceAtMost(3), mk, body))
             }
-            t.startsWith("|") && i + 1 < lines.size && Regex("^\\|?\\s*:?-{2,}.*").matches(lines[i + 1].trim()) -> {
+            t.startsWith("|") && i + 1 < lines.size && TABLE_RULE.matches(lines[i + 1].trim()) -> {
                 flush()
                 val rows = ArrayList<List<String>>()
                 while (i < lines.size && lines[i].trim().startsWith("|")) {
                     val cells = lines[i].trim().trim('|').split('|').map { it.trim() }
-                    if (!cells.all { Regex("^:?-{2,}:?$").matches(it) }) rows.add(cells)
+                    if (!cells.all { TABLE_RULE_CELL.matches(it) }) rows.add(cells)
                     i++
                 }
                 i--
@@ -173,11 +194,14 @@ fun parseMarkdown(src: String): List<MdBlock> {
  * A line that starts a displayed formula and also closes it, with more text after ("$$x$$ where x is…",
  * "\\[ a \\] so…"), becomes two lines: the formula, then the text, which stays ordinary text.
  */
-private fun splitDisplayMath(lines: List<String>): List<String> {
+private fun splitDisplayMath(lines: List<String>, from: ArrayList<Int>?): ArrayList<String> {
     val out = ArrayList<String>(lines.size)
     var fence: String? = null
-    for (line in lines) {
+    for ((n, line) in lines.withIndex()) {
         val t = line.trimStart()
+        // The number of the line each one was; in a code block (as far as is seen here) none.
+        while (from != null && from.size < out.size) from.add(-1)
+        from?.add(if (fence == null) n else -1)
         // Code blocks are kept exactly as written.
         if (fence == null && (t.startsWith("```") || t.startsWith("~~~"))) { fence = t.take(3); out.add(line); continue }
         if (fence != null) { if (t.startsWith(fence)) fence = null; out.add(line); continue }
@@ -193,6 +217,7 @@ private fun splitDisplayMath(lines: List<String>): List<String> {
         out.add(t.substring(0, end + close.length))
         out.add(rest.trimStart())
     }
+    while (from != null && from.size < out.size) from.add(-1)
     return out
 }
 
@@ -205,7 +230,7 @@ private fun looksLikeMath(src: String, at: Int): Boolean {
     if (end < 0 || end - at > 400) return false
     val body = src.substring(at + 1, end)
     if (body.endsWith(' ') || (end + 1 < src.length && src[end + 1].isDigit())) return false
-    return body.any { it in "\\^_=+{}<>" } || Regex("\\d[a-zA-Z]").containsMatchIn(body)
+    return body.any { it in "\\^_=+{}<>" } || DIGIT_LETTER.containsMatchIn(body)
 }
 
 /** Colours for inline Markdown. */
@@ -452,20 +477,54 @@ fun inlineMarkdown(src: String, c: MdColors, onLink: ((String) -> Unit)? = null)
 fun mdColors(): MdColors = MdColors(T.c.mdStrong, T.c.mdEmph, T.c.mdCode, T.c.surfaceHi, T.c.mdLink, T.c.mdEmph)
 
 /** Markdown as blocks sized for a lazy list: long code is cut into pieces so each row stays light. */
-fun markdownBlocks(text: String): List<MdBlock> {
-    val out = ArrayList<MdBlock>()
-    for (b in parseMarkdown(text)) {
-        if (b is MdBlock.Code && b.lang != "math" && !isDiagram(b.lang, b.text) && !isTextArt(b.lang, b.text)) {
-            val lines = b.text.split('\n')
-            if (lines.size > 16) {
-                val chunks = lines.chunked(12)
-                chunks.forEachIndexed { i, c -> out.add(MdBlock.Code(if (i == 0) b.lang else "", c.joinToString("\n"), if (i == 0) 1 else if (i == chunks.lastIndex) 3 else 2)) }
-                continue
-            }
+fun markdownBlocks(text: String): List<MdBlock> = ArrayList<MdBlock>().also { out -> for (b in parseMarkdown(text)) sized(b, out) }
+
+private fun sized(b: MdBlock, out: ArrayList<MdBlock>) {
+    if (b is MdBlock.Code && b.lang != "math" && !isDiagram(b.lang, b.text) && !isTextArt(b.lang, b.text)) {
+        val lines = b.text.split('\n')
+        if (lines.size > 16) {
+            val chunks = lines.chunked(12)
+            chunks.forEachIndexed { i, c -> out.add(MdBlock.Code(if (i == 0) b.lang else "", c.joinToString("\n"), if (i == 0) 1 else if (i == chunks.lastIndex) 3 else 2)) }
+            return
         }
-        out.add(b)
     }
-    return out
+    out.add(b)
+}
+
+/**
+ * [markdownBlocks] of a text that grows, as an answer does while it is written: read on from the last blank line that
+ * stands by itself, and what is before that stays the very blocks it was. (Read from its beginning with every few
+ * words that came in, a long answer took longer to read than to show.)
+ */
+internal class GrowingMarkdown {
+    private var text = ""
+    private var blocks: List<MdBlock> = emptyList()
+    /** How much of [text] is settled, and what it says. */
+    private var settled = 0
+    private var before: List<MdBlock> = emptyList()
+
+    fun read(now: String): List<MdBlock> {
+        if (now == text) return blocks
+        if (settled > 0 && !now.regionMatches(0, text, 0, settled)) { settled = 0; before = emptyList() }
+        val rest = if (settled == 0) now else now.substring(settled)
+        var line = -1
+        var count = 0
+        // Line ends of two characters would put the places off; such a text is read whole each time.
+        val parsed = if ('\r' in rest) parseMarkdown(rest) else parseMarkdown(rest) { l, n -> line = l; count = n }
+        val out = ArrayList<MdBlock>(before.size + parsed.size)
+        out.addAll(before)
+        var known = before.size
+        parsed.forEachIndexed { i, b -> sized(b, out); if (i == count - 1) known = out.size }
+        if (line >= 0) {
+            // Past the end of that blank line; the last line has no end yet, and more may still come into it.
+            var end = 0
+            repeat(line + 1) { end = if (end < 0) -1 else rest.indexOf('\n', end).let { if (it < 0) -1 else it + 1 } }
+            if (end > 0) { settled += end; before = ArrayList(out.subList(0, known)) }
+        }
+        text = now
+        blocks = out
+        return out
+    }
 }
 
 @Composable
@@ -575,7 +634,9 @@ fun TableBlock(rows: List<List<String>>, modifier: Modifier = Modifier) {
     }
 }
 
-fun stripInline(s: String): String = s.replace(Regex("[*_`~]"), "").replace(Regex("\\[([^\\]]*)\\]\\([^)]*\\)"), "$1")
+private val INLINE_MARKS = Regex("[*_`~]")
+private val INLINE_LINK = Regex("\\[([^\\]]*)\\]\\([^)]*\\)")
+fun stripInline(s: String): String = s.replace(INLINE_MARKS, "").replace(INLINE_LINK, "$1")
 
 /** A table opened on its own: every row becomes a card with labelled values. */
 @Composable

@@ -93,7 +93,7 @@ fun briefError(e: JsonObject?): String {
     val message = e["message"].text
     val known = when {
         type == "provider.rate-limit" || type == "provider.quota" ->
-            "Usage limit reached" + (Regex("reset at \\d{4}-(\\d{2}-\\d{2}) (\\d{2}:\\d{2})").find(message)?.let { ", back ${it.groupValues[1]} ${it.groupValues[2]}" } ?: "")
+            "Usage limit reached" + (re("reset at \\d{4}-(\\d{2}-\\d{2}) (\\d{2}:\\d{2})").find(message)?.let { ", back ${it.groupValues[1]} ${it.groupValues[2]}" } ?: "")
         type == "provider.auth" -> "The model needs signing in"
         type == "provider.transport" -> "Lost the model"
         type == "provider.no-route" -> "Model unavailable"
@@ -115,8 +115,8 @@ private const val BRIEF_MAX = 140
 /** Why call [p] failed, in a few words; empty when its record says nothing a person can read. */
 fun briefCallError(p: Part): String {
     val line = errorLine(p.error, 1000)
-    Regex("HTTP (\\d{3})(?: ([A-Z][A-Za-z' -]*?))?(?= for |[.,]|$)").find(line)?.let { return (it.groupValues[1] + " " + it.groupValues[2]).trim() }
-    Regex("^Could not find oldString in (.+?)\\. ").find(line)?.let { return fileName(it.groupValues[1]) + " reads differently" }
+    re("HTTP (\\d{3})(?: ([A-Z][A-Za-z' -]*?))?(?= for |[.,]|$)").find(line)?.let { return (it.groupValues[1] + " " + it.groupValues[2]).trim() }
+    re("^Could not find oldString in (.+?)\\. ").find(line)?.let { return fileName(it.groupValues[1]) + " reads differently" }
     return when (p.metadata.path("failure", "kind").text) {
         "invalid_arguments" -> "Wrong arguments"
         "timeout" -> "Timed out"
@@ -157,9 +157,9 @@ fun plain(text: String): String {
     s = INNER_PATHS.replace(s) { it.value.substringAfterLast('/') }
     s = HASHES.replace(IDS.replace(s, ""), "")
     repeat(2) { s = EMPTY_MARKS.replace(s, "") }
-    s = s.replace(Regex("\\(\\s*[,;]\\s*"), "(").replace(Regex("\\s+([,.;:)])"), "$1").replace(Regex("\\s{2,}"), " ").trim().trimEnd(':', ',', ';').trim()
+    s = s.replace(re("\\(\\s*[,;]\\s*"), "(").replace(re("\\s+([,.;:)])"), "$1").replace(re("\\s{2,}"), " ").trim().trimEnd(':', ',', ';').trim()
     // "Cause([Die(Error: ACP_…)])" and the like: marks and capitals, nothing to read.
-    val words = Regex("\\p{L}[\\p{L}'’]*").findAll(s).map { it.value }.toList()
+    val words = re("\\p{L}[\\p{L}'’]*").findAll(s).map { it.value }.toList()
     return if (words.any { w -> w.length > 2 && w.drop(1).any { it.isLowerCase() || it.code > 0x2E80 } } && !s.startsWith("Cause(")) s else ""
 }
 
@@ -228,10 +228,10 @@ private fun titleOf(all: List<String>, vars: MutableMap<String, String>): Pair<S
         if (w !in KEYWORDS) break
         words = words.drop(1)
         // What a wrapper takes for itself: flags, a time ("timeout 30"), a number ("nice -n 10").
-        if (w !in setOf("if", "then", "else", "elif", "while", "until", "do", "!", "{")) words = words.dropWhile { it.startsWith("-") || it.matches(Regex("\\d+(\\.\\d+)?[smhd]?")) }
+        if (w !in setOf("if", "then", "else", "elif", "while", "until", "do", "!", "{")) words = words.dropWhile { it.startsWith("-") || it.matches(re("\\d+(\\.\\d+)?[smhd]?")) }
     }
     val first = words.firstOrNull() ?: return null
-    val named = Regex("^\\$\\{?([A-Za-z_][A-Za-z0-9_]*)\\}?(.*)$").find(first)?.let { m ->
+    val named = re("^\\$\\{?([A-Za-z_][A-Za-z0-9_]*)\\}?(.*)$").find(first)?.let { m ->
         val tail = m.groupValues[2]
         // A variable can hold the program with its first arguments ("$ADB" = "adb -s emulator-5554").
         if (tail.isNotEmpty()) tail else vars[m.groupValues[1]]?.takeIf { !it.startsWith("$") } ?: m.groupValues[1].lowercase()
@@ -239,11 +239,11 @@ private fun titleOf(all: List<String>, vars: MutableMap<String, String>): Pair<S
     if (named.contains(' ') && first.startsWith("$")) return titleOf(named.split(' ').filter { it.isNotEmpty() } + words.drop(1), HashMap())
     var prog = fileName(named).trim('"', '\'')
     if (prog.isEmpty() || prog.any { it in "$`(){}*?" }) return null
-    prog = prog.replace(Regex("^(python|pip|node|ruby|perl|php)[0-9.]+$"), "$1").removeSuffix(".exe")
+    prog = prog.replace(re("^(python|pip|node|ruby|perl|php)[0-9.]+$"), "$1").removeSuffix(".exe")
     val args = words.drop(1)
     val names = args.filter { !it.startsWith("-") }
     fun said(s: String) = s.trim() to (prog in PREPARE)
-    fun word(s: String?) = s?.takeIf { it.matches(Regex("[A-Za-z][A-Za-z0-9:._-]{0,24}")) }.orEmpty()
+    fun word(s: String?) = s?.takeIf { it.matches(re("[A-Za-z][A-Za-z0-9:._-]{0,24}")) }.orEmpty()
     fun file(s: String?) = s?.let { fileName(it) }?.takeIf { it.isNotEmpty() && it.length <= 24 && it.none { c -> c in "$`*?{}()<>=|\\\"' " } }.orEmpty()
     return when {
         prog in SHELL_LANGS -> {
@@ -254,12 +254,12 @@ private fun titleOf(all: List<String>, vars: MutableMap<String, String>): Pair<S
         prog == "ssh" || prog == "scp" || prog == "rsync" || prog == "sftp" -> {
             val plainArgs = ArrayList<String>()
             var skip = false
-            for (a in args) when { skip -> skip = false; a.matches(Regex("-[oipPlFJLRDSe]")) -> skip = true; a.startsWith("-") -> Unit; else -> plainArgs.add(a) }
+            for (a in args) when { skip -> skip = false; a.matches(re("-[oipPlFJLRDSe]")) -> skip = true; a.startsWith("-") -> Unit; else -> plainArgs.add(a) }
             val host = (if (prog == "ssh" || prog == "sftp") plainArgs.firstOrNull() else plainArgs.firstOrNull { it.contains(':') })?.substringBefore(':')?.substringAfterLast('@').orEmpty()
             said((if (prog == "ssh" || prog == "sftp") prog else "Copy to") + " " + word(host).ifEmpty { if (prog == "ssh" || prog == "sftp") "" else "another PC" })
         }
         prog == "curl" || prog == "wget" -> said("Fetch " + names.firstOrNull { it.contains("://") }?.let { siteOf(it) }?.takeIf { it.length <= 24 && it.none { c -> c in "\$`{}" } }.orEmpty().let {
-            if (it.isEmpty()) "a page" else if (it.startsWith("localhost") || it.startsWith("[") || it.matches(Regex("[0-9.]+(:\\d+)?"))) "a local page" else it
+            if (it.isEmpty()) "a page" else if (it.startsWith("localhost") || it.startsWith("[") || it.matches(re("[0-9.]+(:\\d+)?"))) "a local page" else it
         })
         prog == "sed" && args.any { it.startsWith("-i") } -> said("Edit " + file(names.lastOrNull()).ifEmpty { "a file" })
         prog == "cat" && names.isEmpty() -> said("Write a file")
@@ -283,7 +283,7 @@ private fun titleOf(all: List<String>, vars: MutableMap<String, String>): Pair<S
             said("$prog $sub $next")
         }
         else -> said(prog)
-    }.let { (t, p) -> t.replace(Regex("\\s+"), " ") to p }
+    }.let { (t, p) -> t.replace(re("\\s+"), " ") to p }
 }
 
 /** [text] cut into simple commands, each its words with the quotes off. Heredoc bodies, comments and redirections are left out. */
@@ -335,7 +335,7 @@ internal fun simpleCommands(text: String): List<List<String>> {
             c == '#' && !inWord -> { while (i < n && text[i] != '\n') i++; continue }
             c == '<' && text.startsWith("<<", i) && !text.startsWith("<<<", i) -> {
                 endWord()
-                val m = Regex("<<-?\\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\\1").matchAt(text, i)
+                val m = re("<<-?\\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\\1").matchAt(text, i)
                 if (m != null) { docs.addLast(m.groupValues[2]); i += m.value.length } else i += 2
                 continue
             }

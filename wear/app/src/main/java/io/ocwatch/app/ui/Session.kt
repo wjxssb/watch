@@ -47,11 +47,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -131,108 +134,162 @@ private fun rowVersion(r: TRow, open: Boolean, t: Transcript): Any = when (r) {
     is TRow.End -> r.ending
 }
 
+/**
+ * The rows as the rim counts them, each with what makes its height ([rowVersion]). That holds whole results of tools:
+ * it is only made anew, and compared, for the rows of a message that something was said in, not for every row with
+ * every word that comes in and every step of a scroll.
+ */
+internal class RimBook {
+    private val made = HashMap<String, RimRow>()
+
+    /** [stamp]: another number whenever [what] may be something else; 0: it is looked at each time. */
+    private inline fun row(key: String, stamp: Long, what: () -> Any): RimRow {
+        val old = made[key]
+        if (old != null && stamp != 0L && old.stamp == stamp) return old
+        val now = what()
+        return (if (old != null && old.what == now) old else RimRow(key, now).also { made[key] = it }).also { it.stamp = stamp }
+    }
+
+    fun read(t: Transcript, rows: List<TRow>, open: Collection<String>, head: List<Any?>, foot: List<Any?>): List<RimRow> {
+        val all = ArrayList<RimRow>(rows.size + 2)
+        all.add(row("head", 0) { head })
+        for (r in rows) {
+            val opened = r is TRow.Tools && r.key in open
+            // A card and a note go by what else is in the conversation, too.
+            val stamp = if (r is TRow.Card || r is TRow.Note) 0L else r.msg.toldAt * 2L + if (opened) 1 else 0
+            all.add(row(r.key, stamp) { rowVersion(r, opened, t) })
+        }
+        all.add(row("foot", 0) { foot })
+        if (made.size > all.size * 2 + 16) made.keys.retainAll(all.mapTo(HashSet()) { it.key })
+        return all
+    }
+}
+
+/** Rows of the same thing are equal: the list is made anew whenever anything is said, and only what is new in it is drawn anew. */
 sealed class TRow(val key: String) {
-    class User(val msg: Msg) : TRow("u" + msg.id)
-    class Say(val msg: Msg, val part: Part, i: Int) : TRow("t" + msg.id + i)
-    class Block(val msg: Msg, val block: MdBlock, i: Int, n: Int) : TRow("b" + msg.id + i + "-" + n)
-    class Think(val msg: Msg, val part: Part, i: Int) : TRow("r" + msg.id + i)
-    class Tools(val msg: Msg, val parts: List<Part>, i: Int) : TRow("x" + msg.id + i)
+    abstract val msg: Msg
+    data class User(override val msg: Msg) : TRow("u" + msg.id)
+    data class Say(override val msg: Msg, val part: Part, val i: Int) : TRow("t" + msg.id + i)
+    data class Block(override val msg: Msg, val block: MdBlock, val i: Int, val n: Int) : TRow("b" + msg.id + i + "-" + n)
+    data class Think(override val msg: Msg, val part: Part, val i: Int) : TRow("r" + msg.id + i)
+    data class Tools(override val msg: Msg, val parts: List<Part>, val i: Int) : TRow("x" + msg.id + i)
     /** Agents a step sent out and commands it left running in the background: each is a window of the conversation. */
-    class Helpers(val msg: Msg, val parts: List<Part>, i: Int) : TRow("h" + msg.id + i)
+    data class Helpers(override val msg: Msg, val parts: List<Part>, val i: Int) : TRow("h" + msg.id + i)
     /** Files the answer itself carries: pictures, films, recordings, documents. */
-    class Files(val msg: Msg, val parts: List<Part>, i: Int) : TRow("f" + msg.id + i)
+    data class Files(override val msg: Msg, val parts: List<Part>, val i: Int) : TRow("f" + msg.id + i)
     /** The card the agent leaves at the end of a turn (`next_step`): a recap, a question, its answers. */
-    class Card(val msg: Msg, val part: Part) : TRow("c" + msg.id + part.id)
-    class Note(val msg: Msg) : TRow("n" + msg.id)
+    data class Card(override val msg: Msg, val part: Part) : TRow("c" + msg.id + part.id)
+    data class Note(override val msg: Msg) : TRow("n" + msg.id)
     /** An agent or a background command reporting back to the conversation (its result is in its window). */
-    class Returned(val msg: Msg, val window: String) : TRow("w" + msg.id)
+    data class Returned(override val msg: Msg, val window: String) : TRow("w" + msg.id)
     /** The turn ended without finishing: stopped, failed, or paused until someone looks. One row, however many records say it. */
-    class End(val msg: Msg, val ending: Ending) : TRow("e" + msg.id)
+    data class End(override val msg: Msg, val ending: Ending) : TRow("e" + msg.id)
 }
 
-/** Parsed Markdown per text part, reparsed only when that part's text changes (it does on every streamed token). */
-private val blockCache = java.util.WeakHashMap<Part, Pair<String, List<MdBlock>>>()
+/** Markdown per text part, read on as that part's text grows (it does with every few words that come in). */
+private val blockCache = java.util.WeakHashMap<Part, GrowingMarkdown>().also { io.ocwatch.app.Spare.add { it.clear() } }
 
-private fun blocksOf(p: Part): List<MdBlock> {
-    val text = p.text
-    blockCache[p]?.let { if (it.first == text) return it.second }
-    return markdownBlocks(text).also { blockCache[p] = text to it }
-}
+private fun blocksOf(p: Part): List<MdBlock> = blockCache.getOrPut(p) { GrowingMarkdown() }.read(p.text)
+
+/** What was last made of a message ([rowsOf]), and of what. */
+private class MadeRows(val toldAt: Int, val showThinking: Boolean, val verbose: Boolean, val seen: Set<String>?, val rows: List<TRow>)
 
 /**
+ * The rows of the conversation.
  * [seen]: the thoughts this screen has shown while they were being written. Such a thought keeps its row once it
  * is done even when the thinking is not shown, so no row ever vanishes from under the wearer's eyes.
  */
 internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean, seen: MutableSet<String>? = null): List<TRow> {
     val rows = ArrayList<TRow>()
-    for ((n, m) in t.items.withIndex()) {
-        when (m.type) {
-            "user" -> rows.add(TRow.User(m))
-            "assistant" -> {
-                var i = 0
-                val parts = m.parts
-                while (i < parts.size) {
-                    val p = parts[i]
-                    when (p.kind) {
-                        "text" -> if (p.text.isBlank()) { if (!p.done) rows.add(TRow.Say(m, p, i)) } else blocksOf(p).forEachIndexed { k, b -> rows.add(TRow.Block(m, b, i, k)) }
-                        "reasoning" -> {
-                            val row = TRow.Think(m, p, i)
-                            if (!p.done) seen?.add(row.key)
-                            if (!p.done || seen?.contains(row.key) == true || (showThinking && p.text.isNotBlank())) rows.add(row)
-                        }
-                        // Files the answer carries (a picture it made, a recording it took) belong in the
-                        // transcript where they were put, not behind a tool line.
-                        "file" -> {
-                            val start = i
-                            val group = ArrayList<Part>()
-                            while (i < parts.size && parts[i].kind == "file") { group.add(parts[i]); i++ }
-                            i--
-                            rows.add(TRow.Files(m, group, start))
-                        }
-                        "tool" -> {
-                            val start = i
-                            val group = ArrayList<Part>()
-                            while (i < parts.size && parts[i].kind == "tool") { group.add(parts[i]); i++ }
-                            i--
-                            // The card left at the end of a turn is the card itself, never one more tool line —
-                            // unless the call failed, which the card has nothing to say about: a failed one stays
-                            // an ordinary tool line, with its error and its details (Codex on #1, round 2).
-                            val card = { p: Part -> p.name == NEXT_STEP && p.status != "error" && p.error.isEmpty() }
-                            // Agents and background commands are windows, not tool lines: they get rows of their own
-                            // (never folded into "n tool calls"), in the order the step made them.
-                            var run = ArrayList<Part>()
-                            var runHelpers = false
-                            var runStart = start
-                            fun flush() {
-                                if (run.isNotEmpty()) rows.add(if (runHelpers) TRow.Helpers(m, run, runStart) else TRow.Tools(m, run, runStart))
-                                run = ArrayList()
-                            }
-                            for ((k, p) in group.withIndex()) {
-                                if (card(p)) continue
-                                val h = isHelperPart(p)
-                                if (run.isNotEmpty() && h != runHelpers) flush()
-                                if (run.isEmpty()) { runHelpers = h; runStart = start + k }
-                                run.add(p)
-                            }
-                            flush()
-                            for (p in group) if (card(p)) rows.add(TRow.Card(m, p))
-                        }
+    for ((n, m) in t.items.withIndex()) for (r in rowsOf(m, showThinking, verbose, seen)) when {
+        r !is TRow.End -> rows.add(r)
+        // A pause holds only until the conversation goes on: what came after it is the answer to it.
+        r.ending.end == TurnEnd.Paused && m.type == "idle" && t.items.subList(n + 1, t.items.size).any { it.type == "user" || it.type == "assistant" } -> Unit
+        else -> addEnd(rows, r)
+    }
+    return rows
+}
+
+/** The rows of one message, kept with it until something is said in it: while an answer comes in, that is one message of a hundred. */
+private fun rowsOf(m: Msg, showThinking: Boolean, verbose: Boolean, seen: MutableSet<String>?): List<TRow> {
+    val last = m.made as? MadeRows
+    val toldAt = m.toldAt
+    if (last != null && last.toldAt == toldAt && last.showThinking == showThinking && last.verbose == verbose && last.seen === seen) return last.rows
+    val rows = makeRows(m, showThinking, verbose, seen, last?.rows.orEmpty())
+    // A row that is as it was is the very one it was, and nothing on it is looked at again.
+    if (last != null) for (i in rows.indices) last.rows.getOrNull(i)?.let { if (it == rows[i]) rows[i] = it }
+    m.made = MadeRows(toldAt, showThinking, verbose, seen, rows)
+    return rows
+}
+
+private fun makeRows(m: Msg, showThinking: Boolean, verbose: Boolean, seen: MutableSet<String>?, last: List<TRow>): ArrayList<TRow> {
+    val rows = ArrayList<TRow>()
+    when (m.type) {
+        "user" -> rows.add(TRow.User(m))
+        "assistant" -> {
+            var i = 0
+            val parts = m.parts
+            while (i < parts.size) {
+                val p = parts[i]
+                when (p.kind) {
+                    "text" -> if (p.text.isNotBlank()) blocksOf(p).forEachIndexed { k, b ->
+                        val old = last.getOrNull(rows.size) as? TRow.Block
+                        rows.add(if (old != null && old.block === b && old.i == i && old.n == k) old else TRow.Block(m, b, i, k))
+                    } else if (!p.done) rows.add(TRow.Say(m, p, i))
+                    "reasoning" -> {
+                        val row = TRow.Think(m, p, i)
+                        if (!p.done) seen?.add(row.key)
+                        if (!p.done || seen?.contains(row.key) == true || (showThinking && p.text.isNotBlank())) rows.add(row)
                     }
-                    i++
+                    // Files the answer carries (a picture it made, a recording it took) belong in the
+                    // transcript where they were put, not behind a tool line.
+                    "file" -> {
+                        val start = i
+                        val group = ArrayList<Part>()
+                        while (i < parts.size && parts[i].kind == "file") { group.add(parts[i]); i++ }
+                        i--
+                        rows.add(TRow.Files(m, group, start))
+                    }
+                    "tool" -> {
+                        val start = i
+                        val group = ArrayList<Part>()
+                        while (i < parts.size && parts[i].kind == "tool") { group.add(parts[i]); i++ }
+                        i--
+                        // The card left at the end of a turn is the card itself, never one more tool line —
+                        // unless the call failed, which the card has nothing to say about: a failed one stays
+                        // an ordinary tool line, with its error and its details (Codex on #1, round 2).
+                        val card = { p: Part -> p.name == NEXT_STEP && p.status != "error" && p.error.isEmpty() }
+                        // Agents and background commands are windows, not tool lines: they get rows of their own
+                        // (never folded into "n tool calls"), in the order the step made them.
+                        var run = ArrayList<Part>()
+                        var runHelpers = false
+                        var runStart = start
+                        fun flush() {
+                            if (run.isNotEmpty()) rows.add(if (runHelpers) TRow.Helpers(m, run, runStart) else TRow.Tools(m, run, runStart))
+                            run = ArrayList()
+                        }
+                        for ((k, p) in group.withIndex()) {
+                            if (card(p)) continue
+                            val h = isHelperPart(p)
+                            if (run.isNotEmpty() && h != runHelpers) flush()
+                            if (run.isEmpty()) { runHelpers = h; runStart = start + k }
+                            run.add(p)
+                        }
+                        flush()
+                        for (p in group) if (card(p)) rows.add(TRow.Card(m, p))
+                    }
                 }
-                endingOf(m)?.let { addEnd(rows, m, it) }
+                i++
             }
-            "idle" -> endingOf(m)?.let { e ->
-                // A pause holds only until the conversation goes on: what came after it is the answer to it.
-                if (e.end != TurnEnd.Paused || t.items.subList(n + 1, t.items.size).none { it.type == "user" || it.type == "assistant" }) addEnd(rows, m, e)
-            }
-            // What OpenCode adds into the model's context ("files changed on disk", a loaded AGENTS.md) is not the
-            // conversation: between every pair of tool calls it buried them. The detailed view shows it.
-            // An agent sent out in the background, or a command left running, reports back the same way: one quiet
-            // line that opens its window (the report itself is for the model; the window has the whole of it).
-            "system", "synthetic" -> returnedWindow(m)?.let { rows.add(TRow.Returned(m, it)) } ?: if (verbose) rows.add(TRow.Note(m)) else Unit
-            else -> rows.add(TRow.Note(m))
+            endingOf(m)?.let { rows.add(TRow.End(m, it)) }
         }
+        "idle" -> endingOf(m)?.let { rows.add(TRow.End(m, it)) }
+        // What OpenCode adds into the model's context ("files changed on disk", a loaded AGENTS.md) is not the
+        // conversation: between every pair of tool calls it buried them. The detailed view shows it.
+        // An agent sent out in the background, or a command left running, reports back the same way: one quiet
+        // line that opens its window (the report itself is for the model; the window has the whole of it).
+        "system", "synthetic" -> returnedWindow(m)?.let { rows.add(TRow.Returned(m, it)) } ?: if (verbose) rows.add(TRow.Note(m)) else Unit
+        else -> rows.add(TRow.Note(m))
     }
     return rows
 }
@@ -242,7 +299,9 @@ internal fun buildRows(t: Transcript, showThinking: Boolean, verbose: Boolean, s
  * can add another: said again right after itself, or right after the call that is the reason, it is left out; an end
  * with more to say takes the place of a lesser one.
  */
-private fun addEnd(rows: ArrayList<TRow>, m: Msg, e: Ending) {
+private fun addEnd(rows: ArrayList<TRow>, r: TRow.End) {
+    val m = r.msg
+    val e = r.ending
     val last = rows.lastOrNull()
     if (last is TRow.End) {
         val before = last.ending
@@ -255,7 +314,7 @@ private fun addEnd(rows: ArrayList<TRow>, m: Msg, e: Ending) {
         // "to check its effects" has nothing to check (Core 5.227 and earlier; later ones do not pause here).
         if (e.end == TurnEnd.Paused && m.json.path("error", "code").text.isEmpty() && why.any { it.endsTurn } && why.none { it == CallEnd.Stopped }) return
     }
-    rows.add(TRow.End(m, e))
+    rows.add(r)
 }
 
 /** Files of one tool result shown in the transcript; past these only their number is said. */
@@ -283,7 +342,11 @@ object SessionViews {
     fun get(ctx: android.content.Context, id: String): SessionView = live[id] ?: run {
         val raw = prefs(ctx).getString(id, null)
         val parts = raw?.split('\u0001')
-        val v = if (parts != null && parts.size >= 3) SessionView(follow = parts[0] == "1", key = parts[1], offset = parts[2].toIntOrNull() ?: 0) else SessionView()
+        val v = if (parts != null && parts.size >= 3) SessionView(follow = parts[0] == "1", key = parts[1], offset = parts[2].toIntOrNull() ?: 0, verbose = parts.getOrNull(3) == "1") else SessionView()
+        // What stood open while it was read, and the thoughts shown while they were written: without them the rows
+        // around the place would not be the ones it was left with.
+        parts?.getOrNull(4)?.split('\u0002')?.filterTo(v.expanded) { it.isNotEmpty() }
+        parts?.getOrNull(5)?.split('\u0002')?.filterTo(v.seenThoughts) { it.isNotEmpty() }
         v.also { live[id] = it }
     }
 
@@ -291,7 +354,10 @@ object SessionViews {
         live.remove(id); live[id] = v
         while (live.size > KEEP) live.remove(live.keys.first())
         val p = prefs(ctx)
-        val e = p.edit().putString(id, listOf(if (v.follow) "1" else "0", v.key, v.offset.toString()).joinToString("\u0001"))
+        val e = p.edit().putString(id, listOf(
+            if (v.follow) "1" else "0", v.key, v.offset.toString(), if (v.verbose) "1" else "0",
+            v.expanded.takeLast(20).joinToString("\u0002"), v.seenThoughts.toList().takeLast(20).joinToString("\u0002"),
+        ).joinToString("\u0001"))
         // Forget the oldest conversations so the file stays small.
         val all = p.all.keys
         if (all.size > KEEP) all.filter { it !in live.keys }.take(all.size - KEEP).forEach { e.remove(it) }
@@ -333,6 +399,14 @@ fun WindowScreen(arg: String) {
 internal fun windowArg(root: String, key: String) = "$root|$key"
 internal fun splitWindowArg(arg: String): Pair<String, String> = arg.substringBefore('|') to arg.substringAfter('|', arg.substringBefore('|'))
 
+/** [t] is on the dial: it is read when it has to be, now and after every new connection ([io.ocwatch.app.data.Store.refreshAll]). */
+@Composable
+internal fun OnDial(t: Transcript) {
+    val store = LocalApp.current.store
+    DisposableEffect(t) { t.onDial++; onDispose { t.onDial-- } }
+    LaunchedEffect(t) { store.loadTranscript(t) }
+}
+
 /** The windows of conversation [root], kept current, with what they need read in. */
 @Composable
 internal fun rememberWindows(root: String): List<Win> {
@@ -343,7 +417,7 @@ internal fun rememberWindows(root: String): List<Win> {
     }
     // Held first, so the windows see the conversation's own calls (its background commands) as they load.
     val rootTranscript = remember(root) { store.transcript(root) }
-    LaunchedEffect(root) { store.loadTranscript(rootTranscript) }
+    OnDial(rootTranscript)
     val wins by remember(root) { derivedStateOf { windowsOf(store, root) } }
     // Background commands named by the conversation whose PC record this watch has not read (ended ones are not
     // in the running list): read each once, so none shows as working only because it is unknown.
@@ -518,23 +592,44 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
 
     // Quotes and "ask" go to the conversation, never to one of its agents (again once the conversation is known).
     LaunchedEffect(root) { store.lastSessionId = root }
-    LaunchedEffect(sessionId) { store.loadTranscript(t) }
+    OnDial(t)
 
     // A plain set, not state: it only remembers, it never makes the rows be worked out again. Kept with the
     // reading position, so a thought opened on its own page and finished there is still a row on coming back.
     val seenThoughts = view.seenThoughts
-    val rows by remember(t) { derivedStateOf { buildRows(t, app.ui.showThinking, verbose, seenThoughts) } }
+    val rowsNow = remember(t) {
+        derivedStateOf {
+            val thinking = app.ui.showThinking
+            val detailed = verbose
+            t.workedOut { buildRows(t, thinking, detailed, seenThoughts) }
+        }
+    }
+    val rows by rowsNow
+    /** Which rows there are, whatever they say. (The policy is named: without one, what is worked out from this is worked out again even if it is the same.) */
+    val keys by remember(t) { derivedStateOf(structuralEqualityPolicy()) { rowsNow.value.map { it.key } } }
 
     // Follow the newest content only while the wearer is at the end of the transcript.
     var follow by remember { mutableStateOf(view.follow) }
     // Saveable, so true when this page is returned to from another one: the list then kept its own place.
     var placed by rememberSaveable(sessionId) { mutableStateOf(false) }
-    var restored by remember { mutableStateOf(view.follow || placed) }
+    // Opened anew, one read to its end opens at its end. Returned to, it stands where it stood: the list knows, unless
+    // the app itself was ended meanwhile; then there was nothing in it yet to have a place, and the noted one is used.
+    var restored by remember { mutableStateOf(if (placed) t.loaded else view.follow) }
+    /** How many rows there were when the place was found again: only more of them move the view on to the end. */
+    val found = remember { intArrayOf(-1) }
     fun saveView() {
         val i = state.anchorItemIndex
-        val key = if (i >= 1 && i <= rows.size) rows[i - 1].key else if (i == 0) "head" else ""
-        SessionViews.put(ctx, sessionId, view.copy(follow = follow, key = key, offset = state.anchorItemScrollOffset, verbose = verbose))
+        val key = if (i >= 1 && i <= rows.size) rows[i - 1].key else if (i == 0) "head" else "foot"
+        SessionViews.put(ctx, sessionId, view.copy(follow = follow, key = key, offset = state.standing()?.second ?: view.offset, verbose = verbose))
     }
+    fun find() = when (view.key) {
+        "head" -> 0
+        "foot" -> rows.size + 1
+        else -> rows.indexOfFirst { it.key == view.key }.let { if (it < 0) -1 else it + 1 }
+    }
+    // Returned to with everything still here: at its place from the first frame on.
+    remember(state) { if (placed && t.loaded) find().takeIf { it >= 0 }?.let { state.requestScrollToItem(it, view.offset) } }
+    LaunchedEffect(state) { if (restored && placed) find().takeIf { it >= 0 && !state.standsAt(it, view.offset) }?.let { state.stand(it, view.offset) } }
     // The wearer's scrolling decides, never the stream: any move back up (finger or bezel) stops following at
     // once, and following resumes only when they themselves come to rest at the very end. (Judging by "is the
     // last item visible" failed while an answer streams: that item is one long growing block, still on screen
@@ -545,30 +640,37 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
     LaunchedEffect(state) {
         snapshotFlow { state.isScrollInProgress to state.lastScrolledBackward }.collect { (scrolling, back) ->
             if (scrolling && back) follow = false
-            if (!scrolling) {
+            // Not before the place has been found again: a list with nothing in it yet is at its end too, and the first
+            // new row would then carry the wearer off to the end from the place they had come back to.
+            if (!scrolling && restored) {
                 if (atEnd()) follow = true
-                if (restored) saveView()
+                saveView()
             }
         }
     }
     DisposableEffect(sessionId) { onDispose { if (restored) saveView() } }
+    // Out of sight: written down now, for this page may not be left in the ordinary way any more (App.leave).
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { if (restored) saveView() }
     // Opening the conversation again: go back to the row that was being read, fetching older pages if it is in one.
     LaunchedEffect(t.loaded) {
         if (!t.loaded || restored) return@LaunchedEffect
-        fun find() = if (view.key == "head") 0 else rows.indexOfFirst { it.key == view.key }.let { if (it < 0) -1 else it + 1 }
         var idx = find()
         var tries = 0
         while (idx < 0 && view.key.isNotEmpty() && t.olderCursor != null && tries++ < 6) {
             runCatching { store.loadOlder(t) }
             idx = find()
         }
-        if (idx >= 0) runCatching { state.scrollToItem(idx, view.offset) }
+        if (idx >= 0) runCatching { state.stand(idx, view.offset) }
         else { follow = true; runCatching { state.scrollToItem(rows.size + 1) } }
+        found[0] = rows.size
         placed = true
         restored = true
     }
     LaunchedEffect(t.loaded, rows.size, restored) {
-        if (t.loaded && restored && follow && !state.isScrollInProgress) runCatching { state.scrollToItem(rows.size + 1) }
+        if (t.loaded && restored && follow && rows.size != found[0] && !state.isScrollInProgress) {
+            found[0] = -1
+            runCatching { state.scrollToItem(rows.size + 1) }
+        }
         if (restored) placed = true
     }
     LaunchedEffect(t) {
@@ -645,13 +747,19 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
                         }
                     }
                 }
-                items(rows.size, key = { rows[it].key }) { i ->
+                // The list is told which rows there are, and each row looks up what it says: an answer coming in word by
+                // word changes one row of hundreds, and the list would count all of them again for it.
+                val ids = keys
+                val made = Snapshot.withoutReadObservation { rowsNow.value }
+                items(ids.size, key = { ids[it] }) { i ->
+                    // (Asked in the moment before the list hears of other rows, a place may be another row's already.)
+                    val row by remember(ids, i) { derivedStateOf(referentialEqualityPolicy()) { rowsNow.value.getOrNull(i)?.takeIf { it.key == ids[i] } ?: made[i] } }
                     // Every row follows the curve of the dial: it shrinks and fades towards the top and bottom edge
                     // instead of being cut off by it.
                     // A row that arrives while the screen is open fades in where it lands; nothing slides, so a list
                     // that follows a stream never wobbles.
                     Box(Modifier.animateItem(fadeInSpec = tween(280), placementSpec = null, fadeOutSpec = null).then(morph(spec))) {
-                    when (val r = rows[i]) {
+                    when (val r = row) {
                         is TRow.User ->
                             // In an agent's window its first message is the task it was given, not something the wearer said.
                             if (helper && look != null && r.msg === t.items.firstOrNull { it.type == "user" }) TaskCard(r.msg.json["text"].text, look.tint) { nav.go("message", MessageArgs(sessionId, r.msg)) }
@@ -696,16 +804,20 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
         BottomFade(under = if (action) UNDER_ACTION else if (jump) UNDER_ROUND else 0.dp)
         // Each row with what makes its height (so a height measured once stops counting when that changes).
         val rimRows by remember(t) {
+            val book = RimBook()
             derivedStateOf {
                 val info = store.session(sessionId)
-                listOf<Pair<Any, Any>>("head" to listOf(info?.title, info?.directory, t.olderCursor != null, t.loading, t.loaded, t.error)) +
-                    rows.map { r -> r.key to rowVersion(r, expanded.contains(r.key), t) } +
-                    ("foot" to listOf(store.busy.containsKey(sessionId), t.queue, t.inbox.count { isShellResult(it) }, t.inbox.size,
-                        store.engine(sessionId)))
+                val now = rows
+                val open = expanded.toList()
+                val head = listOf(info?.title, info?.directory, t.olderCursor != null, t.loading, t.loaded, t.error)
+                val busyNow = store.busy.containsKey(sessionId)
+                val engine = store.engine(sessionId)
+                val queue = t.queue
+                t.workedOut { book.read(t, now, open, head, foot = listOf(busyNow, queue, t.inbox.count { isShellResult(it) }, t.inbox.size, engine)) }
             }
         }
         // Over both fades: the rim is never dimmed at the top or the bottom of the dial.
-        RimPosition(state, keys = rimRows, gap = 7.dp, earlier = t.olderCursor != null)
+        RimPosition(state, rimRows, gap = 7.dp, earlier = t.olderCursor != null)
         // Reply (or Stop while it works) appears when the wearer reaches the end, like the edge button did.
         // An agent's window has no Reply: the conversation talks to it. Stop while it works, else back to the main window.
         if (helper) FloatingAction(
@@ -1591,9 +1703,9 @@ fun isImageUri(uri: String, mime: String = ""): Boolean {
 class Picture(val still: ImageBitmap, val animation: ByteArray?)
 
 /** Decoded pictures, bounded by memory rather than count: a document page is far larger than a thumbnail. */
-private val imageCache = object : LruCache<String, Picture>(28 * 1024 * 1024) {
+private val imageCache = object : LruCache<String, Picture>(12 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Picture): Int = value.still.width * value.still.height * 4 + (value.animation?.size ?: 0)
-}
+}.also { io.ocwatch.app.Spare.add { it.evictAll() } }
 
 /** Long edge an animation is played at: each frame is decoded live at this size, so it stays near the dial's. */
 private const val ANIMATION_EDGE = 480
@@ -1635,9 +1747,14 @@ suspend fun loadPictureOrThrow(app: App, uri: String, size: Int = 420): Picture?
     val bmp = bytes?.let {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(it, 0, it.size, opts)
+        // No larger than asked for: a picture carried in the message itself may be up to twice that, four times the memory.
+        val edge = maxOf(opts.outWidth, opts.outHeight)
         var sample = 1
-        while (opts.outWidth / sample > size * 2 || opts.outHeight / sample > size * 2) sample *= 2
-        BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        while (edge / (sample * 2) >= size) sample *= 2
+        BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply {
+            inSampleSize = sample
+            if (edge / sample > size) { inScaled = true; inDensity = edge / sample; inTargetDensity = size }
+        })
     }?.asImageBitmap() ?: return@withContext null
     val pic = Picture(bmp, bytes.takeIf { it.size <= ANIMATION_MAX_BYTES && isAnimatedImage(it) })
     imageCache.put("$key@$size", pic)
@@ -1756,7 +1873,7 @@ fun quoteLink(app: App, raw: String, baseDir: String?) {
  * taken from [base], and "~" from the home folder seen in [base] or [here]. Null when it cannot be known.
  */
 fun pcPath(raw: String, base: String?, here: String?, literal: Boolean = false): String? {
-    val lineSuffix = Regex(":\\d+(:\\d+)?$")
+    val lineSuffix = re(":\\d+(:\\d+)?$")
     // Spaces around a link in text are presentation; spaces inside a decoded or literal name are part of it.
     val p = when {
         // Already a decoded file name (an opencode://file path): every character is part of it.
@@ -1765,10 +1882,10 @@ fun pcPath(raw: String, base: String?, here: String?, literal: Boolean = false):
         // or '%3A' in the name stays in the name and a '+' stays a '+'.
         raw.trim().startsWith("file://") -> pctDecode(raw.trim().removePrefix("file://").substringBefore('?').substringBefore('#').replace(lineSuffix, ""))
         // A plain path in text: a heading anchor or ":line" after it is not part of the name.
-        else -> raw.trim().replace(Regex("#[^/#]*$"), "").replace(lineSuffix, "")
+        else -> raw.trim().replace(re("#[^/#]*$"), "").replace(lineSuffix, "")
     }
     if (p.isEmpty()) return null
-    val homeRe = Regex("^/(home/[^/]+|root)(?=/|$)")
+    val homeRe = re("^/(home/[^/]+|root)(?=/|$)")
     return when {
         p.startsWith("/") -> p
         p == "~" || p.startsWith("~/") -> listOfNotNull(base, here).firstNotNullOfOrNull { homeRe.find(it)?.value }?.let { it + p.drop(1) }

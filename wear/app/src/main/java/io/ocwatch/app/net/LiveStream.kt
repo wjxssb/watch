@@ -605,6 +605,7 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
                             if (!h.hasMessages(0, KEEP)) h.postDelayed({ keep() }, KEEP, 20)
                             if (audible) {
                                 lastSound = SystemClock.uptimeMillis()
+                                heardAt = lastSound
                                 // Quiet for a while (the video paused or ended): the focus goes back to whoever wants it.
                                 h.removeCallbacksAndMessages(QUIET)
                                 h.postDelayed({ letGo() }, QUIET, 2500)
@@ -719,5 +720,20 @@ class LiveStream(context: Context, private val api: Api, val cardId: String) {
         }
     }
 
-    private companion object { const val MARK = 48000 / 10; const val BUDGET = 48000 * 2 * 15 / 100; val QUIET = Any(); val KEEP = Any(); val PING = Any(); val RECONNECT = Any(); val RETRY = Any(); val DARK = Any() }
+    companion object {
+        private const val MARK = 48000 / 10
+        private const val BUDGET = 48000 * 2 * 15 / 100
+        private val QUIET = Any()
+        private val KEEP = Any()
+        private val PING = Any()
+        private val RECONNECT = Any()
+        private val RETRY = Any()
+        private val DARK = Any()
+
+        /** When any window was last heard (uptime ms). */
+        @Volatile private var heardAt = 0L
+
+        /** A window is being listened to: in the dark one goes on until nothing was heard for three to six seconds ([restIfQuiet]). */
+        fun heard(): Boolean = heardAt > 0 && SystemClock.uptimeMillis() - heardAt < 7_000
+    }
 }

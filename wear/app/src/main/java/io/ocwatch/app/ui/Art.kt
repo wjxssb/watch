@@ -32,7 +32,7 @@ private val ART_LANGS = setOf("", "text", "txt", "plain", "plaintext", "ascii", 
 fun isTextArt(lang: String, text: String): Boolean {
     if (lang.trim().substringBefore(' ').lowercase() !in ART_LANGS) return false
     val lines = text.lines().filter { it.isNotBlank() }
-    val framed = lines.count { l -> l.codePoints().anyMatch { isBox(it) } }
+    val framed = lines.count { l -> l.any { isBox(it.code) } }
     return framed >= 2 && framed * 4 >= lines.size
 }
 
@@ -46,10 +46,11 @@ fun textArtRun(lines: List<String>, from: Int): Int {
     var framed = false
     while (from + n < lines.size) {
         val l = lines[from + n]
+        // First what ends it for nearly every line there is: this is asked of all of an answer as it comes in.
+        if (l.none { isArtChar(it.code) }) break
         val t = l.trim()
-        if (t.isEmpty() || t.startsWith("|") || t.startsWith("```") || LIST_ITEM.containsMatchIn(t)) break
-        if (!l.codePoints().anyMatch { isArtChar(it) }) break
-        if (l.codePoints().anyMatch { isBox(it) }) framed = true
+        if (t.startsWith("|") || t.startsWith("```") || LIST_ITEM.containsMatchIn(t)) break
+        if (l.any { isBox(it.code) }) framed = true
         n++
     }
     return if (n >= 2 && framed) n else 0

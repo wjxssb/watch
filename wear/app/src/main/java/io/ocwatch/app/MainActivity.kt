@@ -15,7 +15,8 @@ class MainActivity : ComponentActivity() {
             val am = getSystemService(android.app.ActivityManager::class.java)
             for (t in am.appTasks) if (t.taskInfo?.taskId != taskId) t.finishAndRemoveTask()
         }
-        route(intent)
+        // Back after the app was ended: the pages are what was left, whatever it was once opened for.
+        if (savedInstanceState == null) route(intent)
         // No hand-over move: the launch window goes at once, and the app's first frame has the same mark in the same
         // place (ui/Launch.kt), so the way in is one thing from the first moment and not three launch animations in a
         // row (the user, 2026-11-29).

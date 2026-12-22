@@ -295,13 +295,14 @@ go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261117202452-47699113848a
 gomobile init
 echo "sdk.dir=$ANDROID_HOME" > wear/local.properties
 
-# 2. 内嵌 Tailscale 节点 → wear/app/libs/tsnode.aar（约 40 秒；不在 git 里，每个检出都要编一次）
-(cd tsnode && gomobile bind -target=android/arm,android/arm64,android/amd64 -androidapi 30 -ldflags="-s -w" -o ../wear/app/libs/tsnode.aar .)
+# 2. 内嵌 Tailscale 节点 → wear/app/libs/tsnode.aar（约 40 秒；不在 git 里，每个检出都要编一次）。
+#    slim-tags.txt 列的是手表用不到、不编进去的 Tailscale 部件（出口节点、SSH、Taildrop、网页管理……），库小约五分之一。
+(cd tsnode && gomobile bind -target=android/arm,android/arm64,android/amd64 -androidapi 30 -tags "$(paste -sd, slim-tags.txt)" -ldflags="-s -w" -o ../wear/app/libs/tsnode.aar .)
 
 # 3. 游戏串流的 Moonlight 核心（moonlight-common-c 与预编译的 Opus/OpenSSL，固定版本，GPL-3.0；不在 git 里）
 scripts/fetch-moonlight.sh
 
-# 4. 编译（发布版，每种 CPU 一个约 37 MB 的 APK）。编译很吃内存，可以限制在 8 GB 里：
+# 4. 编译（发布版，每种 CPU 一个约 25–28 MB 的 APK）。编译很吃内存，可以限制在 8 GB 里：
 cd wear && systemd-run --user --scope -p MemoryMax=8G ./gradlew --no-daemon :app:assembleRelease
 ls app/build/outputs/apk/release/      # app-armeabi-v7a-release.apk、app-arm64-v8a-release.apk、app-x86_64-release.apk
 ```
@@ -311,7 +312,9 @@ ls app/build/outputs/apk/release/      # app-armeabi-v7a-release.apk、app-arm64
   `tests/game-state.sh`、`tests/game-identity.sh`、`tests/game-launch-direct.sh`、
   `python3 -m unittest tests/test_desktop_windows.py`（游戏的几项会起替身进程并结束它们，建议在独立的 PID 命名空间里跑：
   `unshare -Upf --map-current-user --mount-proc bash tests/game-state.sh`）。
-- 发布版开了 R8 压缩：Moonlight（`com.limelight.**`）和 BouncyCastle（`org.bouncycastle.**`）靠名字/反射加载，
-  `wear/app/proguard-rules.pro` 整个保留了它们；只在模拟器上测调试版时看不出漏保留的问题，改规则后要检查发布版。
+- 发布版开了 R8 压缩：Moonlight（`com.limelight.**`）靠名字/反射加载，`wear/app/proguard-rules.pro` 整个保留了它；
+  只在模拟器上测调试版时看不出漏保留的问题，改规则后要检查发布版。
+- `wear/app/src/main/baselineProfiles/` 是启动和常用页面会跑到的代码清单：安装时手表据此预先编译，编译发布版时把启动要用的代码排在一起。
+  界面大改之后用 `scripts/record-profile.sh <会话 id>` 在已配对的模拟器上重录一次。
 - 发布版用本机的调试密钥（`~/.android/debug.keystore`）签名，所以自己编的版本不能直接覆盖 Release 里的版本（见第 3 节）。
 - `tsnode` 只能编成 Android 程序，它的测试在模拟器上跑（命令见 README）。

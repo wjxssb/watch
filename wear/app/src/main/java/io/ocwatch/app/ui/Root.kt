@@ -1,5 +1,6 @@
 package io.ocwatch.app.ui
 
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -38,11 +39,13 @@ class Nav(private val controller: NavHostController, private val saved: LinkedHa
     fun go(route: String, arg: Any? = null, options: androidx.navigation.NavOptionsBuilder.() -> Unit = {}) {
         val key = "a$run-${seq++}"
         args[key] = arg
-        // Plain text arguments (session ids, paths, URLs) also go into saved state, so these screens come back
-        // after Android has killed the app; live objects (drafts, callbacks) cannot, and those screens go home.
-        NavCodec.encode(arg)?.takeIf { it.length <= NavCodec.MAX_ONE }?.let { saved[key] = it }
+        // What the page is about also goes into saved state, in words: the app ends itself soon after it is left
+        // (App.leave) and these pages come back. One too long for that is written to a file then (Kept). A page that
+        // only makes sense with the one under it (a list to pick from, a question to confirm) is closed instead.
+        if (NavCodec.long(arg)) saved[key] = NavCodec.FAR
+        else NavCodec.encode(arg)?.let { saved[key] = if (it.length <= NavCodec.MAX_ONE) it else NavCodec.FAR }
         // The whole of it travels in one binder transaction when the app goes to the background: keep it small,
-        // dropping the oldest screens' arguments first (those screens then go home if ever restored).
+        // dropping the oldest screens' arguments first (those screens are then closed if ever restored).
         var total = saved.values.sumOf { it.length }
         val it = saved.entries.iterator()
         while (total > NavCodec.MAX_ALL && it.hasNext()) {
@@ -55,6 +58,12 @@ class Nav(private val controller: NavHostController, private val saved: LinkedHa
     }
 
     fun back() {
+        controller.popBackStack()
+    }
+
+    /** Takes the page at [key] away once it is the one on the dial (it may be under another, seen only in a swipe). */
+    suspend fun close(key: String?) {
+        controller.currentBackStackEntryFlow.first { it.arguments?.getString("k") == key }
         controller.popBackStack()
     }
 
@@ -84,12 +93,30 @@ class Nav(private val controller: NavHostController, private val saved: LinkedHa
         if (key == null) return null
         if (args.containsKey(key)) return args[key]
         val raw = saved[key] ?: return null
-        val decoded = NavCodec.decode(raw)
-        args[key] = decoded
+        val decoded = NavCodec.decode(if (raw == NavCodec.FAR) App.instance.kept.page(key) ?: return null else raw)
+        if (decoded != null || raw == NavCodec.NOTHING) args[key] = decoded
         return decoded
     }
 
-    fun has(key: String?): Boolean = key == null || key == "root" || args.containsKey(key) || saved.containsKey(key)
+    /** Back after the app was ended, and nothing is left of what this page was about. */
+    fun lost(key: String?): Boolean = when {
+        key == null || key == "root" || args.containsKey(key) -> false
+        else -> saved[key].let { it == null || (it != NavCodec.NOTHING && raw(key) == null) }
+    }
+
+    /** The arguments too long for the saved state, as text (Kept writes them to a file). */
+    internal fun far(): Map<String, String> = saved.filterValues { it == NavCodec.FAR }.keys
+        .mapNotNull { k -> ((if (args.containsKey(k)) NavCodec.encode(args[k]) else App.instance.kept.page(k)) ?: return@mapNotNull null).let { k to it } }.toMap()
+
+    /** The pictures being marked anywhere on the way back, by id; null for one not looked at since the app started. */
+    internal fun marking(): Map<String, MarkArgs?> = saved.filterValues { it.startsWith(NavCodec.MARK) }.map { (k, v) -> v.drop(1) to args[k] as? MarkArgs }.toMap()
+
+    init { now = this }
+
+    companion object {
+        /** The app's one navigation, once it is there. */
+        @Volatile internal var now: Nav? = null
+    }
 
     /** A screen left the back stack for good: its argument (and whatever it holds) can go. */
     fun release(key: String?) {
@@ -119,16 +146,50 @@ class Nav(private val controller: NavHostController, private val saved: LinkedHa
 }
 
 /**
- * Screen arguments that can be written down as text and rebuilt after Android has killed the app: ids,
- * paths, file and terminal references, short texts. Live objects (drafts, callbacks) return null and those
- * screens go home instead.
+ * A place inside a conversation: what a page about one of its messages, tool calls or thoughts is written down as. The
+ * thing itself is found again once the conversation is there ([Within]).
+ */
+internal data class InTalk(val session: String, val message: String, val index: Int = -1, val part: String = "")
+
+/**
+ * Screen arguments that can be written down as text and rebuilt after the app was ended: ids, paths, file and
+ * terminal references, texts, places in a conversation, unsent messages (by their conversation; Kept has them).
+ * Callbacks cannot; null for those.
  */
 internal object NavCodec {
     const val MAX_ONE = 16_000 // characters for one screen's argument
     const val MAX_ALL = 120_000 // for all of them together
+    const val NOTHING = "n" // a screen that needs no argument
+    const val FAR = "@" // the argument is in Kept's file
+    const val MARK = "K"
+
+    /** Where in the conversations held a message or a part of one is (set by the app). */
+    var placeOf: (Any) -> InTalk? = { null }
+
+    private fun place(at: InTalk) = io.ocwatch.app.net.jsonOf("s" to at.session, "m" to at.message, "i" to at.index, "p" to at.part)
+
+    /** Plainly too long for the saved state, told without writing it down first. */
+    fun long(arg: Any?): Boolean = when (arg) {
+        is TextArgs -> arg.text.length
+        is CodeArgs -> arg.code.length
+        is DiagramArgs -> arg.src.length
+        else -> 0
+    } > MAX_ONE
 
     fun encode(arg: Any?): String? = when (arg) {
-        null -> "n" // a screen that needs no argument
+        null -> NOTHING
+        is ComposeArgs -> if (Drafts.holds(arg)) "C" + (arg.sessionId ?: "") else null
+        is Draft -> Drafts.ownerOf(arg)?.let { "D$it" }
+        is MarkArgs -> MARK + arg.id
+        is io.ocwatch.app.data.Part -> placeOf(arg)?.let { "I" + place(it) }
+        is io.ocwatch.app.data.Msg -> placeOf(arg)?.let { "I" + place(it) }
+        is MessageArgs -> "I" + place(InTalk(arg.sessionId, arg.msg.id))
+        is ThoughtArgs -> "I" + place(InTalk(arg.t.sessionId, arg.msgId, arg.index))
+        is InTalk -> "I" + place(arg)
+        is DiagramArgs -> "g" + io.ocwatch.app.net.jsonOf("t" to arg.src, "b" to arg.base, "a" to arg.art)
+        is AgentUsageArgs -> "u" + io.ocwatch.app.net.jsonOf("a" to arg.agent, "l" to arg.label)
+        is PriceArgs -> "m" + arg.model
+        is Tree -> "w" + io.ocwatch.app.net.jsonOf("d" to arg.directory, "r" to arg.root, "b" to arg.branch, "f" to arg.files, "p" to arg.additions, "m" to arg.deletions, "s" to arg.sessions, "n" to arg.running, "g" to arg.git)
         is TableArgs -> "L" + kotlinx.serialization.json.JsonObject(mapOf(
             "b" to kotlinx.serialization.json.JsonPrimitive(arg.base),
             "r" to kotlinx.serialization.json.JsonArray(arg.rows.map { row -> kotlinx.serialization.json.JsonArray(row.map { kotlinx.serialization.json.JsonPrimitive(it) }) }),
@@ -137,22 +198,25 @@ internal object NavCodec {
         // Bounded by MAX_ONE in Nav.go: saved state travels through a binder transaction.
         is String -> "s$arg"
         is kotlinx.serialization.json.JsonObject -> "J$arg"
-        is CodeArgs -> if (arg.code.length <= 16_000) "c" + io.ocwatch.app.net.jsonOf("t" to arg.code, "l" to arg.lang, "b" to arg.base) else null
+        is CodeArgs -> "c" + io.ocwatch.app.net.jsonOf("t" to arg.code, "l" to arg.lang, "b" to arg.base)
         is OpenArgs -> "o" + io.ocwatch.app.net.jsonOf("t" to arg.target, "b" to arg.baseDir, "g" to arg.copyOf, "k" to arg.link)
         is TermArgs -> "t" + io.ocwatch.app.net.jsonOf("p" to arg.ptyId, "n" to arg.title, "c" to arg.cols, "d" to arg.directory)
         is PagesArgs -> "p" + io.ocwatch.app.net.jsonOf("p" to arg.path, "d" to arg.digest, "n" to arg.pages, "s" to arg.start, "t" to arg.trim)
         is DocFind -> "f" + io.ocwatch.app.net.jsonOf("p" to arg.path, "d" to arg.digest, "q" to arg.query)
         is DiffArgs -> "d" + io.ocwatch.app.net.jsonOf("s" to arg.sessionId, "r" to arg.directory, "m" to arg.mode)
         is BrowseArgs -> if (arg.onPick == null) "b" + io.ocwatch.app.net.jsonOf("p" to arg.path, "k" to arg.pickDirectory) else null
-        is TextArgs -> if (arg.text.length <= 16_000) "x" + io.ocwatch.app.net.jsonOf("n" to arg.title, "t" to arg.text, "m" to arg.mono) else null
+        is TextArgs -> "x" + io.ocwatch.app.net.jsonOf("n" to arg.title, "t" to arg.text, "m" to arg.mono)
         is MediaArgs -> "M" + io.ocwatch.app.net.jsonOf("p" to arg.path, "n" to arg.title, "k" to arg.kind.name)
         else -> null
     }
 
     fun decode(s: String): Any? {
-        if (s.isEmpty() || s == "n") return null
+        if (s.isEmpty() || s == NOTHING) return null
         val body = s.substring(1)
         if (s[0] == 's') return body
+        if (s[0] == 'C') return Drafts.known(body.ifEmpty { null })
+        if (s[0] == 'D') return Drafts.known(body.ifEmpty { null })?.draft
+        if (s[0] == 'K') return App.instance.kept.mark(body)
         if (s[0] == 'J') return runCatching { io.ocwatch.app.net.LenientJson.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject }.getOrNull()
         if (s[0] == 'T') return runCatching {
             (io.ocwatch.app.net.LenientJson.parseToJsonElement(body) as kotlinx.serialization.json.JsonArray).map { row -> (row as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content } }
@@ -172,6 +236,14 @@ internal object NavCodec {
                 str("b"),
             )
             'x' -> TextArgs(str("n") ?: "", str("t") ?: "", str("m") == "true")
+            'I' -> InTalk(str("s") ?: return null, str("m") ?: return null, str("i")?.toIntOrNull() ?: -1, str("p") ?: "")
+            'g' -> DiagramArgs(str("t") ?: return null, str("b"), str("a") == "true")
+            'u' -> AgentUsageArgs(o["a"] as? kotlinx.serialization.json.JsonObject ?: return null, str("l") ?: "")
+            'm' -> PriceArgs(o)
+            'w' -> Tree(
+                str("d") ?: return null, str("r") == "true", str("b") ?: "", str("f")?.toIntOrNull() ?: 0, str("p")?.toLongOrNull() ?: 0L, str("m")?.toLongOrNull() ?: 0L,
+                str("s")?.toIntOrNull() ?: 0, str("n")?.toIntOrNull() ?: 0, str("g") == "true",
+            )
             'M' -> MediaArgs(str("p") ?: return null, str("n") ?: "", runCatching { FileKind.valueOf(str("k") ?: "Video") }.getOrDefault(FileKind.Video))
             else -> null
         }
@@ -276,8 +348,10 @@ private fun Main(app: App) {
     // Shared with screens that drag sideways themselves (a live window, a zoomed picture): there, swiping back
     // starts only at the left edge, so a drag in the middle is theirs.
     val swipeBox = androidx.wear.compose.foundation.rememberSwipeToDismissBoxState()
+    val beat = remember { Beat() }
+    BeatRunner(beat)
     CompositionLocalProvider(
-        LocalSwipeBox provides swipeBox,
+        LocalSwipeBox provides swipeBox, LocalBeat provides beat,
         LocalNav provides nav, LocalLinks provides { target -> openLink(app, nav, target, app.ui.directory.ifEmpty { null }) }, LocalLinkQuote provides { target -> quoteLink(app, target, app.ui.directory.ifEmpty { null }) },
         androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider provides askToolbar, LocalAskToolbar provides askToolbar,
         // Selection kept quiet: neutral grey handles, a soft highlight (the handles' size is fixed by Compose).
@@ -313,8 +387,8 @@ private fun Main(app: App) {
                             if (e == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) nav.release(k)
                         })
                     }
-                    // Restored after the process was killed: the argument is gone, so start again from home.
-                    if (nav.has(k)) screen(k) else LaunchedEffect(k) { nav.home() }
+                    // Restored after the app was ended, and nothing is left of what it was about: back to the page under it.
+                    if (nav.lost(k)) LaunchedEffect(k) { nav.close(k) } else screen(k)
                 }
             }
         }
@@ -334,6 +408,30 @@ private fun Main(app: App) {
     }
 }
 
+/**
+ * A page about something inside a conversation: shown at once when it was opened from there; after the app was ended
+ * the conversation is read again first and the thing looked for in it ([find]). Gone from there, the page goes too.
+ */
+@Composable
+private fun <A : Any> Within(k: String?, live: (Any?) -> A?, find: (io.ocwatch.app.data.Transcript, InTalk) -> A?, show: @Composable (A) -> Unit) {
+    val nav = LocalNav.current
+    val store = LocalApp.current.store
+    val arg = nav.raw(k)
+    val at = arg as? InTalk
+    val t = remember(at) { at?.let { store.transcript(it.session) } }
+    if (t != null) OnDial(t)
+    val found = remember(at) { androidx.compose.runtime.derivedStateOf { if (t != null) find(t, at!!) else null } }.value
+    val it = live(arg) ?: found
+    when {
+        // One place to show it from, however it was come by: what the page itself keeps (where it was scrolled to) is kept by it.
+        it != null -> show(it)
+        t == null -> LaunchedEffect(k) { nav.close(k) }
+        t.error.isNotEmpty() -> Centered(Ic.Warn, "Not here any more", t.error, action = "Back", onAction = { nav.back() })
+        t.loaded && !t.stale -> LaunchedEffect(at) { nav.close(k) }
+        else -> Centered(title = "", busy = true)
+    }
+}
+
 /** route name -> screen taking the argument key. */
 val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "session" to { k -> SessionScreen(LocalNav.current.arg<String>(k) ?: "") },
@@ -349,10 +447,16 @@ val Routes: Map<String, @Composable (String?) -> Unit> = mapOf(
     "directories" to { k -> DirectoriesScreen(LocalNav.current.arg<Any>(k)) },
     "browse" to { k -> BrowseScreen(LocalNav.current.arg<BrowseArgs>(k) ?: BrowseArgs("")) },
     "search" to { _ -> SearchScreen() },
-    "tool" to { k -> LocalNav.current.arg<io.ocwatch.app.data.Part>(k)?.let { ToolScreen(it) } },
-    "thought" to { k -> LocalNav.current.arg<ThoughtArgs>(k)?.let { ThoughtScreen(it) } },
-    "note" to { k -> LocalNav.current.arg<io.ocwatch.app.data.Msg>(k)?.let { NoteScreen(it) } },
-    "message" to { k -> LocalNav.current.arg<MessageArgs>(k)?.let { MessageScreen(it) } },
+    "tool" to { k ->
+        Within(k, { it as? io.ocwatch.app.data.Part }, { t, at ->
+            t.find(at.message)?.parts?.let { all -> all.firstOrNull { it.kind == "tool" && at.part.isNotEmpty() && it.id == at.part } ?: all.getOrNull(at.index)?.takeIf { it.kind == "tool" } }
+        }) { ToolScreen(it) }
+    },
+    "thought" to { k ->
+        Within(k, { it as? ThoughtArgs }, { t, at -> t.find(at.message)?.parts?.getOrNull(at.index)?.takeIf { it.kind == "reasoning" }?.let { ThoughtArgs(t, at.message, at.index, it) } }) { ThoughtScreen(it) }
+    },
+    "note" to { k -> Within(k, { it as? io.ocwatch.app.data.Msg }, { t, at -> t.find(at.message) }) { NoteScreen(it) } },
+    "message" to { k -> Within(k, { it as? MessageArgs }, { t, at -> t.find(at.message)?.let { MessageArgs(at.session, it) } }) { MessageScreen(it) } },
     "image" to { k -> ImageScreen(LocalNav.current.arg<String>(k) ?: "") },
     "media" to { k -> LocalNav.current.arg<MediaArgs>(k)?.let { MediaScreen(it) } },
     "pages" to { k -> LocalNav.current.arg<PagesArgs>(k)?.let { PagesScreen(it) } },

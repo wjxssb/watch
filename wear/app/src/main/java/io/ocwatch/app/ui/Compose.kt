@@ -42,9 +42,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Text
+import io.ocwatch.app.net.arr
+import io.ocwatch.app.net.bool
 import io.ocwatch.app.net.get
 import io.ocwatch.app.net.jsonOf
+import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.text
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /** Draft state shared between the composer and the pickers it opens. */
@@ -222,6 +227,31 @@ object Drafts {
     /** Merges waiting for an editor (a picker) of the older draft to close. */
     private val pending = ArrayList<Pair<ComposeArgs, ComposeArgs>>()
 
+    /** Whether [a] is the unsent message its conversation has now (not one sent, going out or folded into another). */
+    @Synchronized
+    fun holds(a: ComposeArgs): Boolean = map[a.sessionId ?: ""] === a && !a.sent && !a.sending
+
+    /** The conversation whose unsent message [d] is ("" for a new one), or null when it is no longer one. */
+    @Synchronized
+    fun ownerOf(d: Draft): String? = map.entries.firstOrNull { it.value.draft === d }?.key
+
+    /** The unsent message a conversation has, if it has one ([forSession] starts one). */
+    @Synchronized
+    fun known(sid: String?): ComposeArgs? = map[sid ?: ""]?.takeIf { !it.sent && !it.sending }
+
+    /** Every unsent message, oldest first ([take] reads it back). An empty one counts: its page may be open. */
+    @Synchronized
+    fun toJson(): JsonArray = JsonArray(map.values.filter { !it.sent }.map { draftJson(it) })
+
+    /** What an earlier run of the app left ([toJson]); a conversation that has a message here already keeps it. */
+    @Synchronized
+    fun take(j: JsonElement?) {
+        for (o in j.arr.mapNotNull { it.obj }) draftOf(o).let { map.putIfAbsent(it.sessionId ?: "", it) }
+    }
+
+    @Synchronized
+    fun clear() { map.clear(); pending.clear() }
+
     /** Taken out while it is being sent: what is gathered next starts a new message. */
     @Synchronized
     fun detach(a: ComposeArgs) { map.entries.removeAll { it.value === a } }
@@ -255,10 +285,10 @@ object Drafts {
         false
     }
 
-    /** An editor closed: merges that were waiting for it happen now. */
+    /** An editor closed: merges that were waiting for it happen now ([all]: every one, the app is about to end). */
     @Synchronized
-    fun settle() {
-        val ready = pending.filter { it.first.draft.editors <= 0 }
+    fun settle(all: Boolean = false) {
+        val ready = pending.filter { all || it.first.draft.editors <= 0 }
         pending.removeAll(ready)
         ready.forEach { (a, newer) -> merge(a, newer) }
     }
@@ -308,6 +338,36 @@ object Drafts {
     }
 }
 
+internal fun draftJson(a: ComposeArgs): JsonObject = a.draft.let { d ->
+    jsonOf(
+        "session" to a.sessionId, "prompted" to a.prompted, "text" to d.text, "command" to d.command, "shell" to d.shell, "delivery" to d.delivery,
+        "files" to d.files.toList(), "origins" to d.origins.toMap(), "agents" to d.agents.toList(), "skills" to d.skills.map { listOf(it.first, it.second) },
+        "quotes" to d.quotes.map { listOf(it.text, it.source, it.origin) },
+        "directory" to d.directory, "chosen" to d.directoryChosen, "filled" to d.directoryInit,
+        "model" to d.model?.let { listOf(it.first, it.second, it.third) }, "agent" to d.agent,
+    )
+}
+
+internal fun draftOf(o: JsonObject): ComposeArgs = ComposeArgs(o["session"].text.ifEmpty { null }).apply {
+    prompted = o["prompted"].bool
+    val d = draft
+    fun words(e: JsonElement?) = e.arr.map { it.text }
+    d.text = o["text"].text
+    d.command = o["command"].text.ifEmpty { null }
+    d.shell = o["shell"].bool
+    d.delivery = o["delivery"].text.ifEmpty { "steer" }
+    d.files.addAll(words(o["files"]))
+    o["origins"].obj?.forEach { (k, v) -> d.origins[k] = v.text }
+    d.agents.addAll(words(o["agents"]))
+    d.skills.addAll(o["skills"].arr.map { words(it) }.filter { it.size == 2 }.map { it[0] to it[1] })
+    d.quotes.addAll(o["quotes"].arr.map { words(it) }.filter { it.size == 3 }.map { Quote(it[0], it[1], it[2]) })
+    d.directory = o["directory"].text
+    d.directoryChosen = o["chosen"].bool
+    d.directoryInit = o["filled"].bool
+    d.model = words(o["model"]).takeIf { it.size == 3 }?.let { Triple(it[0], it[1], it[2]) }
+    d.agent = o["agent"].text.ifEmpty { null }
+}
+
 /** An absolute PC path with "//", "." and ".." resolved, so one file has one spelling. Others are left as they are. */
 fun normPath(p: String): String {
     if (!p.startsWith("/")) return p
@@ -323,7 +383,7 @@ fun normPath(p: String): String {
 /**
  * Files the watch had the PC save out of a message (their bytes lived only in the conversation): copy -> the
  * original path the message named, when it named one. Lets every way of attaching treat a copy and its original
- * as one file, and keeps a copy's folder (a cache) from becoming a conversation's workspace. In memory, bounded.
+ * as one file, and keeps a copy's folder (a cache) from becoming a conversation's workspace. Bounded.
  */
 object SavedCopies {
     // One saved file can stand for several originals (equal bytes and names saved once): all are kept.
@@ -339,6 +399,8 @@ object SavedCopies {
     @Synchronized fun originsOf(p: String): Set<String> = map[normPath(p)]?.toSet() ?: emptySet()
     /** The original, only when it is unambiguous. */
     @Synchronized fun originOf(p: String): String? = originsOf(p).singleOrNull()
+    @Synchronized internal fun toJson(): JsonObject = JsonObject(map.mapValues { io.ocwatch.app.net.toJson(it.value.toList()) })
+    @Synchronized internal fun take(j: JsonElement?) { j.obj?.forEach { (copy, from) -> map.getOrPut(copy) { LinkedHashSet() }.addAll(from.arr.map { it.text }) } }
 }
 
 /** A collision-resistant key for long text (cache keys, versions): SHA-256, hex. */
@@ -442,6 +504,8 @@ fun ComposeScreen(args: ComposeArgs) {
                 }
                 args.sent = true
                 ok = true
+                // What is on disk from the last time the app was left may still have it as unsent.
+                app.kept.write(whole = false)
                 Haptics.click(ctx)
                 // Having just sent something, the wearer wants to see it and the reply: return to the end.
                 SessionViews.put(ctx, id, SessionViews.get(ctx, id).copy(follow = true))
@@ -449,6 +513,9 @@ fun ComposeScreen(args: ComposeArgs) {
                 if (args.onScreen) {
                     nav.back()
                     if (sid == null) nav.go("session", id)
+                    // Sent and left at once: the pages were already put away as they stood then, so opened again the
+                    // app goes to the conversation this started.
+                    if (!app.visible) app.kept.open = id
                 }
             } finally {
                 args.sending = false
@@ -467,6 +534,8 @@ fun ComposeScreen(args: ComposeArgs) {
                         args.mergedInto = moved
                         if (AskState.target === args) AskState.target = moved
                         Drafts.restore(moved)
+                        // Failed after the app was left: opened again it is at the conversation that has the words now.
+                        if (args.onScreen && !app.visible) app.kept.open = made
                         store.scope.launch { runCatching { store.refreshSessions() } }
                     } else Drafts.restore(args)
                 }

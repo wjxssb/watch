@@ -173,7 +173,7 @@ object AskState {
 }
 
 /** Quotes compare by their words, ignoring spacing and line breaks. */
-fun quoteKey(text: String): String = text.trim().replace(Regex("\\s+"), " ")
+fun quoteKey(text: String): String = text.trim().replace(re("\\s+"), " ")
 
 /**
  * While quotes or images are gathered (and not yet asked), a small capsule at the top: how many, and the way to
@@ -206,7 +206,7 @@ fun QuoteCard(q: Quote, modifier: Modifier = Modifier, onRemove: (() -> Unit)? =
         Icon(Ic.Reply, null, Modifier.size(11.dp), tint = T.c.muted)
         Spacer(Modifier.width(5.dp))
         Text(
-            q.text.replace(Regex("\\s+"), " "), style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            q.text.replace(re("\\s+"), " "), style = T.t.tiny, color = T.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
         if (onRemove != null) Box(Modifier.size(22.dp).clip(CircleShape).clickable(onClick = onRemove), contentAlignment = Alignment.Center) {

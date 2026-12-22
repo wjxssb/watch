@@ -326,7 +326,7 @@ fun QueueScreen(sessionId: String) {
             val id = it0["id"].text
             val shell = isShellResult(it0)
             // A command's output reads as what it is, not as the long wrapper text OpenCode gives the model.
-            val text = if (shell) "$ " + Regex("command=\"([^\"]*)\"").find(it0.path("payload", "text").text)?.groupValues?.get(1).orEmpty()
+            val text = if (shell) "$ " + re("command=\"([^\"]*)\"").find(it0.path("payload", "text").text)?.groupValues?.get(1).orEmpty()
             else it0.path("payload", "text").text.ifEmpty { it0["type"].text }
             item(key = "q$id") {
                 Item(text.take(140), sub = if (shell) "Command output · goes to the AI with your next message" else if (it0["delivery"].text == "queue") "Queue" else "Put in now",

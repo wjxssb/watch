@@ -1,12 +1,6 @@
 package io.ocwatch.app.ui
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -34,7 +28,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
 import io.ocwatch.app.data.Part
@@ -58,7 +51,7 @@ private fun headingOf(line: String): String? =
 
 /** Plain words for one line on the dial: no Markdown marks, no runs of spaces. */
 private fun clean(s: String): String =
-    s.replace(Regex("""[*_`#>]+"""), "").replace(Regex("""\s+"""), " ").trim()
+    s.replace(re("""[*_`#>]+"""), "").replace(re("""\s+"""), " ").trim()
 
 /** The sentences of the text; with [complete], only finished ones (the half-written last one is left out). */
 internal fun sentences(text: String, complete: Boolean): List<String> {
@@ -122,9 +115,8 @@ private fun thoughtMs(part: Part): Long {
 @Composable
 private fun ThoughtMark(live: Boolean, size: Int = 14) {
     if (live) {
-        val t = rememberInfiniteTransition(label = "thinking")
-        val a by t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "breath")
-        Icon(Ic.Thought, null, Modifier.size(size.dp).graphicsLayer { alpha = a }, tint = T.c.purple)
+        val breath = rememberBreath(900, 0.35f, 1f)
+        Icon(Ic.Thought, null, Modifier.size(size.dp).graphicsLayer { alpha = breath() }, tint = T.c.purple)
     } else Icon(Ic.Thought, null, Modifier.size(size.dp), tint = T.c.purple.copy(alpha = 0.7f))
 }
 
@@ -177,7 +169,7 @@ fun ThoughtScreen(args: ThoughtArgs) {
     }
     val blocks = remember(text) { markdownBlocks(text.trim()) }
     val ms = thoughtMs(part)
-    val state = rememberTransformingLazyColumnState()
+    val state = rememberListPlace()
     // Links in the thought are read from the conversation's own folder, as in the conversation.
     val base = LocalApp.current.store.session(args.t.sessionId)?.directory?.ifEmpty { null }
     // A live thought opens at its newest words and follows them while the wearer stays at the end; any move

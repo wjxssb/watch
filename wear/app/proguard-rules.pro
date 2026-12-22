@@ -7,8 +7,7 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
-# Game streaming (moonlight-android, GPL-3.0): the native core calls into these by name, and BouncyCastle
-# providers are looked up by reflection.
+# Game streaming (moonlight-android, GPL-3.0): the native core calls into these by name.
 
 # Moonlight common
 -keep class com.limelight.nvstream.jni.* {*;}
@@ -19,18 +18,8 @@
 -dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement
 -dontwarn okio.**
 
-# BouncyCastle: its provider names its classes by string (asymmetric.x509.CertificateFactory and the like), so the
-# whole library stays — a sub-package left out broke reading Sunshine's certificate in the release build (11-29).
--keep class org.bouncycastle.** {*;}
 # Moonlight (moonlight-android) reached from the native core and by reflection: all of it.
 -keep class com.limelight.** {*;}
--keep class org.bouncycastle.jcajce.provider.asymmetric.* {*;}
--keep class org.bouncycastle.jcajce.provider.asymmetric.util.* {*;}
--keep class org.bouncycastle.jcajce.provider.asymmetric.rsa.* {*;}
--keep class org.bouncycastle.jcajce.provider.digest.** {*;}
--keep class org.bouncycastle.jcajce.provider.symmetric.** {*;}
--keep class org.bouncycastle.jcajce.spec.* {*;}
--keep class org.bouncycastle.jce.** {*;}
 -dontwarn javax.naming.**
 
 # jMDNS

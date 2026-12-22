@@ -39,7 +39,8 @@ class TextEntryActivity : Activity() {
         // Raw: the text exactly as it is (a clipboard entry: its spaces, line breaks and letters stay as they are).
         raw = intent.getBooleanExtra(EXTRA_RAW, false)
         field = EditText(this).apply {
-            setText(intent.getStringExtra(EXTRA_INITIAL) ?: "")
+            // Back after the app had been ended with the keyboard open: what had been typed by then.
+            setText(savedInstanceState?.getString(TYPED) ?: intent.getStringExtra(EXTRA_INITIAL) ?: "")
             setSelection(text.length)
             // What to write, where a caller needs to say it, is the empty line's own hint, so it costs no room of
             // its own — and a caller that needs to say nothing (the message box) leaves the line bare.
@@ -145,6 +146,26 @@ class TextEntryActivity : Activity() {
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { onBack() }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(TYPED, field.text.toString())
+    }
+
+    /**
+     * Left in the middle of writing (Home, another app). Opened again by its icon the app comes back without this page
+     * (its main one is brought to the front, and what stood on it goes), so a message being written has the words from
+     * here on, the one the keyboard still held included. A box that starts something is not started by being left.
+     */
+    override fun onStop() {
+        if (!done) { waitingForWord = true; handOver() }
+        super.onStop()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!closeHeard) waitingForWord = false
     }
 
     private var imeSeenAt = 0L
@@ -286,6 +307,7 @@ class TextEntryActivity : Activity() {
     }
 
     companion object {
+        private const val TYPED = "typed"
         const val EXTRA_LABEL = "label"
         const val EXTRA_INITIAL = "initial"
         const val EXTRA_ACCENT = "accent"

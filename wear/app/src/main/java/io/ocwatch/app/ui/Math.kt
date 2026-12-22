@@ -20,13 +20,13 @@ object TexMath {
     private const val SCRIPT_CHARS = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂᵝᵞᵟᶿᶥᵠᵡ₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓᵦᵧᵨᵩᵪ′"
 
     private fun tidy(s: String): String = s
-        .replace(Regex("[ \\t]+"), " ")
-        .replace(Regex("(?<=[^,;:\\s]) +(?=[$SCRIPT_CHARS^_])"), "") // "sin ²θ" → "sin²θ", "lim _(x→0)" → "lim_(x→0)"
-        .replace(Regex("(?<=[A-Za-z]) +\\("), "(") // "softmax (z)" → "softmax(z)"
-        .replace(Regex("\\[ +"), "[").replace(Regex(" +\\]"), "]")
-        .replace(Regex(" *\\n *"), "\n")
-        .replace(Regex("\\n{3,}"), "\n\n")
-        .replace(Regex("\\( +"), "(").replace(Regex(" +\\)"), ")")
+        .replace(re("[ \\t]+"), " ")
+        .replace(re("(?<=[^,;:\\s]) +(?=[$SCRIPT_CHARS^_])"), "") // "sin ²θ" → "sin²θ", "lim _(x→0)" → "lim_(x→0)"
+        .replace(re("(?<=[A-Za-z]) +\\("), "(") // "softmax (z)" → "softmax(z)"
+        .replace(re("\\[ +"), "[").replace(re(" +\\]"), "]")
+        .replace(re(" *\\n *"), "\n")
+        .replace(re("\\n{3,}"), "\n\n")
+        .replace(re("\\( +"), "(").replace(re(" +\\)"), ")")
         .trim()
 
     // ------------------------------------------------------------------ symbols
@@ -182,10 +182,10 @@ object TexMath {
         val s = t.trim()
         if (s.codePointCount(0, s.length) <= 1) return s
         if (s.startsWith("(") && s.endsWith(")") && balancedOuter(s)) return s
-        val compact = if (Regex("[A-Za-z]{2,}").containsMatchIn(s)) s else s.replace(" ", "")
+        val compact = if (re("[A-Za-z]{2,}").containsMatchIn(s)) s else s.replace(" ", "")
         if (!oneTerm(compact)) return "($s)"
         // Below a fraction bar a product with brackets in it ("k!(n−k)!") needs its own; one call ("P(B)") does not.
-        if (denominator && compact.contains('(') && !Regex("^[\\p{L}][\\p{L}\\p{N}]*\\([^()]*\\)$").matches(compact)) return "($compact)"
+        if (denominator && compact.contains('(') && !re("^[\\p{L}][\\p{L}\\p{N}]*\\([^()]*\\)$").matches(compact)) return "($compact)"
         return compact
     }
 
@@ -293,7 +293,7 @@ object TexMath {
 
         /** A relation or binary operator command comes next (\\cdot, \\leq…): no need to bracket before it. */
         fun isOperatorAhead(k: Int): Boolean {
-            val m = Regex("^\\\\([A-Za-z]+)").find(s.substring(k)) ?: return false
+            val m = re("^\\\\([A-Za-z]+)").find(s.substring(k)) ?: return false
             val sym = SYMBOLS[m.groupValues[1]] ?: return false
             return sym.isEmpty() || sym.all { it in INFIX || it in "≡≅≃∼∝⟹⟺⇔→←↔⇌·∘×÷±∓" } || m.groupValues[1] in setOf("quad", "qquad")
         }
@@ -533,7 +533,7 @@ object TexMath {
                 else -> { out.append(c); i++; lastWasElement = c == ')' }
             }
         }
-        return out.toString().replace(Regex(" +"), " ").trim()
+        return out.toString().replace(re(" +"), " ").trim()
     }
 }
 

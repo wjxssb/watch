@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.isAltPressed
@@ -84,6 +85,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
 import io.ocwatch.app.App
+import io.ocwatch.app.Held
 import io.ocwatch.app.net.ApiException
 import io.ocwatch.app.net.arr
 import io.ocwatch.app.net.bool
@@ -157,7 +159,7 @@ val LocalOpenCopyOf = androidx.compose.runtime.staticCompositionLocalOf<String?>
 /** The file a link names, by the same rules as quoting it ([pcPath]): suffixes off before decoding a file URL. */
 private fun cleanPath(target: String): String {
     return if (target.trim().startsWith("file://")) pcPath(target, null, null) ?: target
-    else target.trim().replace(Regex("#[^/#]*$"), "").replace(Regex(":\\d+(:\\d+)?$"), "")
+    else target.trim().replace(re("#[^/#]*$"), "").replace(re(":\\d+(:\\d+)?$"), "")
 }
 
 /** Finds the file a link means, asks the workbench what it is, and shows it the right way. */
@@ -328,7 +330,7 @@ fun DocScreen(d: JsonObject) {
         return (sz["width"].double / sz["height"].double.coerceAtLeast(1.0)).toFloat().takeIf { it > 0.05f } ?: 0.75f
     }
     val slides = ratioOf(0) > 1.15f
-    val state = androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState()
+    val state = rememberListPlace()
     val jump = rememberTextInput { text -> text.filter { it.isDigit() }.toIntOrNull()?.let { n -> scope.launch { state.scrollToItem((n.coerceIn(1, pages)) + 1) } } }
     val find = rememberTextInput { q -> nav.go("docFind", DocFind(path, digest, q)) }
     ListScreen(state = state, snap = slides) { ctx ->
@@ -359,7 +361,7 @@ fun DocScreen(d: JsonObject) {
 class DocFind(val path: String, val digest: String, val query: String)
 
 /** A file's name as the wearer knows it (attachments saved from messages carry a digest prefix on the PC). */
-fun displayName(path: String): String = path.substringAfterLast('/').replace(Regex("^[0-9a-f]{24}-"), "")
+fun displayName(path: String): String = path.substringAfterLast('/').replace(re("^[0-9a-f]{24}-"), "")
 
 /** A file's name as the wearer knows it: a copy saved from a message shows its original name, not the store's prefix. */
 fun shownName(d: JsonObject): String {
@@ -748,9 +750,11 @@ fun WorkbenchScreen(sessionId: String?) {
     val openPtys = ptys?.filter { it["id"].text !in ptyClosing }
         ?.sortedWith(compareBy({ it["status"].text != "running" }, { !it["busy"].bool }, { it["idleSeconds"].long }))
     // What is open on the PC arrives a moment after the screen does, and a list that grows under the first row
-    // carries it off the top of the dial. Once both lists are in, the screen starts where it should: at the top.
-    val listState = androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState()
-    var placed by remember { mutableStateOf(false) }
+    // carries it off the top of the dial. Once both lists are in, the screen starts where it should: at the top, unless
+    // the wearer has moved it by then.
+    val listState = rememberListPlace()
+    var placed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(listState) { androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }.first { it }; placed = true }
     LaunchedEffect(cards != null, ptys != null) {
         if (!placed && cards != null && ptys != null) {
             placed = true
@@ -1307,12 +1311,16 @@ fun WebScreen(url: String, navKey: String? = null) {
     val nav = LocalNav.current
     // The page belongs to this screen's place in the navigation: kept while that place exists (another screen opened
     // on top, such as marking or reading mode, comes back to the same window).
+    // Its window on the PC outlives the app itself, which may be ended while away (App.leave): shown again, not opened twice.
+    var window by rememberSaveable(url) { mutableStateOf("") }
     val page = remember(url, navKey) {
-        if (navKey == null) OpenedPage()
+        fun opened() = OpenedPage().also { if (window.isNotEmpty()) it.id = window }
+        if (navKey == null) opened()
         // Leaving keeps the page (it stays in 工作台, where swiping it closes it): leaving never ends what was opened
         // (2026-11-29, the user).
-        else nav.hold(navKey, { OpenedPage() }) { p -> p.left = true }
+        else nav.hold(navKey, ::opened) { p -> p.left = true }
     }
+    LaunchedEffect(page.id) { window = page.id ?: "" }
     // Observed, so a screen that came back while the window was still opening shows it (or why it failed) at once.
     val cardId = page.id ?: ""
     val error = page.error
@@ -1325,7 +1333,7 @@ fun WebScreen(url: String, navKey: String? = null) {
             // wide sites cut themselves off and scroll sideways). The watch shows the window whole and the wearer
             // zooms into the part to read or work on. The answer is awaited even if the wearer leaves meanwhile, so
             // a window opened on the PC is always known, and closed.
-            val id = withContext(NonCancellable) {
+            val id = withContext(NonCancellable) { Held.during {
                 val opened = app.api.feed(jsonOf("op" to "open_web", "url" to url, "width" to WEB_WIDTH, "height" to WEB_HEIGHT)).first.path("card", "id").text
                 // The page is set to 80 % before it is shown (no flash at 100 %); its id is kept the moment it is
                 // known (in [pending]) so leaving meanwhile still closes it.
@@ -1333,7 +1341,7 @@ fun WebScreen(url: String, navKey: String? = null) {
                 if (opened.isNotEmpty() && !page.left) runCatching { app.api.feed(jsonOf("op" to "zoom", "card" to opened, "to" to WEB_PAGE_ZOOM)) }
                 page.id = opened.ifEmpty { null }
                 opened
-            }
+            } }
             if (id.isNotEmpty() && page.left) return@LaunchedEffect       // opened after leaving: kept, in 工作台
             if (id.isEmpty()) { page.opening = false; page.error = "No window opened" }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1449,13 +1457,13 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
     /** A paired mouse's place on the dial and whether a button is held (read only where the ring is drawn). */
     val mouseAt = remember(cardId) { mutableStateOf<Offset?>(null) }
     val mouseDown = remember(cardId) { mutableStateOf(false) }
-    var zoom by remember(cardId) { mutableFloatStateOf(1f) }
-    var pan by remember(cardId) { mutableStateOf(Offset.Zero) }
+    var zoom by rememberSaveable(cardId) { mutableFloatStateOf(1f) }
+    var pan by rememberSaveable(cardId, stateSaver = PointSaver) { mutableStateOf(Offset.Zero) }
     // Where on the window the wearer is looking, for marking: the mark screen opens zoomed in on the same spot.
     val look = remember(cardId) { PictureLook() }
     var menu by remember { mutableStateOf(false) }
     /** The key pad (copy, paste, Enter, arrows...) over the window. */
-    var keys by remember { mutableStateOf(false) }
+    var keys by rememberSaveable { mutableStateOf(false) }
     var program by remember(cardId) { mutableStateOf("") }
     // The click waiting to be told from a double-tap, and the tap it may pair with: kept for the whole screen, so
     // neither a restart of the touch handler nor a visit to the menu loses track of them.
@@ -1578,7 +1586,11 @@ fun CardScreen(cardId: String, closeOnLeave: Boolean = false) {
             store.scope.launch {
                 var next: JsonObject? = null
                 while (true) {
+                    // Held while there is anything in the line: the app does not end itself before it is out (App.leave).
+                    next = next ?: ch.tryReceive().getOrNull()
+                    if (next == null) Held.off(ch)
                     var body = next ?: ch.receiveCatching().getOrNull() ?: break
+                    Held.on(ch)
                     next = null
                     // A held mouse moving: of the moves waiting in a row only the newest goes (the PC follows the hand,
                     // never a backlog of where it was); whatever else comes next keeps its place.
@@ -2372,7 +2384,7 @@ object KeyQueue {
         val kept = ArrayList<Op>()
         while (true) {
             val o = ops.tryReceive().getOrNull() ?: break
-            if (keepPastes && o.paste) kept += o else runCatching { o.dropped() }
+            if (keepPastes && o.paste) kept += o else { Held.off(o); runCatching { o.dropped() } }
         }
         kept.forEach { ops.trySend(it) }
     }
@@ -2381,10 +2393,11 @@ object KeyQueue {
         synchronized(this) {
             if (!running) {
                 running = true
-                scope.launch { for (o in ops) runCatching { o.run() } }
+                scope.launch { for (o in ops) { runCatching { o.run() }; Held.off(o) } }
             }
         }
-        ops.trySend(Op(op, dropped, paste))
+        // The app does not end itself while keys are on their way (App.leave).
+        ops.trySend(Op(op, dropped, paste).also { Held.on(it) })
     }
 }
 
@@ -2488,7 +2501,7 @@ internal fun KeyPad(cardId: String, program: String, title: String, window: Long
     LaunchedEffect(note) { if (note.isNotEmpty()) { delay(2200); note = "" } }
     val ctx = LocalContext.current
     remember { WindowClipboard.load(ctx); 0 }
-    var page by remember { mutableStateOf("keys") }
+    var page by rememberSaveable { mutableStateOf("keys") }
     BackHandler(enabled = page == "clips") { page = "keys" }
     // This opening of the pad, for the window behind the card now: a confirmation belongs to it alone, and is void once the
     // pad closes or another window takes the card's place (a paste still queued then neither sets nor uses one).
@@ -2775,12 +2788,12 @@ private fun KeyCapBase(label: String?, accent: Boolean, enabled: Boolean, onClic
 @Composable
 private fun ClipboardPage(onPaste: (WindowClipboard.Entry) -> Unit, onBack: () -> Unit) {
     val ctx = LocalContext.current
-    var editing by remember { mutableStateOf<WindowClipboard.Entry?>(null) }
+    /** The one being changed, by when it was copied. */
+    var editing by rememberSaveable { androidx.compose.runtime.mutableLongStateOf(0L) }
     var note by remember { mutableStateOf("") }
     LaunchedEffect(note) { if (note.isNotEmpty()) { delay(2600); note = "" } }
     val edit = rememberTextInput(raw = true) { new ->
-        editing?.let { if (!WindowClipboard.edit(it, new)) note = "Too long: 100000 characters at most, nothing saved" }
-        editing = null
+        WindowClipboard.history.firstOrNull { it.at == editing }?.let { if (!WindowClipboard.edit(it, new)) note = "Too long: 100000 characters at most, nothing saved" }
     }
     var confirm by remember { mutableStateOf(false) }
     LaunchedEffect(confirm) { if (confirm) { delay(2500); confirm = false } }
@@ -2790,7 +2803,7 @@ private fun ClipboardPage(onPaste: (WindowClipboard.Entry) -> Unit, onBack: () -
         items(items.size, key = { "c" + items[it].at + "-" + items[it].text.hashCode() }) { i ->
             val e = items[i]
             SwipeRow("Delete", Ic.Trash, onAction = { WindowClipboard.forget(e) }, modifier = morph(lc.spec)) {
-                ClipRow(e, current = e.text == WindowClipboard.text, onTap = { Haptics.click(ctx); onPaste(e) }, onEdit = { editing = e; edit("Change the clip", e.text) })
+                ClipRow(e, current = e.text == WindowClipboard.text, onTap = { Haptics.click(ctx); onPaste(e) }, onEdit = { editing = e.at; edit("Change the clip", e.text) })
             }
         }
         if (items.isNotEmpty()) item {

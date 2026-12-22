@@ -82,12 +82,16 @@ type node struct {
 	state     State
 	lastJSON  string
 	target    string
-	proxyLn   net.Listener
+	proxyEnd  func() // ends the proxy and every connection through it
 	proxyPort int
 	wantLogin bool
 }
 
 var n = &node{state: State{Phase: "stopped", Peers: []Peer{}}}
+
+// controlURL is empty (Tailscale's own) in every build that ships. A test build names a test control server here with
+// -ldflags "-X opencode.watch/tsnode.controlURL=http://…", so the whole Tailscale path can be tried without an account.
+var controlURL string
 
 func (x *node) publish() {
 	x.mu.Lock()
@@ -210,8 +214,9 @@ func Start(dir string, hostname string, model string, osVersion string, host Hos
 	}
 
 	srv := &tsnet.Server{
-		Dir:      dir,
-		Hostname: hostname,
+		Dir:        dir,
+		Hostname:   hostname,
+		ControlURL: controlURL,
 		UserLogf: func(format string, args ...any) {
 			n.mu.Lock()
 			h := n.host
@@ -221,6 +226,10 @@ func Start(dir string, hostname string, model string, osVersion string, host Hos
 			}
 		},
 		Logf: func(string, ...any) {},
+		// The same port every time. The app's process ends when it is left and is often there again a moment later, and
+		// for 6.5 s the PC goes on answering where it heard the last one: at another port the answer to the first
+		// handshake is lost, and the second try is 5 s away. (If the port is taken, Tailscale uses any other.)
+		Port: 41641,
 	}
 	n.set(func(s *State) { *s = State{Phase: "starting", Peers: []Peer{}} })
 	if err := srv.Start(); err != nil {
@@ -288,6 +297,15 @@ func (x *node) watchOnce(ctx context.Context, lc *local.Client) {
 				u := *msg.BrowseToURL
 				x.set(func(s *State) { s.AuthURL = u; s.Phase = "needs_login" })
 			}
+			// The map may be last time's at first (mapKeeper): what is said of the other machines follows the new one.
+			if msg.SelfChange != nil && msg.State == nil {
+				x.mu.Lock()
+				running := x.state.Phase == "running"
+				x.mu.Unlock()
+				if running {
+					x.refresh(ctx, lc)
+				}
+			}
 			if msg.State != nil {
 				switch *msg.State {
 				case ipn.NeedsLogin:
@@ -353,6 +371,9 @@ func (x *node) refresh(ctx context.Context, lc *local.Client) {
 	st, err := lc.Status(c)
 	if err != nil || st == nil {
 		return
+	}
+	if k := keeper.Load(); k != nil && st.Self != nil {
+		k.check(st.Self.Relay)
 	}
 	peers := []Peer{}
 	for _, p := range st.Peer {
@@ -443,11 +464,18 @@ func (x *node) startProxy() error {
 		}
 		rp.ServeHTTP(w, r)
 	})
+	// Close knows nothing of a connection that has become a WebSocket (a terminal): that one ends with this.
+	ctx, over := context.WithCancel(context.Background())
+	web := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 15 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
 	x.mu.Lock()
-	x.proxyLn = ln
+	x.proxyEnd = func() { over(); web.Close(); transport.CloseIdleConnections() }
 	x.proxyPort = ln.Addr().(*net.TCPAddr).Port
 	x.mu.Unlock()
-	go (&http.Server{Handler: handler, ReadHeaderTimeout: 15 * time.Second}).Serve(ln)
+	go web.Serve(ln)
 	return nil
 }
 
@@ -546,15 +574,22 @@ func Stop() {
 	// The game relay goes with the node, and none starts again until the node is back (nodeUp).
 	nodeUp(false)
 	n.mu.Lock()
-	srv, cancel, ln := n.srv, n.cancel, n.proxyLn
-	n.srv, n.lc, n.cancel, n.proxyLn, n.proxyPort = nil, nil, nil, nil, 0
+	srv, cancel, end := n.srv, n.cancel, n.proxyEnd
+	n.srv, n.lc, n.cancel, n.proxyEnd, n.proxyPort = nil, nil, nil, nil, 0
 	n.mu.Unlock()
 	// The loops hold their own client; cancelling first means none of them acts on the node while it closes.
 	if cancel != nil {
 		cancel()
 	}
-	if ln != nil {
-		ln.Close()
+	if end != nil {
+		// Every connection is ended first, and both sides are given the time to say so. With the node gone in the middle
+		// of it the PC is left without an answer, and calls every 5 s for a watch that is not there; when such a call
+		// crosses the watch's own at the next start, neither counts, and the next try is 5 s away.
+		end()
+		time.Sleep(700 * time.Millisecond)
+	}
+	if k := keeper.Load(); k != nil {
+		k.write()
 	}
 	if srv != nil {
 		srv.Close()

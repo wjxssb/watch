@@ -107,7 +107,7 @@ fun parseMermaid(src: String): Flowchart? {
         when (word) {
             "subgraph" -> {
                 val t = st.substringAfter(' ', "").trim()
-                val title = Regex("\\[(.*)]\\s*$").find(t)?.groupValues?.get(1) ?: t
+                val title = re("\\[(.*)]\\s*$").find(t)?.groupValues?.get(1) ?: t
                 val g = FlowGroup(cleanLabel(title))
                 groups.add(g); open.add(g); continue
             }
@@ -231,9 +231,9 @@ private fun cleanLabel(raw: String): String {
     if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s = s.substring(1, s.length - 1)
     if (s.length >= 2 && s.startsWith('`') && s.endsWith('`')) s = s.substring(1, s.length - 1)
     s = s.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n").replace("\\n", "\n")
-        .replace(Regex("<[^>]+>"), "")
+        .replace(re("<[^>]+>"), "")
         .replace("&quot;", "\"").replace("#quot;", "\"").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-        .replace("&nbsp;", " ").replace(Regex("#(\\d+);")) { it.groupValues[1].toIntOrNull()?.let { c -> String(Character.toChars(c)) } ?: it.value }
+        .replace("&nbsp;", " ").replace(re("#(\\d+);")) { it.groupValues[1].toIntOrNull()?.let { c -> String(Character.toChars(c)) } ?: it.value }
         .replace("**", "").replace("__", "")
     return s.lines().joinToString("\n") { it.trim() }.trim()
 }

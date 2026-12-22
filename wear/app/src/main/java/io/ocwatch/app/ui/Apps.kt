@@ -512,7 +512,7 @@ fun AppsEditScreen(sessionId: String) {
     val app = LocalApp.current
     val ctx = LocalContext.current
     val pins = remember { AppPins(ctx) }
-    var filter by remember { mutableStateOf("") }
+    var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val search = rememberTextInput { filter = it }      // opened with the words already searched for (below)
     var quality by remember { mutableStateOf(GameQuality.saved(ctx).ordinal) }
     Loaded("appsEdit", "Pick an app", load = { desktopApps(app) }) { all, _ ->
