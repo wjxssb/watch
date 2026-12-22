@@ -66,6 +66,8 @@ object Ic {
     val Folder = line("folder", "M4.5,6 H9.5 L11.5,8.5 H19.5 a1.2,1.2 0 0,1 1.2,1.2 V17.5 a1.2,1.2 0 0,1 -1.2,1.2 H4.5 A1.2,1.2 0 0,1 3.3,17.5 V7.2 A1.2,1.2 0 0,1 4.5,6z")
     val Clock = line("clock", "M12,4 a8,8 0 1,0 0.01,0", "M12,8 V12.3 L15,14")
     val Bolt = line("bolt", "M13,3.5 L6,13.5 H11.5 L10.5,20.5 L18,10.5 H12.5z")
+    /** Not let through: a circle with a stroke across it (the shield's tick reads as approved). */
+    val Block = line("block", "M12,4 a8,8 0 1,0 0.01,0z", "M6.4,6.4 L17.6,17.6")
     val Shield = line("shield", "M12,3.5 L19,6 V11.5 c0,4.5 -3,7.6 -7,9 c-4,-1.4 -7,-4.5 -7,-9 V6z", "M9,12 L11.3,14.3 L15.3,9.8")
     val Form = line("form", "M6,6.5 H18", "M6,12 H18", "M6,17.5 H13", fills = listOf(dot(17f, 17.5f, 1.4f)))
     val Trash = line("trash", "M5,7 H19", "M9.5,7 V4.8 H14.5 V7", "M7,7 L7.8,19 a1.2,1.2 0 0,0 1.2,1.1 H15 a1.2,1.2 0 0,0 1.2,-1.1 L17,7", "M10.3,10.5 V16.5", "M13.7,10.5 V16.5")

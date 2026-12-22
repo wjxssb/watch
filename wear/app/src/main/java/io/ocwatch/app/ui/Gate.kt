@@ -3,8 +3,6 @@ package io.ocwatch.app.ui
 import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -29,8 +27,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
 import com.google.zxing.BarcodeFormat
@@ -46,30 +47,141 @@ import io.ocwatch.app.net.text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** What the PC says to this watch: asked over and over until it lets it in. */
+private class LetIn {
+    /** This PC lets this watch in. */
+    var paired by mutableStateOf(false)
+    /** The number the PC is showing for this watch, while the PC's owner is asked. */
+    var code by mutableStateOf("")
+    var rejected by mutableStateOf(false)
+    /** What stood in the way the last time, in the store's words; empty when nothing did. */
+    var trouble by mutableStateOf("")
+    /** Counts the wearer's own "try again". */
+    var asked by mutableStateOf(0)
+}
+
 /**
- * Everything between launching the app and having a paired, reachable PC:
- * Tailscale login, choosing the machine, one-time pairing.
+ * Everything between launching the app and having a paired, reachable PC. Joining the network and reaching the PC are one
+ * wordless screen (Launch.kt); the pages here are the ones with something for the wearer to do: sign in, pick the PC,
+ * compare a number.
  */
 @Composable
 fun Gate(app: App, content: @Composable () -> Unit) {
     val node by app.link.node.collectAsState()
     val ui = app.ui
-    var paired by remember(ui.targetHost, ui.mode) { mutableStateOf(false) }
+    val place = ui.targetHost to ui.mode
+    val pairing = remember(place) { LetIn() }
     var options by remember { mutableStateOf(false) }
 
     LaunchedEffect(app.store.unpaired) {
         if (app.store.unpaired) {
-            paired = false
+            pairing.paired = false
+            pairing.asked++
             app.store.unpaired = false
         }
     }
+    val facts = LaunchFacts(ui.mode == "tailscale", node.phase, pairing.paired)
+    val hasPc = ui.targetHost.isNotEmpty()
+    if (hasPc && facts.nodeUp && !pairing.paired) AskToEnter(app, pairing)
 
-    when {
-        options -> ConnectionOptions(app) { options = false }
-        ui.mode == "tailscale" && node.phase != "running" -> TailscaleScreen(app, node) { options = true }
-        ui.targetHost.isEmpty() -> if (ui.mode == "tailscale") HostPicker(app, node) { options = true } else DirectHost(app) { options = true }
-        !paired -> PairScreen(app, onPaired = { paired = true }, onOptions = { options = true })
-        else -> content()
+    // The wait is counted for each part on its own, and again after the wearer asks to try again.
+    // Each part's own from its first frame: a watch that comes back must not flash the trouble of a wait long over.
+    var late by remember(place, facts.nodeUp, pairing.asked) { mutableStateOf(false) }
+    LaunchedEffect(place, facts.nodeUp, pairing.asked) {
+        delay(if (facts.nodeUp) LINK_PATIENCE_MS else JOIN_PATIENCE_MS)
+        late = true
+    }
+    val onOptions = { options = true }
+    // The pages with something for the wearer to do stand on the way in like the wordless one: the conversation under
+    // them, if there is one, stays as it is.
+    val page: (@Composable () -> Unit)? = when {
+        options -> ({
+            androidx.activity.compose.BackHandler { options = false }
+            ConnectionOptions(app) { options = false }
+        })
+        facts.tailscale && node.phase == "needs_login" && node.authUrl.isNotEmpty() -> ({ SignIn(node.authUrl, onOptions) })
+        facts.tailscale && node.phase == "needs_approval" -> ({
+            LaunchScreen(LaunchStage.Joining, "Approve this watch", "in the Tailscale admin console", onOptions = onOptions, mark = Ic.Shield, words = true)
+        })
+        facts.nodeUp && !hasPc -> if (facts.tailscale) ({ HostPicker(app, node, onOptions) }) else ({ DirectHost(app, onOptions) })
+        !pairing.paired && pairing.rejected -> ({
+            LaunchScreen(
+                LaunchStage.Problem, ui.targetName, "refused this watch", onOptions = onOptions, mark = Ic.Close,
+                actions = listOf(
+                    LaunchAction(Ic.Refresh, "Ask again") { pairing.rejected = false; pairing.asked++ },
+                    LaunchAction(Ic.Computer, "Another PC") { app.forgetTarget() },
+                ),
+            )
+        })
+        !pairing.paired && facts.nodeUp && pairing.code.isNotEmpty() -> ({ CompareCode(app, pairing.code, onOptions) })
+        else -> null
+    }
+    LaunchOver(if (page != null) LaunchStage.Joining else stageOf(facts, late), key = place, content = content) { stage ->
+        if (page != null) page() else {
+            // While joining nothing is known about the PC, so the network is what is not answering.
+            val network = facts.tailscale && !facts.nodeUp
+            LaunchScreen(
+                stage,
+                title = if (network || !hasPc) "Tailscale" else ui.targetName,
+                note = when {
+                    stage != LaunchStage.Problem -> "Connecting"
+                    network && node.phase == "error" -> "did not start"
+                    network -> "is not answering"
+                    pairing.trouble.contains("OpenCode") -> "is on, OpenCode is not"
+                    else -> "is not answering"
+                },
+                actions = listOf(LaunchAction(Ic.Refresh, "Try again") { app.link.retry(); pairing.asked++ }),
+                onOptions = onOptions,
+            )
+        }
+    }
+}
+
+/** Asks the PC to let this watch in until it does or refuses. The PC shows a number to compare the first time. */
+@Composable
+private fun AskToEnter(app: App, p: LetIn) {
+    val ctx = LocalContext.current
+    LaunchedEffect(p, p.asked) {
+        var again = p.asked > 0
+        var failures = 0
+        while (true) {
+            if (app.link.baseUrl() == null) {
+                delay(300)
+                continue
+            }
+            try {
+                val r = app.api.post(
+                    "/watch/pair",
+                    jsonOf("deviceId" to app.prefs.deviceId, "secretHash" to app.prefs.secretHash, "name" to "Galaxy Watch", "model" to Build.MODEL, "retry" to if (again) true else null),
+                )
+                again = false
+                failures = 0
+                p.trouble = ""
+                when (r["state"].text) {
+                    "approved" -> {
+                        // Let in by hand just now: said clearly. Otherwise the way in has its own light tick.
+                        if (p.code.isNotEmpty()) Haptics.done(ctx)
+                        p.code = ""
+                        p.paired = true
+                        return@LaunchedEffect
+                    }
+                    "rejected" -> {
+                        Haptics.fail(ctx)
+                        p.code = ""
+                        p.rejected = true
+                        return@LaunchedEffect
+                    }
+                    else -> p.code = if (r["expiresIn"].long > 0) r["code"].text else ""
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                p.trouble = app.store.describe(e)
+                failures++
+            }
+            // A PC that stays away is asked less often: this can go on for as long as the dial is lit.
+            delay(if (failures > 6) 4000 else 1500)
+        }
     }
 }
 
@@ -89,40 +201,34 @@ private fun QrCode(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** The one page of the way in that has to be read with another device: the code to sign in with. */
 @Composable
-private fun TailscaleScreen(app: App, node: NodeState, onOptions: () -> Unit) {
+private fun SignIn(url: String, onOptions: () -> Unit) {
+    NoClock()
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
-        when {
-            node.phase == "needs_login" && node.authUrl.isNotEmpty() -> {
-                Bezel(busy = true, track = false)
-                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Spacer(Modifier.height(10.dp))
-                    Text("Scan with a phone to sign in to Tailscale", style = T.t.tiny, color = T.c.muted)
-                    Spacer(Modifier.height(4.dp))
-                    QrCode(node.authUrl, Modifier.size(118.dp))
-                    Spacer(Modifier.height(3.dp))
-                    Text("Other ways", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { onOptions() }.padding(horizontal = 14.dp, vertical = 3.dp))
-                }
-            }
-            node.phase == "needs_approval" -> Centered(Ic.Shield, "Waiting for approval", "The watch is signed in; approve this device in the Tailscale admin console", busy = true)
-            node.phase == "error" -> Centered(Ic.Warn, "Tailscale did not start", node.error.take(120), action = "Other ways", onAction = onOptions)
-            node.phase == "needs_login" -> {
-                Bezel(busy = true, track = false)
-                Centered(Ic.Mesh, "Getting ready", "Asking Tailscale for a sign-in link", busy = true)
-            }
-            else -> {
-                Bezel(busy = true, track = false)
-                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Icon(Ic.Prompt, null, Modifier.size(44.dp), tint = T.c.accent)
-                    Spacer(Modifier.height(4.dp))
-                    Text("OpenCode", style = T.t.title, color = T.c.text)
-                    Spacer(Modifier.height(2.dp))
-                    Text("Joining Tailscale", style = T.t.tiny, color = T.c.muted)
-                    Spacer(Modifier.height(10.dp))
-                    Text("Other ways", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { onOptions() }.padding(6.dp))
-                }
-            }
+        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+            QrCode(url, Modifier.size(116.dp))
+            Spacer(Modifier.height(6.dp))
+            Text("Scan to sign in", style = T.t.tiny.copy(fontWeight = FontWeight.Normal, letterSpacing = 0.6.sp), color = T.c.muted)
         }
+        QuietOption(Ic.Sliders, "Other ways to connect", onClick = onOptions)
+    }
+}
+
+/** The PC is asking its owner: the same number must be on both. */
+@Composable
+private fun CompareCode(app: App, code: String, onOptions: () -> Unit) {
+    NoClock()
+    Box(Modifier.fillMaxSize().background(T.c.bg)) {
+        Column(Modifier.align(Alignment.Center).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Ic.Computer, null, Modifier.size(22.dp), tint = T.c.accent)
+            Spacer(Modifier.height(4.dp))
+            Text(code.chunked(3).joinToString(" "), style = T.t.display.copy(fontWeight = FontWeight.Normal, letterSpacing = 2.sp), color = T.c.text, maxLines = 1)
+            Spacer(Modifier.height(3.dp))
+            Text("Same number? Approve on the PC", style = T.t.tiny.copy(fontWeight = FontWeight.Normal, letterSpacing = 0.3.sp), color = T.c.muted, textAlign = TextAlign.Center)
+            Text(app.ui.targetName, style = T.t.tiny.copy(letterSpacing = 0.6.sp), color = T.c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        QuietOption(Ic.Sliders, "Other ways to connect", onClick = onOptions)
     }
 }
 
@@ -181,85 +287,6 @@ private fun DirectHost(app: App, onOptions: () -> Unit) {
         }
         item { Item("Type an address", sub = "The PC's IP or host name", icon = Ic.Keyboard, modifier = morph(ctx.spec)) { input("PC address", app.ui.targetHost.ifEmpty { null }) } }
         item { Item("Other ways", icon = Ic.Sliders, tint = T.c.muted, modifier = morph(ctx.spec), onClick = onOptions) }
-    }
-}
-
-@Composable
-private fun PairScreen(app: App, onPaired: () -> Unit, onOptions: () -> Unit) {
-    var code by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf("") }
-    var rejected by remember { mutableStateOf(false) }
-    var retry by remember { mutableStateOf(0) }
-    val link = app.link
-    val ctx = LocalContext.current
-    LaunchedEffect(retry) {
-        var askAgain = retry > 0
-        while (true) {
-            if (link.baseUrl() == null) {
-                delay(500)
-                continue
-            }
-            try {
-                val r = app.api.post(
-                    "/watch/pair",
-                    jsonOf("deviceId" to app.prefs.deviceId, "secretHash" to app.prefs.secretHash, "name" to "Galaxy Watch", "model" to Build.MODEL, "retry" to if (askAgain) true else null),
-                )
-                askAgain = false
-                error = ""
-                when (r["state"].text) {
-                    "approved" -> {
-                        Haptics.done(ctx)
-                        onPaired()
-                        return@LaunchedEffect
-                    }
-                    "rejected" -> {
-                        if (!rejected) Haptics.fail(ctx)
-                        rejected = true
-                        code = ""
-                        return@LaunchedEffect
-                    }
-                    else -> {
-                        rejected = false
-                        code = if (r["expiresIn"].long > 0) r["code"].text else ""
-                    }
-                }
-            } catch (e: Exception) {
-                error = app.store.describe(e)
-            }
-            delay(1500)
-        }
-    }
-    Box(Modifier.fillMaxSize().background(T.c.bg)) {
-        Bezel(busy = !rejected, attention = false, track = false)
-        Column(Modifier.fillMaxSize().padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            when {
-                rejected -> {
-                    Icon(Ic.Close, null, Modifier.size(24.dp), tint = T.c.red)
-                    Spacer(Modifier.height(5.dp))
-                    Text("The PC refused this connection", style = T.t.small, color = T.c.text, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(9.dp))
-                    PillButton("Ask again", icon = Ic.Refresh) { rejected = false; retry++ }
-                    Spacer(Modifier.height(3.dp))
-                    Text("Another PC", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { app.forgetTarget() }.padding(6.dp))
-                }
-                code.isEmpty() -> {
-                    Icon(Ic.Link, null, Modifier.size(24.dp), tint = T.c.accent)
-                    Spacer(Modifier.height(6.dp))
-                    Text(if (error.isEmpty()) "Connecting to ${app.ui.targetName}" else error, style = T.t.small, color = if (error.isEmpty()) T.c.muted else T.c.red, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(8.dp))
-                    if (error.isEmpty()) Dots() else Text("Another PC", style = T.t.tiny, color = T.c.faint, modifier = Modifier.clickable { app.forgetTarget() }.padding(6.dp))
-                }
-                else -> {
-                    Icon(Ic.Computer, null, Modifier.size(20.dp), tint = T.c.accent)
-                    Spacer(Modifier.height(2.dp))
-                    Text("A confirmation is up on the PC", style = T.t.tiny, color = T.c.muted)
-                    Text(code.chunked(3).joinToString(" "), style = T.t.display.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace), color = T.c.accent)
-                    Text("Tap Approve when the numbers match", style = T.t.small, color = T.c.text, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(5.dp))
-                    Text(app.ui.targetName, style = T.t.tiny, color = T.c.faint, maxLines = 1, modifier = Modifier.clickable { onOptions() }.padding(4.dp))
-                }
-            }
-        }
     }
 }
 

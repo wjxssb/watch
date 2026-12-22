@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Same theme; the launch screen is plain black (no mark of ours: the watch's own launch ring is the one animation). -->
+    <!-- Same theme; the launch window shows the mark the app's own way in begins with, so the two are one. -->
     <style name="Theme.OCWatch" parent="@android:style/Theme.DeviceDefault">
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:windowNoTitle">true</item>
@@ -8,7 +8,7 @@
         <item name="android:windowIsTranslucent">false</item>
         <item name="android:colorBackground">@android:color/black</item>
         <item name="android:windowSplashScreenBackground">@android:color/black</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_none</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_mark</item>
     </style>
     <!-- The game stream: black, no swipe-to-close, no launch mark. -->
     <style name="Theme.OCWatch.Game" parent="@android:style/Theme.DeviceDefault">

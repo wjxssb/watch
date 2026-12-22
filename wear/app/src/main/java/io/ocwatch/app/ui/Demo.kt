@@ -6,13 +6,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
@@ -21,8 +23,8 @@ import io.ocwatch.app.BuildConfig
 import io.ocwatch.app.data.Msg
 import io.ocwatch.app.data.Part
 import io.ocwatch.app.data.Transcript
-import io.ocwatch.app.net.jsonOf
 import io.ocwatch.app.net.arr
+import io.ocwatch.app.net.jsonOf
 import io.ocwatch.app.net.obj
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -48,6 +50,8 @@ fun DemoScreen(arg: String, key: String = "") {
         "signal" -> DemoSignal(dir)
         "agents" -> DemoAgents(dir, key)
         "md" -> DemoMarkdown(dir)
+        "launch" -> DemoLaunch(dir)
+        "ends" -> DemoEnds()
     }
 }
 
@@ -89,6 +93,55 @@ private fun DemoSignal(arg: String) {
 }
 
 
+
+/** The way in, one stage standing (`launch:joining|linking|connected|problem|words`) or all of it played over and over (`launch:play`). */
+@Composable
+private fun DemoLaunch(which: String) {
+    val retry = listOf(LaunchAction(Ic.Refresh, "Try again") { })
+    val stage = LaunchStage.entries.firstOrNull { it.name.equals(which, ignoreCase = true) }
+    if (stage != null || which == "words") {
+        LaunchScreen(stage ?: LaunchStage.Joining, if (stage == null) "Approve this watch" else "my-pc", if (stage == null) "in the Tailscale admin console" else "is not answering", retry.takeIf { stage != null }.orEmpty(), onOptions = { }, mark = if (stage == null) Ic.Shield else null, words = stage == null)
+        return
+    }
+    var target by remember { androidx.compose.runtime.mutableStateOf(LaunchStage.Joining) }
+    LaunchedEffect(Unit) {
+        while (true) for ((s, ms) in listOf(LaunchStage.Joining to 3000L, LaunchStage.Linking to 3000L, LaunchStage.Connected to 3000L, LaunchStage.Joining to 3000L, LaunchStage.Problem to 3500L)) { target = s; kotlinx.coroutines.delay(ms) }
+    }
+    LaunchOver(target, "demo", content = { DemoThink() }) { LaunchScreen(it, "my-pc", "is not answering", retry, onOptions = { }) }
+}
+
+/** Every way a call and a turn can end, as OpenCode stores them now and as it did before it had codes. */
+@Composable
+private fun DemoEnds() {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val id = "ses_demo_ends"
+    remember {
+        val store = app.store
+        if (store.sessions.none { it.id == id }) store.sessions.add(0, io.ocwatch.app.data.SessionInfo(jsonOf("id" to id, "title" to "How things end", "agent" to "build", "model" to mapOf("id" to "qwen4-35b"), "location" to mapOf("directory" to "/home/alice"))))
+        val t = store.transcript(id)
+        t.items.clear()
+        var n = 0
+        fun add(type: String, vararg v: Pair<String, Any?>) = Msg("msg_e${n++}", jsonOf("id" to "msg_e$n", "type" to type, *v)).also { t.items.add(it) }
+        fun call(command: String, error: String = "", code: String? = null) = Part("tool", "prt_e${n++}").apply {
+            name = "shell"; input = jsonOf("command" to command); done = true; status = if (error.isEmpty()) "completed" else "error"; this.error = error
+            if (error.isNotEmpty()) failure = jsonOf("type" to "aborted", "message" to error, "code" to code)
+        }
+        val cut = mapOf("type" to "aborted", "message" to "Step interrupted")
+        add("user", "text" to "Install the app on the watch")
+        add("assistant", "error" to cut).parts.addAll(listOf(Part("text").apply { text = "The build is ready. I'll look for the watch first."; done = true }, call("ADB=/home/alice/.local/opt/platform-tools/adb\n\$ADB devices", "The user declined this tool call")))
+        add("idle", "outcome" to "failed", "error" to mapOf("type" to "aborted", "message" to "Automatic recovery paused: shell call_a1b2c3d4e5f60718293a4b5c (`ADB=/home/alice/.local/opt/platform-tools/adb`; no process record). Check its effects"))
+        add("user", "text" to "Go on")
+        add("assistant").parts.addAll(listOf(call("./gradlew :app:assembleDebug"), call("git status"), call("cat /home/alice/app/build.gradle"), call("adb install app.apk", "The app asked to approve this call disconnected before anyone answered. It did not run.", "session_disconnected"), call("curl https://example.org", "Exit code 6: could not resolve host")))
+        add("assistant", "error" to cut)
+        add("idle", "outcome" to "interrupted")
+        add("user", "text" to "Once more")
+        add("assistant").parts.add(call("adb install app.apk", "Tool execution interrupted", "tool_interrupted"))
+        add("idle", "outcome" to "failed", "error" to mapOf("type" to "aborted", "code" to "recovery_paused", "category" to "recovery", "recoverable" to false, "debugID" to "ses_demo:call_a1b2", "message" to "Paused: a shell command was cut off and may have done part of its work.", "detail" to "shell call_a1b2c3d4e5f60718293a4b5c (`adb install app.apk`; no process record)"))
+        t.loaded = true
+    }
+    LaunchedEffect(Unit) { nav.replace("session", id) }
+}
 
 /** A Markdown file read as an answer (`md:<file>`): one list row per block, as in a conversation. */
 @Composable

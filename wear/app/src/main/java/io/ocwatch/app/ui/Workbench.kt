@@ -530,7 +530,7 @@ private fun WbTableScreen(d: JsonObject) {
             item { Heading(shownName(d), sub = listOf(t["sheet"].text, "${many(total, "row")} · ${many(columns.size, "column")}").filter { it.isNotEmpty() }.joinToString(" · "), modifier = morph(ctx.spec)) }
             if (sheets.size > 1) item {
                 Row(morph(ctx.spec).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
-                    for (s in sheets.take(4)) Tag(s, if (s == t["sheet"].text) T.c.accent else T.c.muted, Modifier.clickable { sheet = s })
+                    for (s in sheets.take(4)) Tag(s, if (s == t["sheet"].text) T.c.accent else T.c.muted) { sheet = s }
                 }
             }
             item { LinksIn(parentOf(path)) { TableBlock(rows) } }

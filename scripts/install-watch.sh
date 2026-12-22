@@ -48,4 +48,10 @@ echo "手表: $serial"
 adb connect "$serial" | tail -1
 adb -s "$serial" install -r "$apk"
 adb -s "$serial" shell am start -n io.ocwatch.app/.MainActivity >/dev/null
+# An app put on by adb runs uncompiled until the watch gets round to it overnight, and scrolling drops frames all day
+# (measured 2026-12-21: "status=verify"). Its own profile is put in place first: without it there is nothing to compile by.
+echo "正在为手表编译优化（约半分钟）…"
+adb -s "$serial" shell am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE -n io.ocwatch.app/androidx.profileinstaller.ProfileInstallReceiver >/dev/null 2>&1 || true
+sleep 2
+timeout 120 adb -s "$serial" shell cmd package compile -m speed-profile -f io.ocwatch.app >/dev/null 2>&1 || echo "没有编译成功：不影响使用，头一天滚动可能不够顺。"
 echo "已安装并启动。"

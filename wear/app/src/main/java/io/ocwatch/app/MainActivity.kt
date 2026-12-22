@@ -16,8 +16,9 @@ class MainActivity : ComponentActivity() {
             for (t in am.appTasks) if (t.taskInfo?.taskId != taskId) t.finishAndRemoveTask()
         }
         route(intent)
-        // No hand-over move: the black launch screen goes at once and the first screen is there (the user, 2026-11-29:
-        // three launch animations were too much; the watch's own launch ring is the only one).
+        // No hand-over move: the launch window goes at once, and the app's first frame has the same mark in the same
+        // place (ui/Launch.kt), so the way in is one thing from the first moment and not three launch animations in a
+        // row (the user, 2026-11-29).
         if (android.os.Build.VERSION.SDK_INT >= 31) splashScreen.setOnExitAnimationListener { view -> view.remove() }
         setContent { Root(application as App) }
     }
