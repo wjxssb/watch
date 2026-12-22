@@ -44,6 +44,7 @@ import io.ocwatch.app.net.get
 import io.ocwatch.app.net.jsonOf
 import io.ocwatch.app.net.long
 import io.ocwatch.app.net.text
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -84,12 +85,28 @@ fun Gate(app: App, content: @Composable () -> Unit) {
     val hasPc = ui.targetHost.isNotEmpty()
     if (hasPc && facts.nodeUp && !pairing.paired) AskToEnter(app, pairing)
 
-    // The wait is counted for each part on its own, and again after the wearer asks to try again.
-    // Each part's own from its first frame: a watch that comes back must not flash the trouble of a wait long over.
+    // Let in before by this PC: the app is there at once, and connecting goes on behind it. Read once per PC, so that
+    // being let in for the first time does not change what is on the dial halfway.
+    val known = remember(place) { hasPc && app.prefs.knownHost == ui.targetHost }
+    LaunchedEffect(pairing.paired) { if (pairing.paired) app.prefs.knownHost = ui.targetHost }
+
+    // The wait is counted for each part on its own, again after the wearer asks to try again, and only while the app is
+    // on screen: an idle watch stops its node, and a wait that went on in the pocket was long over at every return, so
+    // each opening began with a warning about nothing (2026-12-21, the user).
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var late by remember(place, facts.nodeUp, pairing.asked) { mutableStateOf(false) }
     LaunchedEffect(place, facts.nodeUp, pairing.asked) {
-        delay(if (facts.nodeUp) LINK_PATIENCE_MS else JOIN_PATIENCE_MS)
-        late = true
+        owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            try {
+                delay(if (facts.nodeUp) LINK_PATIENCE_MS else JOIN_PATIENCE_MS)
+                late = true
+                kotlinx.coroutines.awaitCancellation()
+            } finally { late = false }
+        }
+    }
+    // A node that did not start is started again by itself; the wearer hears of it only if that does not help either.
+    LaunchedEffect(facts.tailscale && node.phase == "error") {
+        if (facts.tailscale && node.phase == "error") while (true) { delay(3000); app.link.retry() }
     }
     val onOptions = { options = true }
     // The pages with something for the wearer to do stand on the way in like the wordless one: the conversation under
@@ -116,7 +133,8 @@ fun Gate(app: App, content: @Composable () -> Unit) {
         !pairing.paired && facts.nodeUp && pairing.code.isNotEmpty() -> ({ CompareCode(app, pairing.code, onOptions) })
         else -> null
     }
-    LaunchOver(if (page != null) LaunchStage.Joining else stageOf(facts, late), key = place, content = content) { stage ->
+    val now = stageOf(facts, late)
+    LaunchOver(cover = page != null || covers(now, known), stage = now, key = place, content = content) { stage ->
         if (page != null) page() else {
             // While joining nothing is known about the PC, so the network is what is not answering.
             val network = facts.tailscale && !facts.nodeUp
@@ -159,10 +177,11 @@ private fun AskToEnter(app: App, p: LetIn) {
                 p.trouble = ""
                 when (r["state"].text) {
                     "approved" -> {
-                        // Let in by hand just now: said clearly. Otherwise the way in has its own light tick.
+                        // Let in by hand just now: said clearly.
                         if (p.code.isNotEmpty()) Haptics.done(ctx)
                         p.code = ""
                         p.paired = true
+                        app.store.connectNow()
                         return@LaunchedEffect
                     }
                     "rejected" -> {

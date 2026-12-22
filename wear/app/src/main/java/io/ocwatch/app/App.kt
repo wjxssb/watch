@@ -57,6 +57,7 @@ class App : Application() {
         store = Store(api, link)
         ui = UiSettings(prefs)
         Haptics.enabled = prefs.haptics
+        store.showRecent()
         link.start()
         // On screen = any of our activities started (the conversation, the text entry over it…). Moving between
         // them is not leaving the app; only the last one stopping is.
@@ -124,7 +125,7 @@ class App : Application() {
         visible = true
         main.removeCallbacks(idleDisconnect)
         link.resume()
-        store.connect()
+        store.connectNow()
     }
 
     /**
@@ -145,6 +146,7 @@ class App : Application() {
     }
 
     fun setTarget(host: String, name: String) {
+        prefs.knownHost = prefs.knownHost      // what was known before this one, said while it is still the target
         prefs.targetHost = host
         prefs.targetName = name
         ui.targetHost = host

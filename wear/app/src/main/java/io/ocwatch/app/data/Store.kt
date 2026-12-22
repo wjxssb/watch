@@ -30,6 +30,10 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
+/** What is kept of the newest conversations between runs: what a row of the first page shows. */
+private const val RECENT_KEPT = 12
+private val RECENT_KEYS = setOf("id", "title", "agent", "model", "location", "parentID", "time", "outcome", "metadata")
+
 // ------------------------------------------------------------------ models
 
 class SessionInfo(json: JsonObject) {
@@ -475,16 +479,26 @@ class Store(val api: Api, val link: Link) {
 
     // ----------------------------------------------------------- connection
 
+    /** Now, not at the end of a pause between tries: the wearer has just opened the app, or the PC has just answered. */
+    fun connectNow() {
+        if (conn != Conn.Online) { eventJob?.cancel(); eventJob = null }
+        connect()
+    }
+
     fun connect() {
         if (eventJob?.isActive == true) return
+        // Coming up is connecting, not offline: red is said only once it has had its time.
+        conn = Conn.Connecting
         eventJob = scope.launch {
             var backoff = 500L
+            var upAt = android.os.SystemClock.elapsedRealtime()
             while (isActive) {
                 if (link.baseUrl() == null) {
-                    conn = Conn.Offline
-                    delay(700)
+                    conn = if (android.os.SystemClock.elapsedRealtime() - upAt > io.ocwatch.app.net.COMING_UP_MS) Conn.Offline else Conn.Connecting
+                    delay(150)
                     continue
                 }
+                upAt = android.os.SystemClock.elapsedRealtime()
                 conn = if (conn == Conn.Online) Conn.Online else Conn.Connecting
                 refreshIncomplete = true
                 // A new connection: whatever the previous one was still reading must not commit.
@@ -589,6 +603,8 @@ class Store(val api: Api, val link: Link) {
         refreshState()
         // Reload transcripts that are on screen so nothing is missed across a reconnect.
         transcripts.values.filter { it.loaded }.forEach { scheduleRefetch(it, 0) }
+        // One that could not be read before the PC was reached is read now, without being asked again.
+        transcripts.values.filter { !it.loaded && it.error.isNotEmpty() }.forEach { scope.launch { loadTranscript(it) } }
     }
 
     /**
@@ -746,6 +762,14 @@ class Store(val api: Api, val link: Link) {
         sessions.addAll(conversations(list))
         sessionsCursor = r.path("cursor", "next").text.ifEmpty { null }.takeIf { list.size >= 40 }
         sessionsLoaded = true
+        if (search.isNullOrBlank()) link.prefs.recent = kotlinx.serialization.json.JsonArray(sessions.take(RECENT_KEPT).map { s -> JsonObject(s.json.filterKeys { it in RECENT_KEYS }) }).toString()
+    }
+
+    /** The newest conversations as they were last seen, shown until the PC has been asked. */
+    fun showRecent() {
+        if (sessionsLoaded || sessions.isNotEmpty()) return
+        val list = runCatching { io.ocwatch.app.net.LenientJson.parseToJsonElement(link.prefs.recent).arr }.getOrDefault(emptyList())
+        sessions.addAll(list.mapNotNull { it.obj }.map { SessionInfo(it) }.filter { it.id.isNotEmpty() })
     }
 
     suspend fun moreSessions() {

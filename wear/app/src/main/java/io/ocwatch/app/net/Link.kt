@@ -29,6 +29,9 @@ import java.security.SecureRandom
 
 const val GATEWAY_PORT = 29380
 
+/** How long joining the network may take before anyone is told: until then the watch is connecting, not offline. */
+const val COMING_UP_MS = 20_000L
+
 /** Settings that survive restarts. */
 class Prefs(context: Context) {
     private val sp: SharedPreferences = context.getSharedPreferences("ocw", Context.MODE_PRIVATE)
@@ -47,6 +50,14 @@ class Prefs(context: Context) {
     var targetHost: String
         get() = sp.getString("targetHost", "")!!
         set(v) = sp.edit().putString("targetHost", v).apply()
+    /** The PC that has let this watch in before: opened with it, the app is simply there (ui/Gate.kt). Set by hand from 1.6.17 on; before that, having a PC at all meant it. */
+    var knownHost: String
+        get() = sp.getString("knownHost", null) ?: targetHost
+        set(v) = sp.edit().putString("knownHost", v).apply()
+    /** The newest conversations as last read (a JSON list), so the first page has them before the PC answers. */
+    var recent: String
+        get() = sp.getString("recent", "")!!
+        set(v) = sp.edit().putString("recent", v).apply()
     var targetName: String
         get() = sp.getString("targetName", "")!!
         set(v) = sp.edit().putString("targetName", v).apply()
@@ -92,7 +103,7 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putStringSet("hiddenCards", v.toList().takeLast(40).toSet()).apply()
 
     fun forgetTarget() {
-        sp.edit().remove("targetHost").remove("targetName").apply()
+        sp.edit().remove("targetHost").remove("targetName").remove("recent").putString("knownHost", "").apply()
     }
 
     private fun randomToken(bytes: Int): String {
@@ -144,6 +155,20 @@ class Link(private val context: Context, val prefs: Prefs) : tsnode.Host {
         val port = tsnode.Tsnode.proxyPort()
         if (port <= 0L || _node.value.phase != "running") return null
         return "http://127.0.0.1:$port"
+    }
+
+    /**
+     * The way to the PC, waited for while it is being made: right after the app opens the node is still joining, and
+     * what the wearer does meanwhile happens a moment later instead of failing. Null when it does not come up in time,
+     * or is not being made at all.
+     */
+    suspend fun baseUrlSoon(): String? {
+        val until = android.os.SystemClock.elapsedRealtime() + COMING_UP_MS
+        while (true) {
+            baseUrl()?.let { return it }
+            if (paused || prefs.targetHost.isEmpty() || _node.value.phase == "needs_login" || android.os.SystemClock.elapsedRealtime() > until) return null
+            kotlinx.coroutines.delay(100)
+        }
     }
 
     fun applyTarget() {

@@ -94,7 +94,7 @@ private fun DemoSignal(arg: String) {
 
 
 
-/** The way in, one stage standing (`launch:joining|linking|connected|problem|words`) or all of it played over and over (`launch:play`). */
+/** The way in, one stage standing (`launch:joining|linking|problem|words`) or all of it played over and over (`launch:play`). */
 @Composable
 private fun DemoLaunch(which: String) {
     val retry = listOf(LaunchAction(Ic.Refresh, "Try again") { })
@@ -105,9 +105,9 @@ private fun DemoLaunch(which: String) {
     }
     var target by remember { androidx.compose.runtime.mutableStateOf(LaunchStage.Joining) }
     LaunchedEffect(Unit) {
-        while (true) for ((s, ms) in listOf(LaunchStage.Joining to 3000L, LaunchStage.Linking to 3000L, LaunchStage.Connected to 3000L, LaunchStage.Joining to 3000L, LaunchStage.Problem to 3500L)) { target = s; kotlinx.coroutines.delay(ms) }
+        while (true) for ((s, ms) in listOf(LaunchStage.Joining to 3000L, LaunchStage.Linking to 3000L, LaunchStage.Connected to 3000L, LaunchStage.Problem to 3500L)) { target = s; kotlinx.coroutines.delay(ms) }
     }
-    LaunchOver(target, "demo", content = { DemoThink() }) { LaunchScreen(it, "my-pc", "is not answering", retry, onOptions = { }) }
+    LaunchOver(covers(target, known = false), target, "demo", content = { DemoThink() }) { LaunchScreen(it, "my-pc", "is not answering", retry, onOptions = { }) }
 }
 
 /** Every way a call and a turn can end, as OpenCode stores them now and as it did before it had codes. */

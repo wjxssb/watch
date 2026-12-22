@@ -95,7 +95,7 @@ fun Home() {
         if (store.sessionsLoaded && store.sessions.isEmpty()) item {
             Icon(Ic.Chat, "No sessions yet", morph(ctx.spec).padding(16.dp).size(26.dp), tint = T.c.faint)
         }
-        if (!store.sessionsLoaded && store.conn != Conn.Offline) item { Dots(modifier = morph(ctx.spec).padding(12.dp)) }
+        if (!store.sessionsLoaded && store.sessions.isEmpty() && store.conn != Conn.Offline) item { Dots(modifier = morph(ctx.spec).padding(12.dp)) }
         if (earlier.value && store.sessionsCursor != null) item {
             Item("Earlier", icon = Ic.Clock, tint = T.c.muted, modifier = morph(ctx.spec)) { store.act { store.moreSessions() } }
         }
@@ -106,22 +106,22 @@ fun Home() {
 private const val RECENT = 3
 
 /**
- * The connection as one dot: green, amber breathing while connecting, red. A moment's connecting is not shown: the way
- * in has just closed on its check when this first appears, and amber right after it (2026-12-21, on the watch) said
- * the opposite.
+ * The connection as one dot: green, a quiet grey breathing while connecting, red offline. Connecting is what every
+ * opening begins with and is no trouble, so it has no colour of trouble (2026-12-21, the user); a blink of the link is
+ * not shown at all.
  */
 @Composable
 fun StatusDot(now: Conn, size: androidx.compose.ui.unit.Dp = 7.dp) {
-    var conn by remember { mutableStateOf(if (now == Conn.Connecting) Conn.Online else now) }
+    var conn by remember { mutableStateOf(now) }
     LaunchedEffect(now) {
-        if (now == Conn.Connecting) delay(1200)
+        if (now == Conn.Connecting && conn == Conn.Online) delay(1200)
         conn = now
     }
     val pulse = if (conn == Conn.Connecting) {
         val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "conn")
         t.animateFloat(0.3f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(650), androidx.compose.animation.core.RepeatMode.Reverse), label = "breath").value
     } else 1f
-    Box(Modifier.size(size).graphicsLayer { alpha = pulse }.clip(CircleShape).background(when (conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.yellow; else -> T.c.red }))
+    Box(Modifier.size(size).graphicsLayer { alpha = pulse }.clip(CircleShape).background(when (conn) { Conn.Online -> T.c.green; Conn.Connecting -> T.c.muted; else -> T.c.red }))
 }
 
 /**
