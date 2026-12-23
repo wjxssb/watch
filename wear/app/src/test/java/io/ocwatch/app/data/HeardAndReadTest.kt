@@ -1,14 +1,9 @@
 package io.ocwatch.app.data
 
-import android.content.ContextWrapper
-import android.content.SharedPreferences
-import android.net.ConnectivityManager
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.ocwatch.app.net.Api
 import io.ocwatch.app.net.LenientJson
-import io.ocwatch.app.net.Link
-import io.ocwatch.app.net.Prefs
 import io.ocwatch.app.net.jsonOf
 import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.text
@@ -28,9 +23,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
-import java.lang.reflect.Proxy
 import java.net.InetSocketAddress
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -202,34 +195,22 @@ class HeardAndReadTest {
 
     // ------------------------------------------------------------------ the watch
 
-    private class Settings(first: Map<String, Any>) {
-        private val held = ConcurrentHashMap(first)
-        private inline fun <reified T> fake(crossinline does: (Any, String, Array<out Any?>) -> Any?): T =
-            Proxy.newProxyInstance(javaClass.classLoader, arrayOf(T::class.java)) { self, m, a -> does(self, m.name, a ?: emptyArray()) } as T
-        private val edit: SharedPreferences.Editor = fake { self, name, a ->
-            if (name.startsWith("put")) a[1]?.let { held[a[0] as String] = it }
-            when (name) { "commit" -> true; "apply" -> null; else -> self }
-        }
-        val prefs: SharedPreferences = fake { _, name, a -> if (name == "edit") edit else held[a[0]] ?: a[1] }
-    }
+    /** What the watch shows of what it was told, whichever of the app's processes that was: the session, and whether it asks. */
+    private class Wrist { val told = HashSet<String>(); val notices = HashMap<String, Boolean>() }
 
-    private class Watch(port: Int, before: String?) {
-        private val settings = Settings(mapOf("mode" to "direct", "targetHost" to "127.0.0.1", "targetPort" to port, "deviceId" to "d", "secret" to "s"))
-        private val context = object : ContextWrapper(null) {
-            override fun getSharedPreferences(name: String?, mode: Int) = settings.prefs
-            override fun getSystemService(name: String): Any = Class.forName("sun.misc.Unsafe").let { u ->
-                val f = u.getDeclaredField("theUnsafe").apply { isAccessible = true }
-                u.getMethod("allocateInstance", Class::class.java).invoke(f.get(null), ConnectivityManager::class.java)
-            }
-        }
-        val link = Link(context, Prefs(context))
+    private class Watch(port: Int, before: String?, val wrist: Wrist = Wrist()) {
+        val link = linkTo(port)
         val store = Store(Api(link), link)
         val talk = store.transcript(SES)
         /** Whom the wearer was told of, and the questions there were when that was first looked at. */
         val told = ArrayList<String>()
         var there: MutableSet<String>? = null
         init {
-            store.scope.launch { store.alerts.collect { if (it is Store.Alert.Permission) told.add(it.sessionId) } }
+            store.scope.launch { store.alerts.collect { alert ->
+                if (alert is Store.Alert.Permission) { told.add(alert.sessionId); wrist.told.add(alert.sessionId) }
+                if (alert !is Store.Alert.Settled) wrist.notices[alert.sessionId] = alert !is Store.Alert.Finished
+                else for ((about, asks) in wrist.notices.toList()) if ((alert.sessionId.isEmpty() || about == alert.sessionId) && store.isSettled(about, asks)) wrist.notices.remove(about)
+            } }
             if (before != null) store.takeTranscripts(store.readTranscripts(LenientJson.parseToJsonElement(before).obj!!))
         }
         fun open() { talk.onDial++; store.scope.launch { store.loadTranscript(talk) } }
@@ -250,6 +231,9 @@ class HeardAndReadTest {
         val since = w.there?.let { known -> pc.asks.filterKeys { it !in known }.values.filter { it !in w.told } }.orEmpty()
         if (since.isNotEmpty()) return@synchronized "never told of $since"
         w.there = (w.there ?: HashSet()).apply { addAll(pc.asks.keys) }
+        // What was told of stays on the watch for as long as it waits for an answer, and not longer.
+        val asking = w.wrist.notices.filterValues { it }.keys
+        if (asking != pc.asks.values.filter { it in w.wrist.told }.toSet()) return@synchronized "notices for $asking, told of ${w.wrist.told}, waiting ${pc.asks.values}"
         if (w.store.busy.containsKey(SES) != pc.running) return@synchronized "at work: ${w.store.busy.containsKey(SES)} for ${pc.running}"
         for ((m, there) in t.items.zip(pc.messages.takeLast(held.size))) {
             if (m.parts.map { it.kind to it.id } != there.pieces.map { it.kind to it.id }) return@synchronized "${m.id}: parts ${m.parts.map { it.kind }} for ${there.pieces.map { it.kind }}"
@@ -319,7 +303,7 @@ class HeardAndReadTest {
                         val kept = onMain { w.store.disconnect(); w.store.transcriptsJson() }
                         pc.drop(much = r.nextInt(6) == 0)
                         delay(r.nextLong(40))
-                        onMain { w = Watch(pc.port, kept); if (r.nextBoolean()) { w.store.connect(); w.open() } else { w.open(); w.store.connect() } }
+                        onMain { w = Watch(pc.port, kept, w.wrist); if (r.nextBoolean()) { w.store.connect(); w.open() } else { w.open(); w.store.connect() } }
                     }
                     else -> did.add("wait")
                 }

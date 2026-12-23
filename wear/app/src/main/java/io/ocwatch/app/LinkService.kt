@@ -9,14 +9,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import io.ocwatch.app.data.Store
-import io.ocwatch.app.net.get
-import io.ocwatch.app.net.text
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -148,10 +148,13 @@ class LinkService : Service() {
     }
 }
 
-/** Alerts shown when the app is not on screen. */
+/** Alerts shown when the app is not on screen, and taken back when they are not news any more. */
 object Notifier {
     const val STATUS = "status"
     const val ALERTS = "alerts"
+    /** What a notification of ours is about (a session), and whether that waits for an answer. */
+    private const val ABOUT = "ocw.about"
+    private const val ASKS = "ocw.asks"
 
     fun manager(context: Context) = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -174,24 +177,43 @@ object Notifier {
         return PendingIntent.getActivity(context, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    fun alert(context: Context, store: Store, alert: Store.Alert) {
-        channels(context)
-        val (sid, title, text) = when (alert) {
-            is Store.Alert.Permission -> {
-                val req = store.permissions.lastOrNull { it["sessionID"].text == alert.sessionId }
-                Triple(alert.sessionId, "Needs your permission", req?.get("title").text.ifEmpty { req?.get("action").text.ifEmpty { "Tap to see" } })
-            }
-            is Store.Alert.Form -> Triple(alert.sessionId, "A question for you", store.forms.lastOrNull { it["sessionID"].text == alert.sessionId }?.get("title").text.ifEmpty { "Tap to answer" })
-            is Store.Alert.Finished -> Triple(alert.sessionId, if (alert.ok) "Done" else "Failed", store.session(alert.sessionId)?.title?.ifEmpty { "Sessions" } ?: "Sessions")
+    suspend fun alert(app: App, alert: Store.Alert) {
+        val store = app.store
+        val sid = alert.sessionId
+        if (alert is Store.Alert.Settled) {
+            // Android lists a notification only a moment after it was given one.
+            delay(500)
+            return takeBack(app) { about, asks -> (sid.isEmpty() || about == sid) && store.isSettled(about, asks) }
         }
-        val n = Notification.Builder(context, ALERTS)
+        // The app does not end before it is said ([App.leave]): the process that goes on would not know of it.
+        if (!app.visible) Held.during {
+            val (title, text) = store.news(alert) ?: return@during
+            if (!app.visible) say(app, sid, title, text, asks = alert !is Store.Alert.Finished)
+        }
+    }
+
+    private fun say(app: App, sid: String, title: String, text: String, asks: Boolean) {
+        channels(app)
+        val n = Notification.Builder(app, ALERTS)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
             .setContentText(text)
-            .setAutoCancel(true)
+            // What waits for an answer goes when it has it, not when it was looked at.
+            .setAutoCancel(!asks)
             .setCategory(Notification.CATEGORY_MESSAGE)
-            .setContentIntent(open(context, "session", sid, sid.hashCode()))
+            .setContentIntent(open(app, "session", sid, sid.hashCode()))
+            .addExtras(Bundle().apply { putString(ABOUT, sid); putBoolean(ASKS, asks) })
             .build()
-        runCatching { manager(context).notify(sid.hashCode(), n) }
+        runCatching { manager(app).notify(sid.hashCode(), n) }
+    }
+
+    /** Session [id] is in front of the wearer: that it ended is not news any more. What it asks for is, until it is answered. */
+    fun seen(context: Context, id: String) = takeBack(context) { about, asks -> about == id && !asks }
+
+    private inline fun takeBack(context: Context, old: (about: String, asks: Boolean) -> Boolean) {
+        for (n in runCatching { manager(context).activeNotifications }.getOrNull().orEmpty()) {
+            val about = n.notification.extras.getString(ABOUT) ?: continue
+            if (old(about, n.notification.extras.getBoolean(ASKS))) manager(context).cancel(n.id)
+        }
     }
 }

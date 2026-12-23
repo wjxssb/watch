@@ -111,10 +111,8 @@ class App : Application() {
             override fun onActivitySaveInstanceState(a: android.app.Activity, b: android.os.Bundle) {}
             override fun onActivityDestroyed(a: android.app.Activity) {}
         })
-        // When the app is not on screen, turn events into notifications.
-        store.scope.launch {
-            store.alerts.collect { alert -> if (!visible) Notifier.alert(this@App, store, alert) }
-        }
+        // When the app is not on screen, turn events into notifications; and take them back once they are settled.
+        store.scope.launch { store.alerts.collect { alert -> launch { Notifier.alert(this@App, alert) } } }
     }
 
     /** True while the activity is in front of the wearer. */

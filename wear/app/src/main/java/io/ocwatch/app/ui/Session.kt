@@ -92,9 +92,11 @@ import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import io.ocwatch.app.App
+import io.ocwatch.app.Notifier
 import io.ocwatch.app.data.Msg
 import io.ocwatch.app.data.Part
 import io.ocwatch.app.data.Transcript
+import io.ocwatch.app.data.name
 import io.ocwatch.app.net.arr
 import io.ocwatch.app.net.bool
 import io.ocwatch.app.net.get
@@ -484,8 +486,15 @@ private fun ConversationPage(root: String, key: String) {
         }
     }
     BackHandler(enabled = switcher) { switcher = false }
+    // It is in front of the wearer: that it ended is not news any more. Left open and only passed on the way to where a
+    // notification leads, it was not looked at.
+    val context = LocalContext.current
+    androidx.lifecycle.compose.LifecycleResumeEffect(root) {
+        if (app.pendingRoute.value == null) Notifier.seen(context, root)
+        onPauseOrDispose { }
+    }
     val dir = store.session(root)?.directory?.ifEmpty { null }
-    val rootTitle = store.session(root)?.title?.ifEmpty { "New session" } ?: "Conversation"
+    val rootTitle = store.session(root).name
     androidx.compose.runtime.CompositionLocalProvider(LocalOpenWindow provides open) {
         Box(Modifier.fillMaxSize().background(T.c.bg)) {
             Box(Modifier.fillMaxSize().hierarchicalFocusGroup(active = !switcher)) {
@@ -712,7 +721,7 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
         state.requestScrollToItem(idx + 1, info.viewportSize.height / 2 - seen.transformedHeight / 2 - seen.offset)
     }
 
-    val title = info?.title?.ifEmpty { "New session" } ?: "Sessions"
+    val title = info.name
     val linkBase = info?.directory?.ifEmpty { null }
     QuoteSource("This conversation")
     LinksIn(linkBase) {

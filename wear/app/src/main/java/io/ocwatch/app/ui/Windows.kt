@@ -71,6 +71,7 @@ import io.ocwatch.app.data.SessionInfo
 import io.ocwatch.app.data.Store
 import io.ocwatch.app.data.Transcript
 import io.ocwatch.app.data.jobRunning
+import io.ocwatch.app.data.name
 import io.ocwatch.app.net.get
 import io.ocwatch.app.net.long
 import io.ocwatch.app.net.obj
@@ -210,7 +211,7 @@ internal fun jobLook(): WinLook = WinLook(Ic.Terminal, T.c.green, "Script")
 
 /** What a window is called in a line: the agent's task, a command's description, else what the command does. */
 internal fun winTitle(store: Store, w: Win): String = when (w) {
-    is Win.Main -> store.session(w.id)?.title?.ifEmpty { "New session" } ?: "Conversation"
+    is Win.Main -> store.session(w.id).name
     is Win.Agent -> store.session(w.id)?.title?.ifEmpty { null } ?: agentCallOf(store, w.id)?.let { it.input.obj["description"].text } ?: "Agent"
     is Win.Job -> w.description.ifEmpty { store.shells[w.shellId]?.get("command").text.ifEmpty { w.command }.let { commandTitle(it) } }
 }

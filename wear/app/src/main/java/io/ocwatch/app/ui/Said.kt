@@ -134,7 +134,8 @@ fun briefCallError(p: Part): String {
 
 // ------------------------------------------------------------------ words
 
-private val IDS = Regex("\\b(?:(?:call|ses|msg|evt|prt|per|frm|que|prj|sh|shl|job|tool|toolu|req|run|pty|bash)_[A-Za-z0-9]{6,}|[a-z]{2,8}_(?=[A-Za-z0-9]*\\d)[A-Za-z0-9]{10,})\\b")
+/** With a digit, or too long for a word: not the "run_server" of a file's name. */
+private val IDS = Regex("\\b(?:(?:call|ses|msg|evt|prt|per|frm|que|prj|sh|shl|job|tool|toolu|req|run|pty|bash)_(?:(?=[A-Za-z0-9]*\\d)[A-Za-z0-9]{6,}|[A-Za-z0-9]{16,})|[a-z]{2,8}_(?=[A-Za-z0-9]*\\d)[A-Za-z0-9]{10,})\\b")
 private val HASHES = Regex("\\b(?=[0-9a-f]*\\d)(?=[0-9a-f]*[a-f])[0-9a-f]{12,}\\b")
 private val ASSIGNED = Regex("(?<![\\w-])[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\\s`,;)]+)")
 private val URLS = Regex("\\bhttps?://([^/\\s)\"'`]+)[^\\s)\"'`]*")
@@ -155,12 +156,20 @@ fun plain(text: String): String {
     s = ASSIGNED.replace(s, "")
     s = PATHS.replace(s) { m -> m.value.trimEnd('/').substringAfterLast('/').let { n -> if (IDS.matches(n) || HASHES.matches(n)) "" else n } }
     s = INNER_PATHS.replace(s) { it.value.substringAfterLast('/') }
-    s = HASHES.replace(IDS.replace(s, ""), "")
-    repeat(2) { s = EMPTY_MARKS.replace(s, "") }
-    s = s.replace(re("\\(\\s*[,;]\\s*"), "(").replace(re("\\s+([,.;:)])"), "$1").replace(re("\\s{2,}"), " ").trim().trimEnd(':', ',', ';').trim()
+    s = closed(HASHES.replace(IDS.replace(s, ""), ""))
     // "Cause([Die(Error: ACP_…)])" and the like: marks and capitals, nothing to read.
     val words = re("\\p{L}[\\p{L}'’]*").findAll(s).map { it.value }.toList()
     return if (words.any { w -> w.length > 2 && w.drop(1).any { it.isLowerCase() || it.code > 0x2E80 } } && !s.startsWith("Cause(")) s else ""
+}
+
+/** A message of the PC's without the ids it names ("Session not found: ses_…"); the rest of it as it is. */
+fun withoutIds(message: String): String = if (IDS.containsMatchIn(message)) closed(IDS.replace(message, "")) else message
+
+/** [text], from which words were taken out, without the marks and gaps they leave. */
+private fun closed(text: String): String {
+    var s = text
+    repeat(2) { s = EMPTY_MARKS.replace(s, "") }
+    return s.replace(re("\\(\\s*[,;]\\s*"), "(").replace(re("\\s+([,.;:)])"), "$1").replace(re("\\s{2,}"), " ").trim().trimEnd(':', ',', ';').trim()
 }
 
 /** The last name of a path, for a line of the conversation; the whole of it is on the call's own page. */
