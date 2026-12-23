@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Text
 import io.ocwatch.app.data.Msg
 import io.ocwatch.app.data.Part
+import io.ocwatch.app.data.name
 import io.ocwatch.app.net.arr
 import io.ocwatch.app.net.bool
 import io.ocwatch.app.net.double
@@ -74,7 +75,7 @@ fun SessionMenu(sessionId: String) {
     }
 
     ListScreen { ctx ->
-        item { Heading(info?.title?.ifEmpty { "Session" } ?: "Session", sub = shortPath(info?.directory ?: ""), modifier = morph(ctx.spec)) }
+        item { Heading(info.name, sub = shortPath(info?.directory ?: ""), modifier = morph(ctx.spec)) }
         item { Item("Model", sub = engine.modelWords.ifEmpty { null }, icon = Ic.Model, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("models", sessionId) } }
         item { Item("Agent", sub = engine.agent.ifEmpty { null }, icon = Ic.Agent, trailingIcon = Ic.Forward, modifier = morph(ctx.spec)) { nav.go("agents", sessionId) } }
         item {

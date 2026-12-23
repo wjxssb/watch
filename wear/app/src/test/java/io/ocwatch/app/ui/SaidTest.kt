@@ -76,6 +76,17 @@ class PlainTest {
         assertEquals("Read and/or write it", plain("Read and/or write it"))
     }
 
+    @Test fun whatThePcRefusesNamesNoIds() {
+        assertEquals("Session not found", withoutIds("Session not found: ses_a1b2c3d4effeAbCdEfGhIjKlMn"))
+        assertEquals("Form is answered already", withoutIds("Form \"frm_a1b2c3d4effeAbCdEfGhIjKlMn\" is answered already"))
+        assertEquals("", withoutIds("ses_a1b2c3d4effeAbCdEfGhIjKlMn"))
+        assertEquals("No call", withoutIds("No call call_AbCdEfGhIjKlMnOpQrStUvWx"))
+        // The rest is as the PC wrote it, paths too.
+        assertEquals("ENOENT: no such file or directory, open '/home/alice/a  b.txt'", withoutIds("ENOENT: no such file or directory, open '/home/alice/a  b.txt'"))
+        assertEquals("cannot open run_server.py", withoutIds("cannot open run_server.py"))
+        assertEquals("cannot open run_server.py", plain("cannot open run_server.py"))
+    }
+
     @Test fun callsSayWhyInAFewWords() {
         fun why(error: String, kind: String? = null) = briefCallError(Part("tool").apply {
             status = "error"; this.error = error; metadata = kind?.let { jsonOf("failure" to mapOf("kind" to it)) }

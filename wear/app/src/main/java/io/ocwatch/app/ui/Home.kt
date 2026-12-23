@@ -36,6 +36,7 @@ import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
 import io.ocwatch.app.data.Conn
 import io.ocwatch.app.data.SessionInfo
+import io.ocwatch.app.data.name
 import io.ocwatch.app.net.get
 import io.ocwatch.app.net.text
 
@@ -138,7 +139,7 @@ fun SessionRow(s: SessionInfo, modifier: Modifier = Modifier) {
     // Helpers at work inside it: agents (their mark) or, when only commands run in the background, a terminal.
     val agentsWorking = store.busy.keys.any { it != s.id && store.rootOf(it) == s.id }
     val jobsWorking = !agentsWorking && store.workersIn(s.id) > 0
-    val title = s.title.trim().ifEmpty { "New session" }
+    val title = s.name
     val project = projectName(s.directory)
     val tint = projectColor(project)
     val topic = topicIcon(title)

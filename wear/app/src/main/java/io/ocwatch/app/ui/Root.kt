@@ -325,7 +325,8 @@ private fun Main(app: App) {
         store.alerts.collect { a ->
             when (a) {
                 is Store.Alert.Permission, is Store.Alert.Form -> Haptics.attention(ctx)
-                is Store.Alert.Finished -> if (a.ok) Haptics.done(ctx) else Haptics.fail(ctx)
+                is Store.Alert.Finished -> if (a.outcome == "succeeded") Haptics.done(ctx) else Haptics.fail(ctx)
+                is Store.Alert.Settled -> Unit
             }
         }
     }

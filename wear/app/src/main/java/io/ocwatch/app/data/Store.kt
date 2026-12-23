@@ -19,6 +19,8 @@ import io.ocwatch.app.net.long
 import io.ocwatch.app.net.obj
 import io.ocwatch.app.net.path
 import io.ocwatch.app.net.text
+import io.ocwatch.app.ui.actionName
+import io.ocwatch.app.ui.withoutIds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +102,9 @@ class SessionInfo(json: JsonObject) {
         val WORKER = Regex("\\[Worker (ses_[A-Za-z0-9]+)]")
     }
 }
+
+/** What a conversation is called wherever it is named: one just begun has no title yet, one not read yet is not known (null). */
+val SessionInfo?.name: String get() = if (this == null) "Conversation" else title.trim().ifEmpty { "New session" }
 
 /** What a conversation works with: a model at a thinking level, and an agent ("" for what is not known). */
 data class Engine(val provider: String, val model: String, val variant: String, val agent: String) {
@@ -279,13 +284,21 @@ class Store(val api: Api, val link: Link) {
     private val MAX_TRANSCRIPTS = 10
 
     /** Things the UI should surface right away (new permission, finished run). */
-    val alerts = MutableSharedFlow<Alert>(extraBufferCapacity = 16)
+    val alerts = MutableSharedFlow<Alert>(extraBufferCapacity = 64)
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
     sealed class Alert {
-        data class Permission(val sessionId: String) : Alert()
-        data class Form(val sessionId: String) : Alert()
-        data class Finished(val sessionId: String, val ok: Boolean) : Alert()
+        abstract val sessionId: String
+        data class Permission(override val sessionId: String) : Alert()
+        data class Form(override val sessionId: String) : Alert()
+        /** [outcome] as OpenCode calls it: succeeded, failed, or interrupted (someone stopped it, or a restart did). */
+        data class Finished(override val sessionId: String, val outcome: String) : Alert()
+        /**
+         * The end of such news: a request answered, a conversation at work again or deleted, wherever that was done; ""
+         * when the PC was just read and it may be any ([isSettled]). In one line with the rest, or it could be there
+         * before what it ends.
+         */
+        data class Settled(override val sessionId: String) : Alert()
     }
 
     private var eventJob: Job? = null
@@ -329,6 +342,43 @@ class Store(val api: Api, val link: Link) {
     val madeUpHelpers = HashSet<String>()
 
     fun session(id: String): SessionInfo? = sessions.firstOrNull { it.id == id } ?: helpers[id] ?: offList[id]
+
+    /** What to call conversation [id] to someone who does not see it: while it has no title, what it was asked first. */
+    suspend fun nameOf(id: String): String {
+        if (session(id)?.title.isNullOrBlank()) {
+            val asked = withTimeoutOrNull(4_000) {
+                runCatching { api.data("/api/session/$id/message", mapOf("limit" to "1", "order" to "asc", "type" to "user")).arr.firstOrNull().path("text").text }.getOrNull()
+            }?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
+            // Its title may have come in the meantime.
+            if (asked.isNotEmpty() && session(id)?.title.isNullOrBlank()) return asked.take(120)
+        }
+        return session(id).name
+    }
+
+    /**
+     * What the wearer is told of [alert] with the app out of sight: a title, and what it is about. Null when nothing is
+     * left to tell: what is over within a second is no news (a request that something on the PC answers by itself, a
+     * conversation stopped to go on with the next message).
+     */
+    suspend fun news(alert: Alert): Pair<String, String>? {
+        delay(1_000)
+        val sid = alert.sessionId
+        // The conversation a request comes from, on a line of its own; nothing while it has no title.
+        fun by() = session(rootOf(sid))?.title?.trim()?.ifEmpty { null }?.let { "\n$it" }.orEmpty()
+        return when (alert) {
+            is Alert.Settled -> null
+            is Alert.Permission -> permissions.lastOrNull { it["sessionID"].text == sid }?.let {
+                "Needs your permission" to it["title"].text.ifEmpty { actionName(it["action"].text) }.ifEmpty { "Tap to see" } + by()
+            }
+            is Alert.Form -> forms.lastOrNull { it["sessionID"].text == sid }?.let { "A question for you" to it["title"].text.ifEmpty { "Tap to answer" } + by() }
+            is Alert.Finished -> {
+                val name = nameOf(sid)
+                // At work again, deleted, or a question of its is open: that is what there is to say of it.
+                if (busy.containsKey(sid) || session(sid) == null || pendingFor(sid) > 0) null
+                else when (alert.outcome) { "failed" -> "Failed"; "interrupted" -> "Stopped"; else -> "Done" } to name
+            }
+        }
+    }
 
     /** The model and agent a conversation works with (see [engineOf]). */
     fun engine(id: String): Engine = engineOf(session(id)?.json, transcripts[id]?.items?.lastOrNull { it.type == "assistant" }?.json)
@@ -601,7 +651,7 @@ class Store(val api: Api, val link: Link) {
                 401 -> "This watch has not been approved on the PC yet"
                 403 -> if (e.code == "private_address") e.message ?: "That address points at the PC itself or a local network" else "The PC refused the connection"
                 502 -> if (e.code == "tailnet_unreachable") "No way through to the PC (no Tailscale path)" else "OpenCode on the PC is not answering"
-                else -> e.message ?: "Request failed (${e.status})"
+                else -> withoutIds(e.message.orEmpty()).ifEmpty { "Request failed (${e.status})" }
             }
             is java.net.SocketTimeoutException -> "The PC took too long"
             is java.io.IOException -> "Network dropped"
@@ -918,7 +968,7 @@ class Store(val api: Api, val link: Link) {
             askedUnheard()
         }
         refreshIncomplete = failed
-        if (failed) scheduleStateRetry()
+        if (failed) scheduleStateRetry() else alerts.tryEmit(Alert.Settled(""))
     }
 
     /** When what is running was last known for certain, from the PC's own list or a live event. */
@@ -942,7 +992,7 @@ class Store(val api: Api, val link: Link) {
         scope.launch {
             refreshSession(id)
             val s = sessions.firstOrNull { it.id == id } ?: return@launch
-            if (!busy.containsKey(id) && endedSince(s, since)) alerts.tryEmit(Alert.Finished(id, s.outcome != "failed"))
+            if (!busy.containsKey(id) && endedSince(s, since)) alerts.tryEmit(Alert.Finished(id, s.outcome.ifEmpty { "succeeded" }))
         }
     }
 
@@ -1454,7 +1504,7 @@ class Store(val api: Api, val link: Link) {
                     else -> ""
                 }
             }
-            type == "session.execution.started" -> { busy[sid] = "busy"; learn(sid) }
+            type == "session.execution.started" -> { busy[sid] = "busy"; learn(sid); alerts.tryEmit(Alert.Settled(sid)) }
             type == "session.status" -> {
                 val s = d.path("status", "type").text.ifEmpty { d["status"].text }
                 if (s == "idle") busy.remove(sid) else busy[sid] = s
@@ -1472,10 +1522,10 @@ class Store(val api: Api, val link: Link) {
                 // Only a conversation finishing is news for the wearer (no buzz, no notification for a machine
                 // session, or for a helper: its conversation goes on and says when it is done).
                 if (wasBusy && type != "session.idle") {
-                    val ok = type.endsWith("succeeded")
-                    if (sessions.any { it.id == sid }) alerts.tryEmit(Alert.Finished(sid, ok))
+                    val end = Alert.Finished(sid, type.removePrefix("session.execution."))
+                    if (sessions.any { it.id == sid }) alerts.tryEmit(end)
                     // Not known yet (new, or older than the pages read): decide once it is read what it is.
-                    else if (session(sid) == null) scope.launch { refreshSession(sid); if (sessions.any { it.id == sid }) alerts.tryEmit(Alert.Finished(sid, ok)) }
+                    else if (session(sid) == null) scope.launch { refreshSession(sid); if (sessions.any { it.id == sid }) alerts.tryEmit(end) }
                 }
             }
             type == "session.usage.updated" -> Unit
@@ -1501,6 +1551,7 @@ class Store(val api: Api, val link: Link) {
                 helpers.remove(sid)
                 offList.remove(sid)
                 transcripts.remove(sid)
+                alerts.tryEmit(Alert.Settled(sid))
             }
             type == "session.updated" || type == "session.moved" || type.startsWith("session.model.") ||
                 type.startsWith("session.agent.") -> scope.launch { refreshSession(sid) }
@@ -1515,17 +1566,14 @@ class Store(val api: Api, val link: Link) {
                 asked?.add(d["id"].text)
                 tell(d["id"].text, Alert.Permission(sid))
             }
-            type == "permission.replied" -> permissions.removeAll { it["id"].text == d["requestID"].text || it["id"].text == d["id"].text }
+            type == "permission.replied" -> answered(d["requestID"].text.ifEmpty { d["id"].text }, sid)
             type == "form.created" -> {
                 val f = d["form"].obj ?: d
                 if (usableRequest(f, true) && forms.none { it["id"].text == f["id"].text }) forms.add(f)
                 asked?.add(f["id"].text)
                 tell(f["id"].text, Alert.Form(f["sessionID"].text))
             }
-            type == "form.replied" || type == "form.cancelled" -> {
-                val id = d["formID"].text.ifEmpty { d["id"].text.ifEmpty { d.path("form", "id").text } }
-                forms.removeAll { it["id"].text == id }
-            }
+            type == "form.replied" || type == "form.cancelled" -> answered(d["formID"].text.ifEmpty { d["id"].text.ifEmpty { d.path("form", "id").text } }, sid)
             type.startsWith("shell.") -> {
                 val info = d["info"].obj
                 val id = info["id"].text.ifEmpty { d["id"].text }
@@ -1587,18 +1635,33 @@ class Store(val api: Api, val link: Link) {
 
     suspend fun replyPermission(req: JsonObject, decision: String, message: String? = null) {
         api.post("/api/session/${req["sessionID"].text}/permission/${req["id"].text}/reply", jsonOf("decision" to decision, "message" to message))
-        permissions.removeAll { it["id"].text == req["id"].text }
+        answered(req["id"].text, req["sessionID"].text)
     }
 
     suspend fun replyForm(form: JsonObject, answer: Map<String, Any?>) {
         api.post("/api/session/${form["sessionID"].text}/form/${form["id"].text}/reply", jsonOf("answer" to answer))
-        forms.removeAll { it["id"].text == form["id"].text }
+        answered(form["id"].text, form["sessionID"].text)
     }
 
     suspend fun cancelForm(form: JsonObject) {
         api.delete("/api/session/${form["sessionID"].text}/form/${form["id"].text}")
-        forms.removeAll { it["id"].text == form["id"].text }
+        answered(form["id"].text, form["sessionID"].text)
     }
+
+    /** Request [id] of [sessionId] does not wait any more: answered, here or on the PC, or taken back. */
+    private fun answered(id: String, sessionId: String) {
+        permissions.removeAll { it["id"].text == id }
+        forms.removeAll { it["id"].text == id }
+        alerts.tryEmit(Alert.Settled(sessionId))
+    }
+
+    /**
+     * Whether what the wearer was told of session [id] is no news any more: what it [asks] was answered; that it ended
+     * is not true any more, or it was deleted. Asked for when that is known ([Alert.Settled]), not before the PC was read.
+     */
+    suspend fun isSettled(id: String, asks: Boolean): Boolean =
+        if (asks) pendingFor(id) == 0
+        else busy.containsKey(id) || session(id) == null && (runCatching { api.data("/api/session/$id") }.exceptionOrNull() as? ApiException)?.status == 404
 
     fun pendingFor(sessionId: String): Int =
         permissions.count { it["sessionID"].text == sessionId } + forms.count { it["sessionID"].text == sessionId }
