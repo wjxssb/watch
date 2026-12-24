@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,6 +70,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -85,8 +87,6 @@ import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.EdgeButton
-import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation
@@ -334,6 +334,8 @@ fun ListScreen(
     edgeIcon: ImageVector? = null,
     onEdge: (() -> Unit)? = null,
     edgeEnabled: Boolean = true,
+    edgeStops: Boolean = false,
+    edgeOverRim: Boolean = false,
     state: TransformingLazyColumnState = rememberListPlace(),
     snap: Boolean = false,
     overlay: @Composable BoxScope.() -> Unit = {},
@@ -363,7 +365,7 @@ fun ListScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) { content(ctx) }
         }
-        // The main action floats as a capsule over the end of the list (room is left for it below the last row).
+        // The main action is the foot of the dial, over the end of the list (room is left for it below the last row).
         ScreenScaffold(
             scrollState = state,
             // 13.dp of side room, not 11: a tall card (a next-step card, a tool with its files) reaches the top
@@ -378,7 +380,10 @@ fun ListScreen(
             val atEnd by remember(state) {
                 derivedStateOf { state.layoutInfo.visibleItems.lastOrNull()?.index?.let { it >= state.layoutInfo.totalItemsCount - 1 } ?: true }
             }
-            FloatingAction(edgeLabel ?: "", edgeIcon, visible = atEnd, enabled = edgeEnabled, onClick = onEdge)
+            FloatingAction(
+                edgeLabel ?: "", edgeIcon, visible = atEnd, enabled = edgeEnabled, overRim = edgeOverRim,
+                container = if (edgeStops) T.c.stop else T.c.accent, content = if (edgeStops) T.c.onStop else T.c.onAccent, onClick = onEdge,
+            )
         }
         overlay()
     }
@@ -401,7 +406,10 @@ fun BoxScope.BottomFade(under: Dp = 0.dp) {
 
 /** What [BottomRound] and [FloatingAction] take of the foot of the dial. */
 val UNDER_ROUND = 22.dp
-val UNDER_ACTION = 38.dp
+internal val FOOT_TOP = 39.dp
+/** The widest word and mark it carries: what the arc leaves free at their height. */
+internal val FOOT_WORDS = 92.dp
+val UNDER_ACTION = FOOT_TOP + 1.dp
 
 /**
  * What reaches the curve of the dial goes out along it, instead of being cut off mid-letter by the edge: the corners of
@@ -657,9 +665,50 @@ fun Tag(text: String, color: Color = T.c.muted, modifier: Modifier = Modifier, o
     )
 }
 
+/** What the foot of the dial leaves free below a button there: a hair at the edge, or the rim's ring and the same hair above it. */
+val FOOT_GAP = 4.dp
+val FOOT_GAP_RIM = 7.dp
+
 /**
- * A screen's main action: a capsule floating just above the bottom of the dial, sliding in from below when
- * it is wanted (at the end of a list) and away when it is not. Replaces the half-moon edge button.
+ * The foot of a round dial, as a shape in a box as wide as the dial that ends where the dial ends: below, an arc with the
+ * dial's own middle, [gap] inside its edge all along; above, a straight line at [top] from the dial's lowest point; the two
+ * meet in round corners. The lower it is, the narrower, so one that grows comes up out of the rim.
+ */
+internal class DialFoot(private val gap: Dp, private val top: Dp, private val corner: Dp = 11.dp) : androidx.compose.ui.graphics.Shape {
+    override fun createOutline(size: Size, layoutDirection: androidx.compose.ui.unit.LayoutDirection, density: androidx.compose.ui.unit.Density): androidx.compose.ui.graphics.Outline {
+        val foot = with(density) { dialFoot(size.width / 2f, gap.toPx(), top.toPx(), corner.toPx()) }
+        val cx = size.width / 2f
+        val cy = size.height - size.width / 2f
+        fun around(x: Float, y: Float, r: Float) = androidx.compose.ui.geometry.Rect(x - r, y - r, x + r, y + r)
+        return androidx.compose.ui.graphics.Outline.Generic(androidx.compose.ui.graphics.Path().apply {
+            // Clockwise from the left end of the straight line. Angles from 3 o'clock, as the canvas counts them.
+            moveTo(cx - foot.x, cy + foot.y - foot.corner)
+            lineTo(cx + foot.x, cy + foot.y - foot.corner)
+            arcTo(around(cx + foot.x, cy + foot.y, foot.corner), -90f, 180f - foot.half, false)
+            arcTo(around(cx, cy, foot.radius), 90f - foot.half, 2 * foot.half, false)
+            arcTo(around(cx - foot.x, cy + foot.y, foot.corner), 90f + foot.half, 180f - foot.half, false)
+            close()
+        })
+    }
+}
+
+/** [DialFoot] in numbers, from the middle of the dial: its lower arc ([radius], [half] degrees to each side of 6 o'clock) and the middles of its round corners (±[x], [y]). */
+internal class Foot(val radius: Float, val corner: Float, val half: Float, val x: Float, val y: Float)
+
+internal fun dialFoot(dial: Float, gap: Float, top: Float, corner: Float): Foot {
+    val radius = dial - gap
+    val height = (top - gap).coerceAtLeast(0f)
+    val round = minOf(corner, height * 0.36f)       // never more than half its height: a low one keeps its shape
+    val y = radius - height + round
+    val half = kotlin.math.acos((y / (radius - round)).coerceIn(-1f, 1f))
+    return Foot(radius, round, Math.toDegrees(half.toDouble()).toFloat(), (radius - round) * kotlin.math.sin(half), y)
+}
+
+/**
+ * A screen's main action: the foot of the dial itself is the button. Its lower edge runs along the dial at one distance,
+ * so it belongs to the watch and leaves the width there is to its word (a capsule floated on the curve with its ends in
+ * the air; 2026-12-24, the user: 做成贴合手表弧度). It comes up out of the rim when it is wanted (at the end of a list),
+ * goes back into it when not, and gives towards the rim under a finger. [overRim]: the ring at the edge stays free.
  */
 @Composable
 fun BoxScope.FloatingAction(
@@ -669,44 +718,60 @@ fun BoxScope.FloatingAction(
     enabled: Boolean = true,
     container: Color = T.c.accent,
     content: Color = T.c.onAccent,
+    overRim: Boolean = false,
     onClick: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    androidx.compose.animation.AnimatedVisibility(
-        visible = visible,
-        // Close to the edge and slim, so the screen does not look bottom-heavy; narrow enough for the curve there.
-        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp),
-        enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
-        exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut(),
+    val up by animateFloatAsState(
+        if (visible) 1f else 0f,
+        // Quick away, so nothing hangs over what is being scrolled to; a little life on the way in.
+        if (visible) androidx.compose.animation.core.spring(dampingRatio = 0.72f, stiffness = 420f) else tween(150), label = "up",
+    )
+    val shown by remember { derivedStateOf { up > 0.01f } }
+    if (!shown && !visible) return
+    // Reply turning into Stop (and back) changes colour and words smoothly, never in one blink.
+    val fg by androidx.compose.animation.animateColorAsState(if (enabled) content else T.c.muted, tween(260), label = "fg")
+    val bg by androidx.compose.animation.animateColorAsState(if (enabled) container else T.c.surfaceHi, tween(260), label = "bg")
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val down by animateFloatAsState(if (pressed && enabled) 1f else 0f, androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = 900f), label = "down")
+    val gap = if (overRim) FOOT_GAP_RIM else FOOT_GAP
+    val room = remember { DialFoot(0.dp, FOOT_TOP + 5.dp) }
+    Box(
+        // The finger's room goes to the very edge of the dial and a little above the button, and nowhere else: the text beside it scrolls.
+        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(FOOT_TOP + 5.dp).clip(room)
+            .combinedClickable(interactionSource = source, indication = null, enabled = enabled && visible, role = androidx.compose.ui.semantics.Role.Button) { Haptics.click(ctx); onClick() }
+            .drawWithCache {
+                val top = gap + (FOOT_TOP - gap) * up - 2.5.dp * down
+                val outline = DialFoot(gap, top).createOutline(size, layoutDirection, this)
+                val from = size.height - top.toPx()
+                val lit = androidx.compose.ui.graphics.lerp(bg, Color.White, 0.07f + 0.09f * down)
+                val fill = Brush.verticalGradient(listOf(lit, bg), startY = from, endY = from + 16.dp.toPx())
+                onDrawBehind { drawOutline(outline, fill, alpha = (up * 3f).coerceIn(0f, 1f)) }
+            },
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        // Reply turning into Stop (and back) changes colour and words smoothly, never in one blink.
-        val fg by androidx.compose.animation.animateColorAsState(if (enabled) content else T.c.muted, tween(260), label = "fg")
-        val bg by androidx.compose.animation.animateColorAsState(if (enabled) container else T.c.surfaceHi, tween(260), label = "bg")
-        val press = rememberPress(0.94f)
-        Row(
-            Modifier.height(29.dp).widthIn(min = 70.dp, max = 96.dp)
-                .pressScale(press)
-                .clip(CircleShape).background(bg)
-                .pressClick(press, enabled = enabled) { Haptics.click(ctx); onClick() }
-                .padding(horizontal = 13.dp)
-                .animateContentSize(tween(220)),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            androidx.compose.animation.AnimatedContent(
-                label to icon, label = "action",
-                transitionSpec = {
-                    (androidx.compose.animation.fadeIn(tween(200, 60)) + androidx.compose.animation.scaleIn(tween(200, 60), initialScale = 0.85f))
-                        .togetherWith(androidx.compose.animation.fadeOut(tween(120)))
-                },
-            ) { (text, ic) ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (ic != null) {
-                        Icon(ic, null, Modifier.size(14.dp), tint = fg)
-                        if (text.isNotEmpty()) Spacer(Modifier.width(5.dp))
-                    }
-                    if (text.isNotEmpty()) Text(text, style = T.t.tiny.copy(fontSize = T.t.small.fontSize, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = fg, maxLines = 1)
+        androidx.compose.animation.AnimatedContent(
+            label to icon, label = "action", contentAlignment = Alignment.Center,
+            // The words come once there is a button to stand on, and stay in the middle of it as it grows.
+            modifier = Modifier.padding(bottom = gap).height(FOOT_TOP - gap).graphicsLayer {
+                alpha = ((up - 0.5f) / 0.4f).coerceIn(0f, 1f)
+                val s = (0.6f + 0.4f * up) * (1f - 0.04f * down)
+                scaleX = s; scaleY = s
+                translationY = (1f - up) * (FOOT_TOP - gap).toPx() / 2f + down * 1.2.dp.toPx()
+            },
+            transitionSpec = {
+                (androidx.compose.animation.fadeIn(tween(200, 60)) + androidx.compose.animation.scaleIn(tween(200, 60), initialScale = 0.85f))
+                    .togetherWith(androidx.compose.animation.fadeOut(tween(120))).using(null)
+            },
+        ) { (text, ic) ->
+            // A hair above the middle: the arc takes from the lower half, so that is where the middle looks to be.
+            Row(Modifier.fillMaxHeight().widthIn(max = FOOT_WORDS).padding(bottom = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (ic != null) {
+                    Icon(ic, null, Modifier.size(15.dp), tint = fg)
+                    if (text.isNotEmpty()) Spacer(Modifier.width(5.dp))
                 }
+                if (text.isNotEmpty()) Text(text, style = T.t.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

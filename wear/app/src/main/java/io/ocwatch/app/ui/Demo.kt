@@ -54,6 +54,23 @@ fun DemoScreen(arg: String, key: String = "") {
         "ends" -> DemoEnds()
         "goal" -> DemoGoal(dir)
         "asks" -> DemoAsks(dir)
+        "foot" -> DemoFoot()
+    }
+}
+
+/** The button at the foot of the dial in every state it has; a tap brings the next one (and once around, none). */
+@Composable
+private fun DemoFoot() {
+    var at by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().background(T.c.bg)) {
+        when (at) {
+            0 -> FloatingAction("Reply", Ic.Reply, overRim = true) { at++ }
+            1 -> FloatingAction("Stop", Ic.Stop, container = T.c.stop, content = T.c.onStop) { at++ }
+            2 -> FloatingAction("Stop?", Ic.Stop, container = T.c.red, content = T.c.onRed) { at++ }
+            3 -> FloatingAction("Main", Ic.Back, container = T.c.surfaceHi, content = T.c.text) { at++ }
+            4 -> FloatingAction("Use folder", Ic.Check) { at++ }
+            5 -> FloatingAction("Ask about it", Ic.Chat) { at = 0 }
+        }
     }
 }
 

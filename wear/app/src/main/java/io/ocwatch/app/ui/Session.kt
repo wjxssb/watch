@@ -85,8 +85,6 @@ import androidx.wear.compose.foundation.hierarchicalFocusGroup
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.EdgeButton
-import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
@@ -728,7 +726,7 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ScreenScaffold(
             scrollState = state,
-            // Room below the footer for the floating Reply/Stop capsule. The handle at the top takes none.
+            // Room below the footer for Reply/Stop at the foot of the dial. The handle at the top takes none.
             contentPadding = PaddingValues(start = 15.dp, end = 15.dp, top = 30.dp, bottom = 46.dp),
             timeText = {},
             scrollIndicator = null,     // the whole rim is the conversation's position instead (RimPosition)
@@ -801,7 +799,7 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
         RimFade()
         // The foot of the dial holds one thing at a time: Reply (or Stop, or the way back) once the end of the
         // conversation has cleared its place, the way down to the end while reading further up.
-        val clearance = with(androidx.compose.ui.platform.LocalDensity.current) { 38.dp.roundToPx() }
+        val clearance = with(androidx.compose.ui.platform.LocalDensity.current) { UNDER_ACTION.roundToPx() }
         val footClear by remember(state) {
             derivedStateOf {
                 val l = state.layoutInfo
@@ -831,11 +829,11 @@ private fun ConversationBody(sessionId: String, root: String, win: Win, rootTitl
         // An agent's window has no Reply: the conversation talks to it. Stop while it works, else back to the main window.
         if (helper) FloatingAction(
             if (busy) "Stop" else "Main", if (busy) Ic.Stop else Ic.Back, visible = action,
-            container = if (busy) T.c.red else T.c.surfaceHi, content = if (busy) Color(0xFF2A0B0E) else T.c.text,
+            container = if (busy) T.c.stop else T.c.surfaceHi, content = if (busy) T.c.onStop else T.c.text, overRim = true,
         ) { if (busy) store.act("Stop") { store.interrupt(sessionId) } else onMain() }
         else FloatingAction(
             if (busy) "Stop" else "Reply", if (busy) Ic.Stop else Ic.Reply, visible = action,
-            container = if (busy) T.c.red else T.c.accent, content = if (busy) Color(0xFF2A0B0E) else T.c.onAccent,
+            container = if (busy) T.c.stop else T.c.accent, content = if (busy) T.c.onStop else T.c.onAccent, overRim = true,
         ) { if (busy) store.act("Stop") { store.interrupt(sessionId) } else nav.go("compose", Drafts.forSession(sessionId)) }
         // Reading further up while new content arrives: one tap back to the latest. It grows in and out of view
         // instead of blinking, and a mark on it says something new (or a question) is waiting below.

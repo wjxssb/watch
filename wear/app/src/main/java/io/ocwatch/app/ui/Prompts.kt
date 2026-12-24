@@ -189,7 +189,7 @@ fun FormSheet(form: JsonObject) {
     }
     Box(Modifier.fillMaxSize().background(T.c.bg)) {
         ListScreen(
-            edgeLabel = "Submit", edgeIcon = Ic.Send, edgeEnabled = !missing,
+            edgeLabel = "Submit", edgeIcon = Ic.Send, edgeEnabled = !missing, edgeOverRim = true,
             onEdge = { store.act("Submit") { store.replyForm(form, reply) } },
             overlay = { Bezel(attention = true) },
         ) { ctx ->
