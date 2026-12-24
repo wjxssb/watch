@@ -701,8 +701,8 @@ internal fun JobWindow(store: Store, w: Win.Job, rootTitle: String, rootDir: Str
         FloatingAction(
             if (state == WinState.Working) (if (armed) "Stop?" else "Stop") else "Main", if (state == WinState.Working) Ic.Stop else Ic.Back,
             visible = atEnd || armed,
-            container = if (state == WinState.Working) (if (armed) T.c.red else T.c.red.copy(alpha = 0.55f)) else T.c.surfaceHi,
-            content = if (state == WinState.Working) Color(0xFF2A0B0E) else T.c.text,
+            container = if (state == WinState.Working) (if (armed) T.c.red else T.c.stop) else T.c.surfaceHi,
+            content = if (state == WinState.Working) (if (armed) T.c.onRed else T.c.onStop) else T.c.text,
         ) {
             if (state == WinState.Working && !armed) { armed = true; Haptics.tick(ctx) }
             else if (state == WinState.Working) store.act("Stop") {

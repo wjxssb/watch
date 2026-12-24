@@ -37,6 +37,10 @@ data class Palette(
     val red: Color = Color(0xFFE06C75),
     val yellow: Color = Color(0xFFF5A742),
     val cyan: Color = Color(0xFF56B6C2),
+    /** Stop where it stands ready the whole time something runs: there at a glance, without shouting over what is read. */
+    val stop: Color = Color(0xFF43191E),
+    val onStop: Color = Color(0xFFFF9FA6),
+    val onRed: Color = Color(0xFF2A0B0E),
 ) {
     /** Code token colours: the roles of the OpenCode terminal theme in use on this PC (frost, dark). */
     val syntax: SyntaxColors

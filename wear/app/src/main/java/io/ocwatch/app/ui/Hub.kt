@@ -246,7 +246,7 @@ fun ShellScreen(sh: JsonObject) {
         status == "running"
     }
     ListScreen(
-        edgeLabel = if (status == "running") "Stop" else null, edgeIcon = if (status == "running") Ic.Stop else null,
+        edgeLabel = if (status == "running") "Stop" else null, edgeIcon = if (status == "running") Ic.Stop else null, edgeStops = true,
         onEdge = if (status == "running") ({ store.act("Stop") { store.api.post("/api/shell/$id/stop"); status = "killed" } }) else null,
     ) { ctx ->
         item { Heading("Command", sub = when (status) { "running" -> "Running"; "exited" -> "Ended"; "killed" -> "Stopped"; else -> status }, modifier = morph(ctx.spec)) }
@@ -339,7 +339,7 @@ fun BrowseScreen(args: BrowseArgs) {
         val here = args.path.ifEmpty { base }
         val sorted = entries.sortedWith(compareBy({ it["type"].text != "directory" }, { it["path"].text.lowercase() })).filter { !args.pickDirectory || it["type"].text == "directory" }
         ListScreen(
-            edgeLabel = if (args.pickDirectory) "Use this folder" else null, edgeIcon = if (args.pickDirectory) Ic.Check else null,
+            edgeLabel = if (args.pickDirectory) "Use folder" else null, edgeIcon = if (args.pickDirectory) Ic.Check else null,
             onEdge = if (args.pickDirectory) ({ args.onPick?.invoke(here) }) else null,
         ) { ctx ->
             item { Heading(here.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }, sub = shortPath(here), modifier = morph(ctx.spec)) }
